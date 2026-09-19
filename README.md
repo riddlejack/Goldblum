@@ -1,8 +1,10 @@
-# Room & Route
+# Goldblum
 
-**Scrape ~every apartment listing in your city. Filter listings by any characteristic (commute time, rent, sqft, # of bathrooms, etc.)**
+*Life, uh, finds a lease.*
 
-Built this while apartment hunting in Chicago. Manual browsing was slow, & every apartment had trade-offs (too expensive, too few bathrooms, long commute, etc.). Built scripts to scrape ~every apt listing in Chicago, calculate each roommates commute to work, and filter the results.  
+**An open-source take on Apartments.com. Search across rental sites and filter by commute time, rent, space, bathrooms, and more.**
+
+Built this while apartment hunting in Chicago. Manual browsing was slow, & every apartment had trade-offs (too expensive, too few bathrooms, long commute, etc.). Built scripts to collect apartment listings across Chicago, calculate each roommate’s commute to work, and filter the results.  
 
 This repo turns that work into tools other people can use.
 
@@ -29,15 +31,17 @@ Driving estimates exclude rush-hour traffic. Routing needs the optional R/Java s
 With Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```sh
-uv tool install git+https://github.com/riddlejack/apartment-decision-lab
-housing start --city Chicago
+uv tool install git+https://github.com/riddlejack/goldblum
+goldblum start --city Chicago
 ```
 
-Open **http://127.0.0.1:8765**, enter your requirements, and collect. Automatic sources refresh with `housing refresh`, without AI usage. Your data and destinations stay in your local `.housing/` folder.
+Open **http://127.0.0.1:8765**, enter your requirements, and collect. Automatic sources refresh with `goldblum refresh`, without AI usage. Your data and destinations stay in your local `.goldblum/` folder.
 
 For browser sources, open a clone of this repo in Codex or Claude Code and ask:
 
 > Use collect-browser to search for my saved preferences. Import batches, check promising listings, and save where you stop.
+
+Upgrading from Room & Route? Add `--force` to the install command above. Existing `.housing/` searches are detected automatically, and the `housing` command still works.
 
 Chicago has the maintained source catalog. Other cities can reuse the collectors and browser recipes with local sources added. Coverage has gaps; this cannot guarantee every listing. [Browser workflow](docs/BROWSER-COLLECTION.md) · [Source coverage](docs/COLLECTION.md)
 
@@ -45,11 +49,11 @@ Chicago has the maintained source catalog. Other cities can reuse the collectors
 <summary>Try the demo or develop locally</summary>
 
 ```sh
-housing --workspace demo-search demo
-housing --workspace demo-search review
+goldblum --workspace demo-search demo
+goldblum --workspace demo-search review
 
-git clone https://github.com/riddlejack/apartment-decision-lab.git
-cd apartment-decision-lab
+git clone https://github.com/riddlejack/goldblum.git
+cd goldblum
 uv sync --locked
 uv run pytest
 ```
@@ -58,4 +62,4 @@ The demo needs no routing setup. [Architecture](docs/ARCHITECTURE.md).
 
 </details>
 
-Code: MIT. Listings, maps, and transit feeds retain their source terms. Keep private workspaces out of Git; only `.housing/` is ignored by default.
+Code: MIT. Listings, maps, and transit feeds retain their source terms. Keep private workspaces out of Git; `.goldblum/` and legacy `.housing/` are ignored by default.
