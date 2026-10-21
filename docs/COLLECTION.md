@@ -1,6 +1,6 @@
 # Fresh listing collection
 
-Collection v0.2 provides a real, bounded path from a city catalog to normalized apartment records. Chicago ships with enabled public result surfaces for AppFolio, ManageBuilding/Buildium, ShowMojo, and Craigslist. The same runner also supports normalized JSON feeds and an optional HomeHarvest adapter. It makes no model calls.
+Collection v0.4 provides a real, bounded path from a city catalog to normalized apartment records. Chicago ships with enabled public result surfaces for AppFolio, ManageBuilding/Buildium, ShowMojo, and Craigslist. The same runner also supports normalized JSON feeds and an optional HomeHarvest adapter. It makes no model calls.
 
 This is declared-source coverage, not every apartment in Chicago. A successful source means its configured public result pages were parsed within the stated caps. It does not establish a citywide denominator, a platform-wide inventory total, or current terms permission.
 

@@ -88,3 +88,7 @@ For another city, add the public source to the private workspace configuration f
 Stop and record `blocked` when login, CAPTCHA, human verification, or another access control appears. Ask the user for a handoff only when the browser actually requires their action. Do not make a blanket privacy handoff before ordinary public pages have been checked.
 
 Finish with `goldblum assisted plan` and `goldblum status --json`. Report imported observations, visited pages, remaining resume points, unknown facts, and source-specific failures. Verified browser recipes demonstrate accessible public cards within bounded pages; they remain partial observations, not city coverage.
+
+## Bounded live check, September 2026
+
+One bounded live pass imported 162 source-scoped records: RentCafe 22 unique records from 25 cards, Apartments.com 40, Compass 41, Domu 18, Zillow 9, Apartment List 20, and Baird's Boom embed 12. The UI saved seven resume points and classified 105 records as matching or needing review under example filters of 3 bedrooms, 2 bathrooms, and $4,200 maximum rent. These are records across sources, not unique apartments or city coverage; Zillow was explicitly lazy-load partial.

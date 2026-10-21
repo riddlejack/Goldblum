@@ -26,9 +26,9 @@ Routing is separate from listing acquisition and preferences. Cached numerical r
 - Optional r5r routing environment; explicit Chicago network downloads, but no hosted route API.
 - Departure scenarios only; no guarantee of arrival by a deadline, no empirical transit delay prediction, no traffic-aware driving.
 - No claim that Windows or every transit network has been validated merely because Python installs there.
+- **Broader reliable coverage.** Browser recipes require an agent or user-controlled browser and do not guarantee token-free refresh. Baird's verified generic extraction reports numeric rent, beds, baths, and square feet, but its results mix Chicago-area cities and need explicit geography review plus manual pagination. POST Chicago's Entrata floorplans are accessible rather than blocked, but the page repeats carousel floorplans, mixes per-bed coliving ranges such as `$1,414 to $1,939` with separate full-unit offers, and lacks a verified recipe that preserves price scope and availability grain. SabbaticalHomes still returns human verification to ordinary requests. HomeHarvest/Realtor remains optional and subject to upstream access failure, not proven incremental coverage.
+- **Another city's verified catalog.** Adapters are reusable; a new city's source selection, geography and transit inputs still need validation. No nationwide coverage claim.
+- **Typical traffic-aware driving.** R5 driving is uncongested. Free Chicago traffic observations have road, date and licensing gaps; no blanket multiplier or false rush-hour estimate. Paid providers remain optional candidates, not a requirement or an activated service.
+- **Arrival deadlines and richer time sampling.** Current times are departure scenarios. A departure-time route is not an arrival-by guarantee. Transit estimates use schedules, not measured reliability.
 
 New cities should require configuration and source/OSM/GTFS inputs, not edits to household logic. A shared parser's existence does not establish collection coverage in another city. A second-city integration should be verified before advertising city support.
-
-## Hosting later
-
-The smallest public web presence is a static portfolio case study with invented examples and downloadable releases. A continuous Chicago listing service adds source maintenance, feed freshness, monitoring and operational cost. Accounts add custody of private destinations. Neither is necessary to make the repository useful, and this release does not silently deploy either.
