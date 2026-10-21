@@ -10,7 +10,7 @@ This repo turns that work into tools other people can use.
 
 ![Original Chicago search: 32,242 listing captures, 16,581 consolidated records, 2,930 records retained for review; commute modeling for 7,013 locations across 672 weekly departure slots.](docs/assets/chicago-search.svg)
 
-Historical captures include repeats; the records are not all unique, available apartments. The 2,930 were a broad review pool. [Numbers and methods](docs/CASE-STUDY.md).
+Historical captures include repeats; the records are not all unique, available apartments. The 2,930 were a broad review pool. [Numbers and methods](docs/case-study.md).
 
 ## Search beyond one site
 
@@ -24,7 +24,7 @@ A place farther away can still get you to work faster. Enter each roommate's des
 
 The household algorithm compares outbound and return routes, selects the fastest valid round trip within each person's commute cap when possible, and totals weekly travel time. Saved routes are reused.
 
-Driving estimates exclude rush-hour traffic. Routing needs the optional R/Java setup; [setup and algorithm details](docs/ROUTING.md).
+Driving estimates exclude rush-hour traffic. Routing needs the optional R/Java setup; [setup and algorithm details](docs/routing.md).
 
 ## Run your search
 
@@ -43,7 +43,7 @@ For browser sources, open a clone of this repo in Codex or Claude Code and ask:
 
 Upgrading from Room & Route? Add `--force` to the install command above. Existing `.housing/` searches are detected automatically, and the `housing` command still works.
 
-Chicago has the maintained source catalog. Other cities can reuse the collectors and browser recipes with local sources added. Coverage has gaps; this cannot guarantee every listing. [Browser workflow](docs/BROWSER-COLLECTION.md) · [Source coverage](docs/COLLECTION.md)
+Chicago has the maintained source catalog. Other cities can reuse the collectors and browser recipes with local sources added. Coverage has gaps; this cannot guarantee every listing. [Browser workflow](docs/browser-collection.md) · [Source coverage](docs/collection.md)
 
 <details>
 <summary>Try the demo or develop locally</summary>
@@ -58,7 +58,7 @@ uv sync --locked
 uv run pytest
 ```
 
-The demo needs no routing setup. [Architecture](docs/ARCHITECTURE.md).
+The demo needs no routing setup. [Architecture](docs/architecture.md).
 
 </details>
 

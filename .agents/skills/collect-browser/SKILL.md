@@ -3,7 +3,7 @@ name: collect-browser
 description: Collect apartment result cards from declared public browser sources into Goldblum's private assisted ledger.
 ---
 
-Read `docs/BROWSER-COLLECTION.md`, then run `goldblum assisted plan` in the user's private workspace. Resume saved pagination first; otherwise choose an untouched assisted source that can add useful coverage.
+Read `docs/browser-collection.md`, then run `goldblum assisted plan` in the user's private workspace. Resume saved pagination first; otherwise choose an untouched assisted source that can add useful coverage.
 
 Open the declared public search page and apply the user's filters through the site UI. Verify the visible filters. Saved config criteria are not automatically applied: record only visibly checked filters, or use `{"scope":"unfiltered"}`.
 

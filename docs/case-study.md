@@ -24,7 +24,7 @@ The README graphic uses these aggregate facts, rechecked against the retained fi
 
 The broad candidate screen predates the reusable package. Its handling of missing fields is not the current filtering policy, which retains unknowns for review. The routing manifest is a later stage of the original search; its 7,013 origins are not a subset of the 2,930 candidate-screen records.
 
-[Aggregate data and evidence hashes](assets/chicago-search-stats.json) preserve the basis without publishing the underlying private files. The visual describes the original July search, not a fresh run of today's package. The September browser-collection check is documented separately in [browser-assisted collection](BROWSER-COLLECTION.md#bounded-live-check-september-2026).
+[Aggregate data and evidence hashes](assets/chicago-search-stats.json) preserve the basis without publishing the underlying private files. The visual describes the original July search, not a fresh run of today's package. The September browser-collection check is documented separately in [browser-assisted collection](browser-collection.md#bounded-live-check-september-2026).
 
 ## Public-data boundary
 

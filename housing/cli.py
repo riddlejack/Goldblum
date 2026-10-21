@@ -122,7 +122,7 @@ def collect(store, only=None):
             imported = {"observations_added": 0}
         store.record_run(source["id"], result)
         summaries.append({"source": source["id"], **{k: v for k, v in result.items() if k != "listings"}, **imported})
-    no_sources = "No enabled sources. See https://github.com/riddlejack/goldblum/blob/main/docs/COLLECTION.md."
+    no_sources = "No enabled sources. See https://github.com/riddlejack/goldblum/blob/main/docs/collection.md."
     return {"sources": summaries, "message": no_sources if not summaries else "Previous inventory is retained, including after failed or partial runs."}
 
 
@@ -196,7 +196,7 @@ def main(argv=None):
             print_json({"version": __version__, "python": sys.version.split()[0], "workspace": str(args.workspace.resolve()),
                         "initialized": (args.workspace / "config.json").exists(),
                         "routing": {"Rscript": bool(shutil.which("Rscript")), "java": bool(shutil.which("java")),
-                                    "note": "Optional. See https://github.com/riddlejack/goldblum/blob/main/docs/ROUTING.md; executable presence is not engine validation."},
+                                    "note": "Optional. See https://github.com/riddlejack/goldblum/blob/main/docs/routing.md; executable presence is not engine validation."},
                         "core": "No Node, Java, R, API key or LLM needed for import, comparison and export."})
             return 0
         workspace = args.workspace.expanduser().resolve()
