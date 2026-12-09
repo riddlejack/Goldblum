@@ -93,6 +93,21 @@ def test_layout_holds_between_breakpoints():
     assert widths[0] >= 50 and widths[-1] >= 72
 
 
+
+def test_compare_corner_pins_like_its_row_and_column():
+    """v0.6.1: on a 390 phone the "In rank order" corner slid 104 px down over "Cost and space", showing only "ch"."""
+    css = _css()
+    # Below 980 the table scrolls sideways in its own box, so the header row stops pinning under the masthead.
+    # It must drop the masthead offset with it: a sticky cell keeps `top`, and inside that box it pushes the cell down.
+    assert "overflow-x: auto" in _rule(css, ".compare-wrap", within="@media (max-width: 980px)")
+    head = _rule(css, ".compare-table thead th", within="@media (max-width: 980px)")
+    assert "position: static" in head and "top: auto" in head
+    # On a phone the first column, corner included, pins sideways only, as the row labels do
+    first = ".compare-table th:first-child, .compare-table td:first-child:not([colspan])"
+    pinned = _rule(css, first, within="@media (max-width: 680px)")
+    assert "position: sticky" in pinned and "left: 0" in pinned
+    assert not re.search(r"(?<![-\w])top\s*:\s*(?!auto)", pinned)
+
 def _rules(css):
     """(selector, declarations) for every innermost rule, comments removed."""
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)

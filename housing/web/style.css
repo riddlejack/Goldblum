@@ -921,8 +921,10 @@ textarea.input { height: auto; }
   .pipeline-board { grid-template-columns: minmax(0, 1fr); gap: 36px; }
   .keynums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card-drawer { grid-template-columns: minmax(0, 1fr); }
+  /* the table scrolls sideways in its own box, so the header row can't pin under the masthead: it drops its offset
+     too, or a cell made sticky for the sideways scroll (the phone's corner) slides that far down over the rows */
   .compare-wrap { overflow-x: auto; }
-  .compare-table thead th { position: static; }
+  .compare-table thead th { position: static; top: auto; }
   .compare-table { min-width: 0; }
   .compare-table col.compare-label-col { width: 150px; }
 }
