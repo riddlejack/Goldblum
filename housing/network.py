@@ -66,9 +66,9 @@ def _download(url, target, max_bytes=300 * 1024 * 1024):
 
 
 def prepare(workspace, config, *, download=False, refresh=False, city=None):
-    city = city or config.get("city", "Chicago")
-    if city.strip().lower() not in {"chicago", "chicago, il", "chicago, illinois"}:
-        raise ValueError("Automatic network setup currently supports Chicago. For another city, place its OSM PBF and GTFS files together and set routing.network_dir and timezone; see docs/routing.md.")
+    city = city or config.get("city") or "Chicago"
+    if city.strip().lower() not in {"chicago", "chicago, il", "chicago, illinois", "chicago, usa"}:
+        raise ValueError("Automatic R5 network download currently covers Chicago. For any other city, use engine='transitous' (zero setup, works worldwide) or place your city's OSM PBF and GTFS files in routing.network_dir; see docs/routing.md.")
     folder = Path(workspace) / "network"
     result = {"directory": str(folder), "files": [dict(item) for item in CHICAGO], "downloaded": False,
               "note": "Chicago city extract, not the entire commuter region. Use a larger extract for suburban destinations. Downloads run only with --download; existing files are reused unless --refresh."}

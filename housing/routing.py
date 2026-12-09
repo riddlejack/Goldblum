@@ -16,19 +16,29 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from copy import deepcopy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
+from urllib import error as urlerror, parse as urlparse_mod, request as urlrequest
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from . import __version__
 
 
 SCHEMA_VERSION = 2
-ENGINE_ADAPTER_REVISION = 2
+ENGINE_ADAPTER_REVISION = 3
+SUPPORTED_ENGINES = ("transitous", "motis", "r5r")
 SUPPORTED_MODES = ("walk", "transit", "bike", "drive")
+TRANSITOUS_URL = "https://api.transitous.org/api/v1/plan"
+MOTIS_USER_AGENT = f"goldblum/{__version__} (open-source apartment commute tool; https://github.com/riddlejack/goldblum)"
+_sleep = time.sleep
 DEFAULT_ROUTING: dict[str, Any] = {
-    "engine": "r5r",
+    "engine": "transitous",
+    "motis_url": TRANSITOUS_URL,
+    "round_coords": 4,
     "date": None,
     "outbound_time": "08:00",
     "return_time": "17:30",
@@ -61,12 +71,27 @@ def _json_hash(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _next_tuesday(tz_name: str) -> str:
+    try:
+        today = datetime.now(ZoneInfo(tz_name)).date()
+    except ZoneInfoNotFoundError:
+        today = date.today()
+    days_ahead = (1 - today.weekday()) % 7
+    if days_ahead == 0:
+        days_ahead = 7
+    return (today + timedelta(days=days_ahead)).isoformat()
+
+
 def _routing_settings(config: dict[str, Any]) -> dict[str, Any]:
     routing = dict(DEFAULT_ROUTING)
     raw = config.get("routing") or {}
     if not isinstance(raw, dict):
         raise RoutingError("config.routing must be an object")
     routing.update(raw)
+    if "engine" not in raw and routing.get("network_dir"):
+        routing["engine"] = "r5r"
+    if not routing.get("date") and routing.get("engine") in ("transitous", "motis"):
+        routing["date"] = _next_tuesday(str(config.get("timezone") or "UTC"))
     return routing
 
 
@@ -279,13 +304,20 @@ def _configured_listing_ids(config: dict[str, Any]) -> set[str] | None:
 
 
 def _validate_settings(config: dict[str, Any], settings: dict[str, Any]) -> None:
-    if settings.get("engine") != "r5r":
-        raise RoutingError("config.routing.engine must be 'r5r'")
-    network_dir = settings.get("network_dir")
-    if not network_dir:
-        raise RoutingError("config.routing.network_dir is required")
-    if not Path(str(network_dir)).expanduser().is_dir():
-        raise RoutingError(f"routing network directory does not exist: {network_dir}")
+    engine = settings.get("engine")
+    if engine not in SUPPORTED_ENGINES:
+        raise RoutingError(f"config.routing.engine must be one of: {', '.join(SUPPORTED_ENGINES)}")
+    if engine == "r5r":
+        network_dir = settings.get("network_dir")
+        if not network_dir:
+            raise RoutingError("config.routing.network_dir is required for r5r (or switch engine to 'transitous' for zero-setup worldwide commutes)")
+        if not Path(str(network_dir)).expanduser().is_dir():
+            raise RoutingError(f"routing network directory does not exist: {network_dir}")
+    elif engine == "motis":
+        motis_url = str(settings.get("motis_url") or "").strip()
+        parsed = urlparse_mod.urlsplit(motis_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise RoutingError("config.routing.motis_url must be a valid HTTP(S) URL for local MOTIS")
     timezone_name = config.get("timezone")
     if not isinstance(timezone_name, str) or not timezone_name:
         raise RoutingError("config.timezone is required")
@@ -858,17 +890,165 @@ def _origin_matrix(origins, destinations, jobs, config, settings, output_dir):
                        "origins_reused": len(groups) - len(pending)}
 
 
+def _motis_iso_time(day: str, clock: str, tz_name: str) -> str:
+    local = datetime.fromisoformat(f"{day}T{clock}:00").replace(tzinfo=ZoneInfo(tz_name))
+    return local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _motis_query_pair(
+    endpoint: str,
+    from_lat: float,
+    from_lon: float,
+    to_lat: float,
+    to_lon: float,
+    mode: str,
+    iso_time: str,
+    *,
+    max_trip_minutes: int = 120,
+    timeout: int = 20,
+) -> float | None:
+    params: dict[str, str] = {
+        "fromPlace": f"{from_lat},{from_lon}",
+        "toPlace": f"{to_lat},{to_lon}",
+        "time": iso_time,
+        "numItineraries": "3",
+        "maxTravelTime": str(max_trip_minutes),
+    }
+    if mode == "walk":
+        params["directModes"] = "WALK"
+        params["transitModes"] = ""
+    elif mode == "bike":
+        params["directModes"] = "BIKE"
+        params["transitModes"] = ""
+    elif mode == "drive":
+        params["directModes"] = "CAR"
+        params["transitModes"] = ""
+    else:
+        params["directModes"] = "WALK"
+        params["transitModes"] = "TRANSIT"
+    url = f"{endpoint}?{urlparse_mod.urlencode(params)}"
+    req = urlrequest.Request(url, headers={"User-Agent": MOTIS_USER_AGENT, "Accept": "application/json"})
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            with urlrequest.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace"))
+            durations: list[float] = []
+            for key in ("itineraries", "direct"):
+                for item in data.get(key) or []:
+                    dur = _finite_number(item.get("duration"))
+                    if dur is not None and dur >= 0:
+                        durations.append(dur / 60.0)
+            return min(durations) if durations else None
+        except urlerror.HTTPError as exc:
+            last_exc = exc
+            if exc.code in (429, 502, 503, 504) and attempt == 0:
+                _sleep(0.8)
+                continue
+            return None
+        except (urlerror.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            last_exc = exc
+            if attempt == 0:
+                _sleep(0.5)
+                continue
+            return None
+    if last_exc:
+        return None
+    return None
+
+
+def _execute_motis(
+    *,
+    origins: list[dict[str, Any]],
+    destinations: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+    config: dict[str, Any],
+    settings: dict[str, Any],
+    output_dir: Path,
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Query public Transitous or a local MOTIS server with private per-pair disk caching."""
+    engine = settings["engine"]
+    endpoint = TRANSITOUS_URL if engine == "transitous" else str(settings.get("motis_url") or TRANSITOUS_URL)
+    decimals = int(settings.get("round_coords") or 4) if engine == "transitous" else 6
+    dest_by_key = {d["id"]: d for d in destinations}
+    cache_dir = output_dir / "motis"
+    if settings.get("cache"):
+        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    rows: list[dict[str, str]] = []
+    requests_made = 0
+    cache_hits = 0
+    max_trip = int(settings["max_trip_minutes"])
+    tz_name = str(config["timezone"])
+
+    for job in jobs:
+        direction = job["direction"]
+        mode = job["mode"]
+        day, clock_sec = job["departure"].split(" ")
+        clock = clock_sec[:5]
+        iso_time = _motis_iso_time(day, clock, tz_name)
+        dest_keys = [k for k in str(job["destination_keys"]).split(";") if k in dest_by_key]
+        for origin in origins:
+            o_lat = round(float(origin["lat"]), decimals)
+            o_lon = round(float(origin["lon"]), decimals)
+            for d_key in dest_keys:
+                dest = dest_by_key[d_key]
+                d_lat = round(float(dest["lat"]), decimals)
+                d_lon = round(float(dest["lon"]), decimals)
+                if direction == "outbound":
+                    f_id, t_id = origin["id"], d_key
+                    f_lat, f_lon, t_lat, t_lon = o_lat, o_lon, d_lat, d_lon
+                else:
+                    f_id, t_id = d_key, origin["id"]
+                    f_lat, f_lon, t_lat, t_lon = d_lat, d_lon, o_lat, o_lon
+                pair_key = _json_hash([endpoint, mode, iso_time, f_lat, f_lon, t_lat, t_lon, max_trip])
+                cache_file = cache_dir / f"{pair_key}.json"
+                minutes: float | None = None
+                loaded = False
+                if settings.get("cache") and cache_file.is_file():
+                    try:
+                        minutes = json.loads(cache_file.read_text(encoding="utf-8")).get("minutes")
+                        loaded = True
+                        cache_hits += 1
+                    except (OSError, ValueError):
+                        loaded = False
+                if not loaded:
+                    if requests_made > 0 and engine == "transitous":
+                        _sleep(0.15)
+                    minutes = _motis_query_pair(
+                        endpoint, f_lat, f_lon, t_lat, t_lon, mode, iso_time,
+                        max_trip_minutes=max_trip,
+                    )
+                    requests_made += 1
+                    if settings.get("cache"):
+                        tmp = cache_file.with_suffix(".tmp")
+                        tmp.write_text(json.dumps({"minutes": minutes}, allow_nan=False), encoding="utf-8")
+                        if os.name == "posix":
+                            tmp.chmod(0o600)
+                        tmp.replace(cache_file)
+                if minutes is not None:
+                    rows.append({
+                        "job_id": job["job_id"],
+                        "direction": direction,
+                        "mode": mode,
+                        "from_id": f_id,
+                        "to_id": t_id,
+                        "minutes": str(round(float(minutes), 2)),
+                    })
+    return rows, {
+        "endpoint": endpoint,
+        "requests_made": requests_made,
+        "cache_hits": cache_hits,
+        "coord_precision_decimals": decimals,
+    }
+
+
 def compute_routes(
     listings: Iterable[dict[str, Any]],
     config: dict[str, Any],
     output_dir: Path,
 ) -> dict[str, Any]:
-    """Compute requested OSM/GTFS routes with a local r5r engine.
-
-    One result is returned for every listing/person/destination/allowed-mode
-    combination, including combinations whose route is unavailable.  Missing
-    values are JSON null and never zero.
-    """
+    """Compute requested multi-person routes via Transitous/MOTIS (any city) or local R5."""
 
     listing_rows = list(listings)
     listing_ids: set[str] = set()
@@ -888,8 +1068,10 @@ def compute_routes(
         )
     settings = _routing_settings(config)
     _validate_settings(config, settings)
-    network_dir = Path(str(settings["network_dir"])).expanduser().resolve()
-    _validate_network_cache(network_dir)
+    engine = settings["engine"]
+    network_dir = Path(str(settings["network_dir"])).expanduser().resolve() if engine == "r5r" else None
+    if network_dir is not None:
+        _validate_network_cache(network_dir)
     people, destinations = _normalized_people(config, settings)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -946,7 +1128,7 @@ def compute_routes(
         for destination in destinations
     }
     gtfs_feeds: list[dict[str, Any]] = []
-    if "transit" in modes_to_compute:
+    if engine == "r5r" and "transit" in modes_to_compute and network_dir is not None:
         gtfs_feeds = _validate_gtfs_dates(
             network_dir, requested_dates
         )
@@ -954,14 +1136,24 @@ def compute_routes(
     matrix_rows: list[dict[str, str]] = []
     engine_metadata: dict[str, Any] = {}
     if valid_origins and valid_destinations and jobs:
-        matrix_rows, engine_metadata = _origin_matrix(
-            origins=valid_origins,
-            destinations=valid_destinations,
-            jobs=jobs,
-            config=config,
-            settings=settings,
-            output_dir=output_dir,
-        )
+        if engine == "r5r":
+            matrix_rows, engine_metadata = _origin_matrix(
+                origins=valid_origins,
+                destinations=valid_destinations,
+                jobs=jobs,
+                config=config,
+                settings=settings,
+                output_dir=output_dir,
+            )
+        else:
+            matrix_rows, engine_metadata = _execute_motis(
+                origins=valid_origins,
+                destinations=valid_destinations,
+                jobs=jobs,
+                config=config,
+                settings=settings,
+                output_dir=output_dir,
+            )
 
     times: dict[tuple[str, str, str, str], float] = {}
     for row in matrix_rows:
@@ -973,6 +1165,7 @@ def compute_routes(
     person_by_id = {person["id"]: person for person in people}
     results: list[dict[str, Any]] = []
     parking = float(settings["drive_parking_minutes"])
+    transit_model_name = "r5_walk_transit" if engine == "r5r" else f"{engine}_walk_transit"
     for listing in scoped_listings:
         for destination in destinations:
             person = person_by_id[destination["person_id"]]
@@ -1030,7 +1223,7 @@ def compute_routes(
                     "model": (
                         "free_flow_osm_plus_parking"
                         if mode == "drive"
-                        else "r5_walk_transit"
+                        else transit_model_name
                         if mode == "transit"
                         else "osm_network"
                     ),
@@ -1053,13 +1246,18 @@ def compute_routes(
                         and person["max_minutes"] is not None
                         and max(outbound, returned) > person["max_minutes"]
                     ),
-                    "percentile": settings["percentile"],
-                    "time_window_minutes": settings["time_window_minutes"] if mode == "transit" else 1,
+                    "percentile": settings["percentile"] if engine == "r5r" else None,
+                    "time_window_minutes": settings["time_window_minutes"] if mode == "transit" and engine == "r5r" else 1,
                     "parking_minutes_per_leg": parking if mode == "drive" else 0,
                 }
                 results.append(result)
 
     missing_count = sum(not result["roundtrip_valid"] for result in results)
+    engine_label = {
+        "r5r": ("R5 via r5r", "local_osm_gtfs"),
+        "transitous": ("Transitous (MOTIS)", "public_motis_osm_gtfs"),
+        "motis": ("MOTIS (local)", "local_motis_osm_gtfs"),
+    }[engine]
     payload = {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -1069,20 +1267,20 @@ def compute_routes(
         "request_fingerprint": fingerprint,
         "cache": {"hit": False, "key": fingerprint},
         "engine": {
-            "name": "R5 via r5r",
-            "method": "local_osm_gtfs",
+            "name": engine_label[0],
+            "method": engine_label[1],
             "metadata": engine_metadata,
         },
         "provenance": {
             "timezone": config["timezone"],
-            "network": _network_stamp(config),
-            "source_sha256": _source_hashes(network_dir),
+            "network": _network_stamp(config) if engine == "r5r" else {"engine": engine},
+            "source_sha256": _source_hashes(network_dir) if network_dir is not None else {},
             "gtfs_feeds": gtfs_feeds,
             "route_models": {
                 "walk": "OSM street network",
-                "bike": f"OSM street network, maximum LTS {settings['max_lts']}",
-                "transit": "R5 walk plus scheduled-transit option with walking access and egress",
-                "drive": "OSM/R5 free-flow time; no traffic; parking overhead added per leg",
+                "bike": f"OSM street network, maximum LTS {settings['max_lts']}" if engine == "r5r" else "OSM cycling network via MOTIS",
+                "transit": "R5 walk plus scheduled-transit option with walking access and egress" if engine == "r5r" else "MOTIS/Transitous scheduled transit plus walking access and egress (door-to-door itinerary)",
+                "drive": "OSM free-flow time; no rush-hour traffic; parking overhead added per leg",
             },
             "park_and_ride": "not_implemented",
         },

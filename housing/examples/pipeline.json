@@ -1,0 +1,59 @@
+[
+  {
+    "id": "example-manager:south-loop-4b",
+    "stage": "tour_booked",
+    "tier": "contact_now",
+    "tour_time": "Sat 2:00 PM",
+    "next_action": "Confirm 2-month-free concession applies on 12-mo lease & inspect closet sizes",
+    "follow_up_due": "2026-09-20",
+    "contact_name": "Leasing Office (Demo)",
+    "contact_channel": "Email",
+    "live_status": "active",
+    "note": "Top pick so far — effective rent drops to $1,167 each and everyone is under 25 min."
+  },
+  {
+    "id": "example-manager:bridgeport-2f",
+    "stage": "replied",
+    "tier": "contact_now",
+    "next_action": "Reply with Sunday morning tour times for all three roommates",
+    "follow_up_due": "2026-09-19",
+    "contact_name": "Property Manager (Demo)",
+    "contact_channel": "Email",
+    "live_status": "active",
+    "note": "Manager confirmed garage spot is included and back deck faces west."
+  },
+  {
+    "id": "example-showmojo:near-west-302",
+    "stage": "contacted",
+    "tier": "strong_next",
+    "next_action": "Follow up if no reply by Friday afternoon",
+    "follow_up_due": "2026-09-21",
+    "live_status": "active",
+    "note": "Sent inquiry asking about third bedroom dimensions and utility estimate."
+  },
+  {
+    "id": "example-appfolio:west-loop-5c",
+    "stage": "contacted",
+    "tier": "strong_next",
+    "next_action": "Check whether timber loft bedrooms have full-height walls",
+    "follow_up_due": "2026-09-21",
+    "live_status": "active",
+    "note": "Great commutes for Morgan & Riley; verify bedroom privacy on tour."
+  },
+  {
+    "id": "example-craigslist:pilsen-2r",
+    "stage": "verified",
+    "tier": "strong_next",
+    "next_action": "Ask landlord for square footage and street/garage parking options",
+    "live_status": "active",
+    "note": "Lowest rent among all-under-cap options; sq ft is still unknown."
+  },
+  {
+    "id": "example-managebuilding:bronzeville-1a",
+    "stage": "verified",
+    "tier": "watch",
+    "next_action": "Ask Riley if 34 min transit (2 min over cap) is acceptable for 4BR/3BA",
+    "live_status": "active",
+    "note": "Best space per person and extra bedroom for office; 2 min over Riley's cap."
+  }
+]

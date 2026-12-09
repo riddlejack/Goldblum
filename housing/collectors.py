@@ -14,16 +14,20 @@ import hashlib
 import importlib
 import json
 import re
+import time
 from typing import Any, Callable, Iterable, Mapping
 from urllib import error, request, robotparser
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
+from . import __version__
 
-USER_AGENT = "goldblum/0.1 (local personal-use collector)"
+USER_AGENT = f"goldblum/{__version__} (local personal-use collector)"
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 MAX_PAGES = 10
 MAX_LISTINGS = 5_000
 MAX_REQUESTS = 20
+MAX_CRAWL_DELAY = 10.0
+_sleep = time.sleep
 PARSABLE_ADAPTERS = ("appfolio", "managebuilding", "showmojo", "craigslist", "sabbaticalhomes", "json")
 SUPPORTED_ADAPTERS = PARSABLE_ADAPTERS + ("homeharvest", "assisted")
 PARSER_VERSIONS = {
@@ -152,13 +156,96 @@ def _number(value: str | None) -> int | float | None:
 
 def _money(value: str) -> int | float | None:
     # A range, deposit, or other multi-number string is not a single monthly rent.
-    amounts = re.findall(r"\$\s*([0-9][0-9,]*(?:\.\d{1,2})?)", value)
+    amounts = re.findall(r"(?:[CA]\$|[$£€])\s*([0-9][0-9,]*(?:\.\d{1,2})?)", value)
     if len(amounts) != 1:
         return None
     parsed = float(amounts[0].replace(",", ""))
     if parsed <= 0:
         return None
     return int(parsed) if parsed.is_integer() else parsed
+
+
+def _parse_pets_flag(value: object) -> tuple[bool | None, str | None]:
+    """Parse pets policy into strict bool|None plus optional descriptive note."""
+    if value is None or value == "":
+        return None, None
+    if isinstance(value, bool):
+        return value, None
+    text = _as_text(value)
+    if not text:
+        return None, None
+    low = text.lower()
+    if low in {"true", "yes", "1"}:
+        return True, None
+    if low in {"false", "no", "0", "none", "no pets", "not allowed", "no pets allowed", "not pet friendly"}:
+        return False, None
+    if re.search(r"\b(?:no\s+pets?|pets?\s+not\s+allowed|no\s+dogs?\s*(?:or|/|&)\s*cats?|not\s+pet[- ]friendly)\b", low):
+        return False, None
+    if re.search(r"\b(?:pet[- ]friendly|pets?\s+(?:allowed|ok|okay|welcome|negotiable|accepted)|(?:cats?|dogs?)\s+(?:ok|okay|allowed|welcome|friendly))\b", low):
+        return True, None
+    return None, f"Pets mentioned: {text[:120]}"
+
+
+def _parse_parking_flag(value: object) -> tuple[bool | None, str | None]:
+    """Parse parking availability into strict bool|None plus optional descriptive note."""
+    if value is None or value == "":
+        return None, None
+    if isinstance(value, bool):
+        return value, None
+    text = _as_text(value)
+    if not text:
+        return None, None
+    low = text.lower()
+    if low in {"true", "yes", "1"}:
+        return True, None
+    if low in {"false", "no", "0", "none", "no parking", "not available"}:
+        return False, None
+    if re.search(r"\b(?:no\s+(?:on[- ]?site\s+)?parking|parking\s+not\s+available)\b", low):
+        return False, None
+    if re.search(r"\b(?:garage|parking\s+(?:included|available|space|spot|on[- ]?site)|off[- ]?street\s+parking|assigned\s+parking|carport|driveway|one\s+space|\d+\s+spaces?)\b", low):
+        return True, None
+    return None, f"Parking mentioned: {text[:120]}"
+
+
+def _extract_unit(address: str | None) -> tuple[str | None, str | None]:
+    """Extract an explicit unit token (Apt 4, Unit 2B, #301) without guessing street numbers."""
+    if not address:
+        return address, None
+    match = re.search(r"(?:,\s*|\s+)(?:apt\.?|unit|ste\.?|suite|#)\s*([A-Za-z0-9][A-Za-z0-9-]{0,12})\b", address, re.I)
+    if not match:
+        return address, None
+    return address, match.group(1).strip()
+
+
+_WORD_NUMS = {"one": 1.0, "two": 2.0, "three": 3.0, "half": 0.5}
+
+
+def _extract_concession(text: str) -> tuple[float | None, str | None]:
+    """Detect advertised free-month concessions like '2 months free' or '1 month free'."""
+    if not text:
+        return None, None
+    match = re.search(
+        r"\b((?:\d+(?:\.\d+)?)|one|two|three|half)\s+months?\s+free\b",
+        text,
+        re.I,
+    )
+    if not match:
+        return None, None
+    raw_num = match.group(1).lower()
+    months = _WORD_NUMS.get(raw_num)
+    if months is None:
+        try:
+            months = float(raw_num)
+        except ValueError:
+            return None, None
+    if not 0 < months <= 6:
+        return None, None
+    return months, _clean(match.group(0))
+
+
+def _join_notes(*parts: str | None) -> str | None:
+    cleaned = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+    return "; ".join(cleaned) or None
 
 
 def _bed_bath(value: str) -> tuple[int | float | None, int | float | None]:
@@ -227,10 +314,12 @@ def _listing(
     available_date: str | None = None,
     property_type: str | None = None,
     amenities: list[str] | None = None,
-    pets: str | None = None,
-    parking: str | None = None,
+    pets: bool | None = None,
+    parking: bool | None = None,
     notes: str | None = None,
     total_monthly_cost: int | float | None = None,
+    concession_months: float | None = None,
+    concession_text: str | None = None,
 ) -> dict:
     row = {
         "id": f"{source}:{provider_id}",
@@ -248,8 +337,8 @@ def _listing(
         "available_date": available_date or None,
         "property_type": property_type or None,
         "amenities": amenities,
-        "pets": pets or None,
-        "parking": parking or None,
+        "pets": pets,
+        "parking": parking,
         "lat": None,
         "lon": None,
         "observed_at": observed_at,
@@ -259,6 +348,10 @@ def _listing(
         row["notes"] = notes
     if total_monthly_cost is not None:
         row["total_monthly_cost"] = total_monthly_cost
+    if concession_months is not None:
+        row["concession_months"] = concession_months
+    if concession_text:
+        row["concession_text"] = concession_text
     return row
 
 
@@ -319,7 +412,8 @@ def _parse_appfolio(root: _Node, base_url: str, source: str, observed_at: str) -
         sqft = _square_feet(sqft_text) or _number(sqft_text.replace(",", ""))
         notes = f"Availability reported by source: {available}" if available else None
         if total_monthly_cost is not None and rent is None:
-            notes = ((notes + "; ") if notes else "") + "Base rent not reported; total monthly cost retained separately"
+            notes = _join_notes(notes, "Base rent not reported; total monthly cost retained separately")
+        concession_months, concession_text = _extract_concession(_text(card))
 
         rows.append(
             _listing(
@@ -338,6 +432,8 @@ def _parse_appfolio(root: _Node, base_url: str, source: str, observed_at: str) -
                 observed_at=observed_at,
                 notes=notes,
                 total_monthly_cost=total_monthly_cost,
+                concession_months=concession_months,
+                concession_text=concession_text,
             )
         )
     return rows
@@ -405,6 +501,8 @@ def _parse_json(payload: str | bytes, base_url: str, source: str, observed_at: s
         if not isinstance(historical, bool):
             raise ValueError("JSON listing historical must be boolean")
 
+        pets_flag, pets_note = _parse_pets_flag(record.get("pets"))
+        parking_flag, parking_note = _parse_parking_flag(record.get("parking"))
         row = _listing(
             source=source,
             provider_id=provider_id,
@@ -420,11 +518,13 @@ def _parse_json(payload: str | bytes, base_url: str, source: str, observed_at: s
             available_date=_json_scalar(record.get("available_date"), "available_date"),
             property_type=_json_scalar(record.get("property_type"), "property_type"),
             amenities=_string_list(record.get("amenities"), "amenities"),
-            pets=_as_text(record.get("pets")),
-            parking=_as_text(record.get("parking")),
+            pets=pets_flag,
+            parking=parking_flag,
             observed_at=observed_at,
-            notes=_json_scalar(record.get("notes"), "notes"),
+            notes=_join_notes(_json_scalar(record.get("notes"), "notes"), pets_note, parking_note),
             total_monthly_cost=_json_number(record.get("total_monthly_cost"), "total_monthly_cost"),
+            concession_months=_json_number(record.get("concession_months"), "concession_months"),
+            concession_text=_json_scalar(record.get("concession_text"), "concession_text"),
         )
         row["lat"] = lat
         row["lon"] = lon
@@ -541,6 +641,11 @@ def _parse_showmojo(root: _Node, base_url: str, source: str, observed_at: str) -
             if re.search(rf"\b{candidate}\b", rent_info, re.I):
                 property_type = candidate.lower()
                 break
+        pets_flag, pets_note = _parse_pets_flag(text) if re.search(r"\b(?:pets?|cats?|dogs?)\b", text, re.I) else (None, None)
+        parking_flag, parking_note = _parse_parking_flag(text) if re.search(r"\b(?:parking|garage|carport)\b", text, re.I) else (None, None)
+        concession_months, concession_text = _extract_concession(text)
+        if not unit:
+            _, unit = _extract_unit(street_unit)
         row = _listing(
             source=source,
             provider_id=provider_id,
@@ -555,12 +660,18 @@ def _parse_showmojo(root: _Node, base_url: str, source: str, observed_at: str) -
             sqft=sqft or _square_feet(text),
             available_date=available,
             property_type=property_type,
-            pets="reported in card text" if re.search(r"\bpets?\b", text, re.I) else None,
-            parking="reported in card text" if re.search(r"\b(?:parking|garage)\b", text, re.I) else None,
+            pets=pets_flag,
+            parking=parking_flag,
             observed_at=observed_at,
+            notes=_join_notes(pets_note, parking_note),
+            concession_months=concession_months,
+            concession_text=concession_text,
         )
-        row["lat"] = _coerce_number(card.attrs.get("data-lat"))
-        row["lon"] = _coerce_number(card.attrs.get("data-long"))
+        lat = _coerce_number(card.attrs.get("data-lat"))
+        lon = _coerce_number(card.attrs.get("data-long") or card.attrs.get("data-lng"))
+        if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 and not (lat == 0 and lon == 0):
+            row["lat"] = lat
+            row["lon"] = lon
         rows.append(row)
     return rows
 
@@ -644,9 +755,10 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
         bathrooms = _coerce_number(schema.get("numberOfBathroomsTotal")) if bathrooms is None else bathrooms
         geo = schema.get("geo") if isinstance(schema.get("geo"), Mapping) else schema
         location = _text(_first(card, _has_class("location")))
-        notes = f"Search-card location: {location}" if location and not address else None
-        pets = "reported in card text" if re.search(r"\b(?:cats?|dogs?|pets?)\b", text, re.I) else None
-        parking = "reported in card text" if re.search(r"\b(?:parking|garage)\b", text, re.I) else None
+        location_note = f"Search-card location: {location}" if location and not address else None
+        pets_flag, pets_note = _parse_pets_flag(text) if re.search(r"\b(?:cats?|dogs?|pets?)\b", text, re.I) else (None, None)
+        parking_flag, parking_note = _parse_parking_flag(text) if re.search(r"\b(?:parking|garage)\b", text, re.I) else (None, None)
+        concession_months, concession_text = _extract_concession(text)
         row = _listing(
             source=source,
             provider_id=provider_id,
@@ -660,13 +772,18 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
             bathrooms=bathrooms,
             sqft=_square_feet(text),
             property_type=_as_text(schema.get("@type")),
-            pets=pets,
-            parking=parking,
+            pets=pets_flag,
+            parking=parking_flag,
             observed_at=observed_at,
-            notes=notes,
+            notes=_join_notes(location_note, pets_note, parking_note),
+            concession_months=concession_months,
+            concession_text=concession_text,
         )
-        row["lat"] = _coerce_number(geo.get("latitude")) if isinstance(geo, Mapping) else None
-        row["lon"] = _coerce_number(geo.get("longitude")) if isinstance(geo, Mapping) else None
+        lat = _coerce_number(geo.get("latitude")) if isinstance(geo, Mapping) else None
+        lon = _coerce_number(geo.get("longitude")) if isinstance(geo, Mapping) else None
+        if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 and not (lat == 0 and lon == 0):
+            row["lat"] = lat
+            row["lon"] = lon
         rows.append(row)
     return rows
 
@@ -703,6 +820,8 @@ def _parse_sabbaticalhomes(root: _Node, base_url: str, source: str, observed_at:
         title = title_node.attrs.get("data-listing-title", "") if title_node else ""
         if not title:
             title = _text(_first(card, _has_class("listing-card-title")))
+        pets_flag, pets_note = _parse_pets_flag(text) if re.search(r"\bpets?\b", text, re.I) else (None, None)
+        parking_flag, parking_note = _parse_parking_flag(text) if re.search(r"\b(?:parking|garage)\b", text, re.I) else (None, None)
         rows.append(_listing(
             source=source,
             provider_id=provider_id,
@@ -717,10 +836,10 @@ def _parse_sabbaticalhomes(root: _Node, base_url: str, source: str, observed_at:
             sqft=_square_feet(text),
             available_date=available or None,
             property_type="furnished home",
-            pets="reported in card text" if re.search(r"\bpets?\b", text, re.I) else None,
-            parking="reported in card text" if re.search(r"\b(?:parking|garage)\b", text, re.I) else None,
+            pets=pets_flag,
+            parking=parking_flag,
             observed_at=observed_at,
-            notes=notes,
+            notes=_join_notes(notes, pets_note, parking_note),
         ))
     return rows
 
@@ -814,22 +933,29 @@ def _robots_url(page_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, "/robots.txt", "", ""))
 
 
-def _robots_permission(page_url: str, timeout: int) -> tuple[bool, str, int]:
+def _robots_permission(page_url: str, timeout: int) -> tuple[bool, str, int, float]:
     robots_url = _robots_url(page_url)
     result = _fetch_url(robots_url, timeout, accept="text/plain,*/*;q=0.1")
     if urlsplit(result.url).netloc.lower() != urlsplit(page_url).netloc.lower():
-        return False, "robots.txt redirected to a different host; collection stopped", 1
+        return False, "robots.txt redirected to a different host; collection stopped", 1, 0.0
     if result.status in (404, 410):
-        return True, f"robots.txt absent (HTTP {result.status})", 1
+        return True, f"robots.txt absent (HTTP {result.status})", 1, 0.0
     if result.status != 200:
         detail = result.error or f"HTTP {result.status}"
-        return False, f"robots.txt unavailable ({detail}); collection stopped", 1
+        return False, f"robots.txt unavailable ({detail}); collection stopped", 1, 0.0
     parser = robotparser.RobotFileParser()
     parser.set_url(robots_url)
     parser.parse(result.body.decode("utf-8", errors="replace").splitlines())
     if not parser.can_fetch(USER_AGENT, page_url):
-        return False, "robots.txt disallows this listings URL", 1
-    return True, "robots.txt allows this path (this is not a terms-of-use determination)", 1
+        return False, "robots.txt disallows this listings URL", 1, 0.0
+    raw_delay = parser.crawl_delay(USER_AGENT)
+    if raw_delay is None:
+        raw_delay = parser.crawl_delay("*")
+    try:
+        delay = min(MAX_CRAWL_DELAY, max(0.0, float(raw_delay))) if raw_delay is not None else 0.0
+    except (TypeError, ValueError):
+        delay = 0.0
+    return True, "robots.txt allows this path (use at your own risk; not a terms-of-use determination)", 1, delay
 
 
 def _blocked_page(html: str) -> bool:
@@ -1119,10 +1245,13 @@ def _homeharvest_rows(raw: object, source_id: str, observed_at: str) -> list[dic
         elif exact_rent is None and (rent_min is not None or rent_max is not None):
             rent_note = f"Advertised rent range: {rent_min if rent_min is not None else 'unknown'} to {rent_max if rent_max is not None else 'unknown'}"
         description_text = _as_text(_nested(record, "description.text", "text"))
-        pets = _as_text(_nested(record, "pet_policy", "pets"))
-        if pets is None and description_text:
-            pet_match = re.search(r"\b(?:cats?|dogs?|pets?)\b[^.;]{0,60}", description_text, re.I)
-            pets = _clean(pet_match.group(0)) if pet_match else None
+        raw_pets = _nested(record, "pet_policy", "pets")
+        if raw_pets is None and description_text:
+            pet_match = re.search(r"\b(?:no\s+pets?|pet[- ]friendly|(?:cats?|dogs?|pets?)\s+(?:ok|allowed|welcome|not\s+allowed))\b[^.;]{0,40}", description_text, re.I)
+            raw_pets = _clean(pet_match.group(0)) if pet_match else None
+        pets_flag, pets_note = _parse_pets_flag(raw_pets)
+        parking_flag, parking_note = _parse_parking_flag(_nested(record, "parking", "parking_garage", "description.garage", "garage"))
+        concession_months, concession_text = _extract_concession(description_text or "")
         row = _listing(
             source=source_id,
             provider_id=str(provider_id),
@@ -1137,10 +1266,12 @@ def _homeharvest_rows(raw: object, source_id: str, observed_at: str) -> list[dic
             sqft=_coerce_number(_nested(record, "description.sqft", "sqft")),
             property_type=_as_text(_nested(record, "description.type", "property_type", "style")),
             amenities=_string_list(_nested(record, "tags", "amenities"), "amenities"),
-            pets=pets,
-            parking=_as_text(_nested(record, "parking", "parking_garage", "description.garage", "garage")),
+            pets=pets_flag,
+            parking=parking_flag,
             observed_at=observed_at,
-            notes=rent_note,
+            notes=_join_notes(rent_note, pets_note, parking_note),
+            concession_months=concession_months,
+            concession_text=concession_text,
         )
         row["lat"] = _coerce_number(_nested(record, "location.latitude", "latitude"))
         row["lon"] = _coerce_number(_nested(record, "location.longitude", "longitude"))
@@ -1253,7 +1384,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
     if urlsplit(start_url).netloc.lower() != parts.netloc.lower():
         return _result("error", "resume_url must use the configured source host", 0)
 
-    allowed, robots_message, requests_made = _robots_permission(page_url, timeout)
+    allowed, robots_message, requests_made, crawl_delay = _robots_permission(page_url, timeout)
     if not allowed:
         return _result("blocked", robots_message, requests_made)
 
@@ -1277,6 +1408,8 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
             errors.append("pagination pointed to a different host; collection stopped")
             break
         seen_pages.add(next_url)
+        if pages_attempted > 0 and crawl_delay > 0:
+            _sleep(crawl_delay)
         request_budget = max_requests - requests_made
         fetched, attempts = _fetch_with_retry(
             next_url, timeout, accept=accept, retries=retries, request_budget=request_budget

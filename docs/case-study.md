@@ -12,7 +12,9 @@ This release extracts the repeatable parts: shared parsers, source-scoped observ
 
 ## What the headline numbers mean
 
-The README graphic uses these aggregate facts, rechecked against the retained files on September 19, 2026:
+These aggregate facts, rechecked against the retained files on September 19, 2026, describe the original search:
+
+![Original Chicago search: 32,242 listing captures, 16,581 consolidated records, 2,930 records retained for review; commute modeling for 7,013 locations across 672 weekly departure slots.](assets/chicago-search.svg)
 
 | Number | Basis |
 | --- | --- |

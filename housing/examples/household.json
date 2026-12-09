@@ -1,8 +1,40 @@
 {
-  "city": "Chicago (synthetic demonstration)",
+  "city": "Chicago (synthetic demo)",
   "timezone": "America/Chicago",
   "currency": "USD",
   "sources": [],
+  "search": {
+    "residents": 3,
+    "budget_per_person": 1300,
+    "max_rent": 3900,
+    "min_bedrooms": 3,
+    "min_bathrooms": 2,
+    "min_sqft": 1200,
+    "move_in_date": "2026-10-01",
+    "pets_required": false,
+    "parking_required": false
+  },
+  "weights": {
+    "rent": 8,
+    "commute": 9,
+    "bathrooms": 6,
+    "space": 5,
+    "evidence": 4
+  },
+  "brief": {
+    "notes": "Three roommates splitting a 3+ bedroom place near transit. Prefer at least 2 full baths, in-unit or building laundry, and realistic commutes under each person's cap.",
+    "must_haves": [
+      "3+ bedrooms",
+      "2+ bathrooms",
+      "Under $1,300/person effective rent",
+      "Under each roommate's commute cap"
+    ],
+    "nice_to_haves": [
+      "Balcony or courtyard",
+      "Dishwasher",
+      "Bike storage"
+    ]
+  },
   "people": [
     {
       "id": "riley",
@@ -11,14 +43,14 @@
         "walk",
         "transit"
       ],
-      "max_minutes": 50,
+      "max_minutes": 32,
       "destinations": [
         {
           "id": "conservatory",
-          "name": "Lincoln Park Conservatory (example)",
+          "name": "Lincoln Park Conservatory (landmark)",
           "lat": 41.9236,
           "lon": -87.6355,
-          "days_per_week": 3
+          "days_per_week": 4
         }
       ]
     },
@@ -30,27 +62,44 @@
         "bike",
         "transit"
       ],
-      "max_minutes": 60,
+      "max_minutes": 35,
       "destinations": [
         {
-          "id": "museum",
-          "name": "Museum of Science and Industry (example)",
+          "id": "art-institute",
+          "name": "Art Institute of Chicago (landmark)",
+          "lat": 41.8796,
+          "lon": -87.6237,
+          "days_per_week": 4
+        }
+      ]
+    },
+    {
+      "id": "sam",
+      "name": "Sam",
+      "modes": [
+        "walk",
+        "transit"
+      ],
+      "max_minutes": 38,
+      "destinations": [
+        {
+          "id": "msi",
+          "name": "Museum of Science & Industry (landmark)",
           "lat": 41.7906,
           "lon": -87.5831,
-          "days_per_week": 4
+          "days_per_week": 3
         }
       ]
     }
   ],
   "routing": {
-    "engine": "r5r",
-    "network_dir": "",
-    "date": "2026-07-21",
+    "engine": "transitous",
+    "date": "2026-09-22",
     "outbound_time": "08:00",
     "return_time": "17:30",
-    "time_window_minutes": 3,
+    "time_window_minutes": 10,
     "percentile": 50,
-    "threads": 1,
+    "threads": 2,
     "max_memory_gb": 8,
     "max_trip_minutes": 120,
     "max_walk_minutes": 30,

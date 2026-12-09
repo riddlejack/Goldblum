@@ -12,8 +12,12 @@ def test_examples_are_explicitly_synthetic():
 
 def test_agent_skills_do_not_drift_between_clients():
     root = Path(__file__).parents[1]
-    for source in (root / ".agents/skills").glob("*/SKILL.md"):
-        assert source.read_bytes() == (root / ".claude/skills" / source.parent.name / "SKILL.md").read_bytes()
+    bundled = sorted(p.parent.name for p in (root / "housing/skills").glob("*/SKILL.md"))
+    assert bundled == ["collect-browser", "refresh-search", "repair-source", "setup-search"]
+    for name in bundled:
+        expected = (root / "housing/skills" / name / "SKILL.md").read_bytes()
+        assert (root / ".agents/skills" / name / "SKILL.md").read_bytes() == expected
+        assert (root / ".claude/skills" / name / "SKILL.md").read_bytes() == expected
 
 
 def test_default_workspace_preserves_legacy_search_and_prefers_initialized_goldblum(tmp_path, monkeypatch):
@@ -49,7 +53,7 @@ def test_bundled_routes_match_demo_and_reject_destination_changes():
     routes = json.loads(examples.joinpath("routes.json").read_text())
     assert routes["demo"] is True and routes_match(rows, config, routes)
     ranks = rank_listings(rows, config["people"], routes)
-    assert len(ranks) == 8 and all(rank["complete"] for rank in ranks)
+    assert len(ranks) == 12 and all(rank["complete"] for rank in ranks)
     config["people"][0]["max_minutes"] = 10
     assert routes_match(rows, config, routes)  # Preferences rerank without network work.
     config["people"][0]["destinations"][0]["lat"] += 0.1

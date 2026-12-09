@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "goldblum"
-version = "0.4.0"
-description = "Goldblum: find apartments and compare roommate commutes"
+version = "0.5.0"
+description = "Goldblum: find apartments in any city, rank by household brief, and compare multi-roommate commutes"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

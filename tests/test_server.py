@@ -52,3 +52,33 @@ def test_local_api_protects_configuration_and_imports(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_interface_assets_and_fonts_are_served_from_the_package(tmp_path):
+    store = Store(tmp_path)
+    save_config(tmp_path, default_config())
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, store=store, lock=threading.Lock()))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        page = urlopen(url + "/").read().decode()
+        for ref in ("/style.css", "/app.js", "/fonts/SchibstedGrotesk.woff2", 'id="sieve-headline"', 'id="caps-items"', 'id="compare-wrap"', 'id="keynums"'):
+            assert ref in page
+        css = urlopen(url + "/style.css").read().decode()
+        assert "font-variant-numeric: tabular-nums" in css
+        # One sans, no serif display face and no monospace; the site's ink leads
+        assert "Spectral" not in page + css and "monospace" not in css
+        assert "#0f2e66" in css
+        response = urlopen(url + "/fonts/SchibstedGrotesk.woff2")
+        assert response.headers["Content-Type"] == "font/woff2"
+        assert response.read(4) == b"wOF2"
+        for name in ("Spectral-Regular.woff2", "OFL-SchibstedGrotesk.txt"):
+            try:
+                urlopen(url + "/fonts/" + name)
+                raise AssertionError("Unlisted file served")
+            except HTTPError as exc:
+                assert exc.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()

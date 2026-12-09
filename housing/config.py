@@ -2,20 +2,27 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .cities_meta import resolve_city_meta
+
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
 
 def validate_config(config):
     if not isinstance(config, dict):
         raise ValueError("Configuration must be an object")
     try:
-        ZoneInfo(config.get("timezone", "America/Chicago"))
+        ZoneInfo(config.get("timezone", "UTC"))
     except (ZoneInfoNotFoundError, TypeError):
-        raise ValueError("Use an IANA timezone, for example America/Chicago") from None
-    if config.get("currency", "USD") != "USD":
-        raise ValueError("This release supports USD listings; other currencies need an adapter")
+        raise ValueError("Use an IANA timezone, for example America/Chicago or Europe/London") from None
+    currency = config.get("currency", "USD")
+    if not isinstance(currency, str) or not _CURRENCY_RE.fullmatch(currency.strip().upper()):
+        raise ValueError("currency must be a 3-letter ISO 4217 code such as USD, EUR, GBP or CAD")
+    config["currency"] = currency.strip().upper()
     from .search import validate_search
     validate_search(config.setdefault("search", {}))
     if not isinstance(config.get("city", ""), str) or len(config.get("city", "")) > 200:
@@ -79,6 +86,16 @@ def validate_config(config):
             raise ValueError("Enabled sources need a permission_note documenting your access basis")
     if not isinstance(config.get("routing", {}), dict):
         raise ValueError("routing must be an object")
+    weights = config.get("weights")
+    if weights is not None:
+        if not isinstance(weights, dict):
+            raise ValueError("weights must be an object")
+        for key, value in weights.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or value > 10:
+                raise ValueError(f"weights.{key} must be between 0 and 10")
+    brief = config.get("brief")
+    if brief is not None and not isinstance(brief, dict):
+        raise ValueError("brief must be an object")
     return config
 
 
@@ -99,6 +116,16 @@ def save_config(workspace, config):
     temp.replace(path)
 
 
-def default_config():
-    return {"city": "Chicago", "timezone": "America/Chicago", "currency": "USD",
-            "sources": [], "people": [], "routing": {}, "search": {}}
+def default_config(city=""):
+    meta = resolve_city_meta(city) if city else {"timezone": "UTC", "currency": "USD"}
+    return {
+        "city": city,
+        "timezone": meta["timezone"],
+        "currency": meta["currency"],
+        "sources": [],
+        "people": [],
+        "routing": {"engine": "transitous"},
+        "search": {},
+        "weights": {"rent": 8, "commute": 9, "bathrooms": 6, "space": 5, "evidence": 4},
+        "brief": {"notes": "", "must_haves": [], "nice_to_haves": []},
+    }

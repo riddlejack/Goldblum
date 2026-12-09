@@ -15,6 +15,41 @@ _CITY_ALIASES = {
     "chicago": "chicago",
     "chicago il": "chicago",
     "chicago illinois": "chicago",
+    "chicago il usa": "chicago",
+    "chicago usa": "chicago",
+    "chicago united states": "chicago",
+}
+
+_CRAIGSLIST_SUBDOMAINS = {
+    "austin": "austin",
+    "boston": "boston",
+    "chicago": "chicago",
+    "dallas": "dallas",
+    "denver": "denver",
+    "houston": "houston",
+    "los angeles": "losangeles",
+    "miami": "miami",
+    "minneapolis": "minneapolis",
+    "nashville": "nashville",
+    "new york": "newyork",
+    "nyc": "newyork",
+    "philadelphia": "philadelphia",
+    "phoenix": "phoenix",
+    "portland": "portland",
+    "san diego": "sandiego",
+    "san francisco": "sfbay",
+    "seattle": "seattle",
+    "st louis": "stlouis",
+    "toronto": "toronto",
+    "vancouver": "vancouver",
+    "washington": "washingtondc",
+    "washington dc": "washingtondc",
+    "london": "london",
+    "berlin": "berlin",
+    "paris": "paris",
+    "amsterdam": "amsterdam",
+    "sydney": "sydney",
+    "melbourne": "melbourne",
 }
 
 
@@ -22,39 +57,68 @@ def _city_slug(city: str) -> str:
     if not isinstance(city, str) or not city.strip():
         raise ValueError("city is required")
     normalized = re.sub(r"[^a-z0-9]+", " ", city.lower()).strip()
-    return _CITY_ALIASES.get(normalized, re.sub(r"\s+", "-", normalized))
+    if normalized in _CITY_ALIASES:
+        return _CITY_ALIASES[normalized]
+    first = re.sub(r"[^a-z0-9]+", " ", city.split(",")[0].lower()).strip()
+    if first in _CITY_ALIASES:
+        return _CITY_ALIASES[first]
+    return re.sub(r"\s+", "-", normalized)
+
+
+def _craigslist_subdomain(city: str) -> str | None:
+    normalized = re.sub(r"[^a-z0-9]+", " ", city.lower()).strip()
+    first = re.sub(r"[^a-z0-9]+", " ", city.split(",")[0].lower()).strip()
+    return _CRAIGSLIST_SUBDOMAINS.get(normalized) or _CRAIGSLIST_SUBDOMAINS.get(first)
 
 
 def _generic_catalog(city: str) -> dict:
+    clean_city = city.strip()
+    sources: list[dict] = []
+    cl_sub = _craigslist_subdomain(clean_city)
+    if cl_sub:
+        sources.append({
+            "id": f"craigslist-{cl_sub}",
+            "name": f"Craigslist {clean_city.split(',')[0].strip()} apartments",
+            "adapter": "craigslist",
+            "url": f"https://{cl_sub}.craigslist.org/search/apa?availabilityMode=0",
+            "enabled": True,
+            "catalog_source": True,
+            "permission_note": "Public unauthenticated static search cards; use at your own risk under source terms.",
+            "max_pages": 1,
+            "max_listings": 120,
+            "max_requests": 3,
+            "search": {},
+        })
+    sources.extend([
+        {
+            "id": "homeharvest-optional",
+            "name": "Optional Realtor rentals through HomeHarvest",
+            "adapter": "homeharvest",
+            "enabled": False,
+            "catalog_source": True,
+            "permission_note": "Optional open-source adapter; upstream access may fail and no proxy or challenge bypass is configured.",
+            "max_pages": 1,
+            "max_listings": 200,
+            "search": {"location": clean_city},
+        },
+        {
+            "id": "local-source-discovery",
+            "name": f"Discover local {clean_city.split(',')[0].strip()} managers & portals",
+            "adapter": "assisted",
+            "enabled": False,
+            "catalog_source": True,
+            "permission_note": "Use Goldblum's setup-search skill or add local AppFolio, ManageBuilding, ShowMojo, JSON, or browser sources.",
+            "assisted_reason": "Add local AppFolio, ManageBuilding, ShowMojo, or portal sources for this city via CLI, UI, or your AI agent.",
+            "max_pages": 1,
+            "max_listings": 1,
+            "search": {},
+        },
+    ])
     return {
-        "schema_version": "0.2",
-        "city": city.strip(),
-        "scope_note": "No maintained direct-source catalog yet. Custom sources still work; optional discovery entries are disabled by default.",
-        "sources": [
-            {
-                "id": "homeharvest-optional",
-                "name": "Optional Realtor rentals through HomeHarvest",
-                "adapter": "homeharvest",
-                "enabled": False,
-                "catalog_source": True,
-                "permission_note": "Optional open-source adapter; upstream access may fail and no proxy or challenge bypass is configured.",
-                "max_pages": 1,
-                "max_listings": 200,
-                "search": {"location": city.strip()},
-            },
-            {
-                "id": "local-source-discovery",
-                "name": "Local source discovery needed",
-                "adapter": "assisted",
-                "enabled": False,
-                "catalog_source": True,
-                "permission_note": "Placeholder documenting that named local sources must be researched and validated before activation.",
-                "assisted_reason": "Add validated public manager or city sources for this city; no generic national coverage claim is made.",
-                "max_pages": 1,
-                "max_listings": 1,
-                "search": {},
-            },
-        ],
+        "schema_version": "0.3",
+        "city": clean_city,
+        "scope_note": "Starter catalog. Add local AppFolio, ManageBuilding, ShowMojo, JSON feeds, or browser-assisted portals for broader coverage.",
+        "sources": sources,
     }
 
 
@@ -93,7 +157,8 @@ def _load(city: str) -> dict:
 
 def source_catalog(city: str) -> list[dict]:
     """Return all known runnable, optional, and assisted sources for a city."""
-
+    if not city or not str(city).strip():
+        return []
     return deepcopy(_load(city)["sources"])
 
 
@@ -106,6 +171,8 @@ def default_sources(city: str, search: Mapping[str, object] | None = None) -> li
 
     if search is not None and not isinstance(search, Mapping):
         raise ValueError("search must be an object")
+    if not city or not str(city).strip():
+        return []
     result: list[dict] = []
     for source in source_catalog(city):
         if source.get("enabled") is not True:

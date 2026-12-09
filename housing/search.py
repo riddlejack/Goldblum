@@ -1,6 +1,95 @@
-"""Search preferences are ordinary data; collection and filtering need no model."""
-from datetime import date
+"""Search preferences, effective rent, move-in date parsing, and hard-filter sieve."""
+from __future__ import annotations
+
+from datetime import date, datetime
 import math
+import re
+
+
+_MONTHS = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+def parse_available_date(raw, reference: date | None = None) -> date | None:
+    """Parse common listing availability strings ('NOW', '12/15/26', 'October 1', ISO)."""
+    if raw is None or not isinstance(raw, str):
+        return None
+    text = " ".join(raw.strip().split())
+    if not text:
+        return None
+    today = reference or date.today()
+    cleaned = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", text, flags=re.I).strip()
+    low = cleaned.lower()
+    if low in {"now", "immediately", "immediate", "today", "asap"}:
+        return today
+    # ISO YYYY-MM-DD (or ISO timestamp prefix)
+    iso = re.match(r"^(\d{4})-(\d{2})-(\d{2})\b", cleaned)
+    if iso:
+        try:
+            return date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
+        except ValueError:
+            return None
+    # US numeric MM/DD/YYYY or MM/DD/YY
+    slash = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})\b", cleaned)
+    if slash:
+        month, day, year = int(slash.group(1)), int(slash.group(2)), int(slash.group(3))
+        if year < 100:
+            year += 2000
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
+    # Month name + day (+ optional year), e.g. "October 1" or "Oct 15, 2026"
+    named = re.match(r"^([A-Za-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b", cleaned)
+    if named and named.group(1).lower() in _MONTHS:
+        month = _MONTHS[named.group(1).lower()]
+        day = int(named.group(2))
+        year = int(named.group(3)) if named.group(3) else today.year
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            return None
+        # If no year was stated and the date is more than 60 days in the past, assume next year.
+        if not named.group(3) and (today - candidate).days > 60:
+            try:
+                candidate = date(year + 1, month, day)
+            except ValueError:
+                pass
+        return candidate
+    # Day + Month name (+ optional year), e.g. "1 Oct 2026"
+    dmy = re.match(r"^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)\.?(?:,?\s+(\d{4}))?\b", cleaned)
+    if dmy and dmy.group(2).lower() in _MONTHS:
+        day = int(dmy.group(1))
+        month = _MONTHS[dmy.group(2).lower()]
+        year = int(dmy.group(3)) if dmy.group(3) else today.year
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
+    return None
+
+
+def effective_monthly_cost(row: dict) -> float | None:
+    """Compute effective monthly housing cost including fees and amortized free-month concessions."""
+    base = row.get("total_monthly_cost")
+    if base is None:
+        rent = row.get("rent")
+        if rent is None:
+            return None
+        fees = row.get("monthly_fees")
+        base = float(rent) + (float(fees) if isinstance(fees, (int, float)) and not isinstance(fees, bool) else 0.0)
+    else:
+        base = float(base)
+    concession = row.get("concession_months")
+    if isinstance(concession, (int, float)) and not isinstance(concession, bool) and concession > 0:
+        lease = row.get("lease_months")
+        term = float(lease) if isinstance(lease, (int, float)) and not isinstance(lease, bool) and lease > concession else 12.0
+        base = base * (term - float(concession)) / term
+    return round(base, 2)
 
 
 def validate_search(search):
@@ -28,10 +117,16 @@ def validate_search(search):
     return search
 
 
-def assess(row, search):
+def assess(row, search, commute_rank: dict | None = None):
     excluded, unknown = [], []
-    checks = (("rent", "max_rent", lambda x, y: x <= y),
-              ("bedrooms", "min_bedrooms", lambda x, y: x >= y),
+    cost = effective_monthly_cost(row)
+    rent_bound = search.get("max_rent")
+    if rent_bound is not None:
+        if cost is None:
+            unknown.append("rent")
+        elif cost > rent_bound:
+            excluded.append("rent")
+    checks = (("bedrooms", "min_bedrooms", lambda x, y: x >= y),
               ("bathrooms", "min_bathrooms", lambda x, y: x >= y),
               ("sqft", "min_sqft", lambda x, y: x >= y))
     for field, setting, comparison in checks:
@@ -49,17 +144,49 @@ def assess(row, search):
             elif not row[field]:
                 excluded.append(field)
     if search.get("move_in_date"):
-        try:
-            available = date.fromisoformat(row.get("available_date") or "")
-            if available > date.fromisoformat(search["move_in_date"]):
+        raw_avail = row.get("available_date")
+        cleaned_avail = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", str(raw_avail or "").strip(), flags=re.I).strip().lower()
+        if cleaned_avail in {"now", "immediately", "immediate", "today", "asap"}:
+            pass
+        else:
+            target = date.fromisoformat(search["move_in_date"])
+            available = parse_available_date(raw_avail)
+            if available is None:
+                unknown.append("available_date")
+            elif available > target:
                 excluded.append("available_date")
-        except ValueError:
-            unknown.append("available_date")
+    if commute_rank is not None:
+        if not commute_rank.get("complete"):
+            unknown.append("commute")
+        elif commute_rank.get("over_cap_count", 0) > 0:
+            excluded.append("commute")
     return {"eligible": not excluded, "excluded": excluded, "needs_check": unknown}
 
 
-def summarize(rows, search):
-    values = [assess(row, search) for row in rows]
-    return {"total": len(rows), "matching": sum(v["eligible"] for v in values),
-            "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
-            "excluded": sum(not v["eligible"] for v in values)}
+def summarize(rows, search, rankings: list[dict] | None = None):
+    rank_by_id = {str(r["listing_id"]): r for r in (rankings or []) if isinstance(r, dict)}
+    values = [assess(row, search, rank_by_id.get(str(row.get("id")))) for row in rows]
+    # Step-by-step sieve breakdown (total -> budget -> beds/baths/size -> commute caps)
+    after_budget = 0
+    after_size = 0
+    after_commute = 0
+    for v in values:
+        ex = set(v["excluded"])
+        if "rent" not in ex:
+            after_budget += 1
+            if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"} & ex):
+                after_size += 1
+                if "commute" not in ex:
+                    after_commute += 1
+    return {
+        "total": len(rows),
+        "matching": sum(v["eligible"] for v in values),
+        "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
+        "excluded": sum(not v["eligible"] for v in values),
+        "sieve": {
+            "total": len(rows),
+            "after_budget": after_budget,
+            "after_specs": after_size,
+            "after_commute": after_commute,
+        },
+    }

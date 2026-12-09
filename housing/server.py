@@ -2,13 +2,25 @@
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
+import errno
 import json
 import threading
 from urllib.parse import urlparse
 
-from .cli import route, state, collect, setup, geocode_listings
-from .config import save_config
+from .cli import collect, geocode_listings, route, setup, state
+from .config import load_config, save_config
+from .ranking import WEIGHT_KEYS, WEIGHT_PRESETS, score_all
+from .recheck import recheck_listings
+from .share import render_share_html
 from .store import export_csv
+
+_FAVICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    b'<rect width="32" height="32" rx="8" fill="#0f2e66"/>'
+    b'<circle cx="16" cy="16" r="9" fill="none" stroke="#ffffff" stroke-width="2"/>'
+    b'<circle cx="16" cy="16" r="4" fill="#e9993c"/>'
+    b'</svg>'
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -20,15 +32,31 @@ class Handler(BaseHTTPRequestHandler):
         pass  # Don't log user configuration or URLs.
 
     def send(self, code, content, content_type="application/json"):
-        data = content if isinstance(content, bytes) else json.dumps(content, allow_nan=False).encode() if content_type == "application/json" else content.encode()
+        data = (
+            content
+            if isinstance(content, bytes)
+            else json.dumps(content, allow_nan=False).encode()
+            if content_type == "application/json"
+            else content.encode()
+        )
         self.send_response(code)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        if content_type.startswith(("image/", "font/")):
+            self.send_header("Content-Type", content_type)
+        else:
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
         if self.path == "/api/export.csv":
             self.send_header("Content-Disposition", 'attachment; filename="apartments.csv"')
+        elif self.path == "/api/share.html":
+            self.send_header("Content-Disposition", 'attachment; filename="goldblum-shortlist.html"')
         self.end_headers()
         self.wfile.write(data)
 
@@ -49,16 +77,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, state(self.store))
             elif path == "/api/export.csv":
                 self.send(200, export_csv(self.store.listings()), "text/csv")
+            elif path == "/api/share.html":
+                current = state(self.store)
+                html = render_share_html(current["listings"], current["config"], current["rankings"])
+                self.send(200, html, "text/html")
             elif path == "/api/collection-plan":
                 from .assisted import plan
                 self.send(200, plan(self.store))
+            elif path == "/favicon.ico":
+                self.send(200, _FAVICON_SVG, "image/svg+xml")
             else:
-                assets = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
-                          "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
-                for name, mime in (("leaflet.js", "text/javascript"), ("leaflet.css", "text/css"),
-                                   ("images/marker-icon.png", "image/png"), ("images/marker-icon-2x.png", "image/png"),
-                                   ("images/marker-shadow.png", "image/png"), ("images/layers.png", "image/png"),
-                                   ("images/layers-2x.png", "image/png")):
+                assets = {
+                    "/": ("index.html", "text/html"),
+                    "/index.html": ("index.html", "text/html"),
+                    "/app.js": ("app.js", "text/javascript"),
+                    "/style.css": ("style.css", "text/css"),
+                }
+                for name in ("SchibstedGrotesk.woff2",):
+                    assets["/fonts/" + name] = ("fonts/" + name, "font/woff2")
+                for name, mime in (
+                    ("leaflet.js", "text/javascript"),
+                    ("leaflet.css", "text/css"),
+                    ("images/marker-icon.png", "image/png"),
+                    ("images/marker-icon-2x.png", "image/png"),
+                    ("images/marker-shadow.png", "image/png"),
+                    ("images/layers.png", "image/png"),
+                    ("images/layers-2x.png", "image/png"),
+                ):
                     assets["/vendor/leaflet/" + name] = ("vendor/leaflet/" + name, mime)
                 if path not in assets:
                     self.send(404, {"error": "Not found"})
@@ -97,24 +142,87 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/routes":
                     self.send(200, route(self.store))
                 elif self.path == "/api/collect":
-                    self.send(200, collect(self.store))
+                    only = body.get("source") if isinstance(body, dict) else None
+                    self.send(200, collect(self.store, only=only))
                 elif self.path == "/api/setup":
                     if not isinstance(body, dict):
                         raise ValueError("Expected search setup")
-                    self.send(200, setup(self.store, body.get("city", "Chicago"), body.get("search", {}), body.get("include_sources", True)))
+                    self.send(
+                        200,
+                        setup(
+                            self.store,
+                            body.get("city", ""),
+                            body.get("search", {}),
+                            body.get("include_sources", True),
+                            timezone=body.get("timezone"),
+                            currency=body.get("currency"),
+                        ),
+                    )
                 elif self.path == "/api/annotation":
                     if not isinstance(body, dict):
                         raise ValueError("Expected listing annotation")
                     self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
+                elif self.path == "/api/pipeline":
+                    if not isinstance(body, dict) or not body.get("id"):
+                        raise ValueError("Expected {id, ...} pipeline update")
+                    updates = {k: v for k, v in body.items() if k != "id"}
+                    self.send(200, self.store.update_pipeline(body["id"], **updates))
+                elif self.path == "/api/weights":
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected weights object or preset")
+                    cfg = load_config(self.store.workspace)
+                    preset = body.get("preset")
+                    if isinstance(preset, str) and preset in WEIGHT_PRESETS:
+                        cfg["weights"] = dict(WEIGHT_PRESETS[preset])
+                    else:
+                        raw_w = body.get("weights", body)
+                        cfg["weights"] = {k: float(raw_w[k]) for k in WEIGHT_KEYS if k in raw_w}
+                    save_config(self.store.workspace, cfg)
+                    current = state(self.store)
+                    self.send(200, {"saved": True, "weights": cfg["weights"], "scored": current["scored"]})
+                elif self.path == "/api/recheck":
+                    ids = body.get("ids") if isinstance(body, dict) else None
+                    limit = int(body.get("limit", 20)) if isinstance(body, dict) else 20
+                    self.send(200, recheck_listings(self.store, listing_ids=ids, limit=limit))
+                elif self.path == "/api/sources/add":
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected source object")
+                    cfg = load_config(self.store.workspace)
+                    source = {
+                        "id": str(body.get("id") or "").strip(),
+                        "name": str(body.get("name") or body.get("id") or "").strip(),
+                        "adapter": str(body.get("adapter") or "").strip().lower(),
+                        "url": str(body.get("url") or "").strip(),
+                        "enabled": bool(body.get("enabled", True)),
+                        "permission_note": str(body.get("permission_note") or "User-added public rental source; use at your own risk.").strip(),
+                        "max_pages": int(body.get("max_pages", 1)),
+                        "max_listings": int(body.get("max_listings", 150)),
+                        "max_requests": int(body.get("max_requests", 4)),
+                        "search": body.get("search") if isinstance(body.get("search"), dict) else {},
+                    }
+                    existing = [s for s in cfg.get("sources", []) if s.get("id") != source["id"]]
+                    cfg["sources"] = existing + [source]
+                    save_config(self.store.workspace, cfg)
+                    self.send(200, {"saved": True, "source": source, "sources": cfg["sources"]})
                 elif self.path == "/api/geocode-listings":
                     if not isinstance(body, dict):
                         raise ValueError("Expected geocode options")
-                    self.send(200, geocode_listings(self.store, body.get("limit", 25)))
+                    self.send(200, geocode_listings(self.store, body.get("limit", 25), provider=body.get("provider", "auto")))
                 elif self.path == "/api/geocode":
-                    from .geocode import geocode_address
+                    from .geocode import geocode_any
                     if not isinstance(body, dict):
                         raise ValueError("Expected an address object")
-                    self.send(200, geocode_address(body.get("address"), self.store.workspace / "geocodes"))
+                    cfg = load_config(self.store.workspace)
+                    self.send(
+                        200,
+                        geocode_any(
+                            body.get("address"),
+                            self.store.workspace / "geocodes",
+                            city=cfg.get("city", ""),
+                            currency=cfg.get("currency", "USD"),
+                            provider=body.get("provider", "auto"),
+                        ),
+                    )
                 else:
                     self.send(404, {"error": "Not found"})
             finally:
@@ -123,9 +231,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send(400, {"error": str(exc)})
 
 
+def _bind_server(store, port):
+    handler = partial(Handler, store=store, lock=threading.Lock())
+    last_error = None
+    candidates = [port] if port == 0 else list(range(port, port + 20))
+    for candidate in candidates:
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", candidate), handler)
+        except OSError as exc:
+            last_error = exc
+            if exc.errno not in (errno.EADDRINUSE, 48, 98, 10048):
+                raise
+    raise OSError(f"Ports {port}..{port + 19} are all in use") from last_error
+
+
 def serve(store, port):
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, store=store, lock=threading.Lock()))
-    print(f"Goldblum: http://127.0.0.1:{server.server_port} (Ctrl-C to stop)", flush=True)
+    server = _bind_server(store, port)
+    note = f" (port {port} was busy)" if port and server.server_port != port else ""
+    print(f"Goldblum: http://127.0.0.1:{server.server_port}{note} (Ctrl-C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
