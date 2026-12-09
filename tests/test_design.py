@@ -82,10 +82,46 @@ def test_layout_holds_between_breakpoints():
     assert "position: absolute" in more and "display: none" not in more
     html = (Path(__file__).resolve().parents[1] / "housing" / "web" / "index.html").read_text()
     assert '<span class="tab-more"> &amp; sources</span>' in html
-    # The next action uses the foot's spare room rather than a fixed 320 px, and never shrinks to a sliver
-    nxt = _rule(css, ".foot-next")
-    assert "max-width" not in nxt and "min-width: 14em" in nxt
+    # A row's status in words takes the foot's spare room and never shrinks to a sliver; the actions wrap under it
+    # rather than crushing it. The stage picker and next action live in the row's details and the Pipeline tab.
+    assert "flex-wrap: wrap" in _rule(css, ".card-foot")
+    status = _rule(css, ".row-status")
+    assert "flex: 1 1 16em" in status and "max-width" not in status
     # Commute names and notes have room for "Morgan" and "1 min spare" in the narrow ledger
     line = _rule(css, ".commute-line", within="@media (max-width: 1280px)")
     widths = [int(w) for w in re.findall(r"(\d+)px", line.split("gap")[0])]
     assert widths[0] >= 50 and widths[-1] >= 72
+
+
+def _rules(css):
+    """(selector, declarations) for every innermost rule, comments removed."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return [(sel.strip(), body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)]
+
+
+def test_containers_carry_no_edge_stripes_or_resting_shadows():
+    """Jack, v0.5.1: "Remove this behavior on the outside of every box." Sections part by space and 1px rules."""
+    for sel, body in _rules(_css()):
+        # A side border is only ever the drawn tick inside a checkbox, never an accent down a row, card or callout
+        if re.search(r"border-(left|right)\s*:", body):
+            assert sel == ".check input::after", sel
+        # Shadows only outline a control, ring its focus, rule a sticky column, or lift what floats over the map
+        for shadow in re.findall(r"box-shadow\s*:\s*([^;]+)", body):
+            assert (
+                shadow.strip().startswith(("inset", "none"))
+                or "focus-visible" in sel
+                or ".leaflet-" in sel
+                or shadow.strip().startswith("1px 0 0 ")
+            ), (sel, shadow)
+    store_free = render_share_html([], {"city": "Chicago"}, [])
+    assert "border-left" not in store_free and "box-shadow" not in store_free
+
+
+def test_colour_on_text_only_where_it_carries_meaning():
+    """Jack, v0.5.1: the summary's key numbers are black, not blue. Under a limit is the quiet default."""
+    css = _css()
+    assert "color: var(--ink)" in _rule(css, ".keynum-value")
+    for sel, body in _rules(css):
+        # Nothing styles a value for being under its limit; only tight (amber) and over (red) colour words
+        assert 'data-band="under"' not in sel, sel
+    assert "var(--ink-3)" in _rule(css, ".commute-note") and "var(--ink-3)" in _rule(css, ".rent-note")

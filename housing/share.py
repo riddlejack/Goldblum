@@ -39,10 +39,8 @@ def _pct(value: float, scale: float) -> str:
 
 
 def _meter(value: float | None, limit: float | None, scale: float, band: str | None) -> str:
-    """A bar in its band's colour against a dark limit tick, the same mark the local UI draws."""
+    """A bar against a dark limit tick, grey under the limit, amber within 10% of it, red past it: the local UI's mark."""
     parts = []
-    if limit is not None:
-        parts.append(f'<span class="past" style="left:{_pct(limit, scale)}"></span>')
     if value is not None:
         parts.append(f'<span class="fill" style="width:{_pct(value, scale)}"></span>')
     if limit is not None:
@@ -109,6 +107,7 @@ def render_share_html(
         tier = str(item["tier"])
         tier_label = tier.replace("_", " ").capitalize()
         stage_label = str(pipe.get("stage") or "found").replace("_", " ")
+        tier_label = {"contact_now": "Contact now", "strong_next": "Strong next", "watch": "Watch", "ruled_out": "Ruled out"}.get(tier, tier_label)
         eff = _fmt_money(item["effective_monthly_cost"], currency)
         per_p = _fmt_money(item["cost_per_person"], currency)
         beds = f"{row['bedrooms']:g} bd" if row.get("bedrooms") is not None else "Beds unknown"
@@ -150,10 +149,10 @@ def render_share_html(
                 f'<span class="rent-note">{note}</span></div>'
             )
 
-        reasons_html = "".join(f"<li>{escape(r)}</li>" for r in item["reasons"])
-        warnings_html = "".join(f'<li class="warn">{escape(w)}</li>' for w in item["warnings"])
+        reasons_html = f'<p class="why">{" · ".join(escape(r) for r in item["reasons"])}</p>' if item["reasons"] else ""
+        warnings_html = f'<p class="warn">{" · ".join(escape(w) for w in item["warnings"])}</p>' if item["warnings"] else ""
         link_html = (
-            f'<a class="open" href="{escape(row["url"])}" target="_blank" rel="noopener noreferrer">Open listing</a>'
+            f'<a class="open" href="{escape(row["url"])}" target="_blank" rel="noopener noreferrer">Open the listing</a>'
             if row.get("url")
             else ""
         )
@@ -161,26 +160,31 @@ def render_share_html(
         if include_notes and (row.get("annotation") or {}).get("note"):
             note_html = f'<p class="note">Note: {escape(str(row["annotation"]["note"]))}</p>'
         tour = pipe.get("tour_time")
-        top = item["rank"] == 1
+        stage = str(pipe.get("stage") or "found")
+        if stage == "tour_booked" and tour:
+            stage_words = f"tour booked for {escape(str(tour))}"
+        else:
+            stage_words = " · ".join(
+                part for part in (stage_label if stage != "found" else "", f"tour {escape(str(tour))}" if tour else "") if part
+            )
 
         cards_html.append(f"""
-        <article class="row{" top" if top else ""}">
-          <div class="rank"><span class="plate">{item["rank"]}</span><span class="score">{item["score"]}</span><span class="unit">score</span></div>
+        <article class="row" data-tier="{escape(tier)}">
+          <div class="rank"><span class="n">{item["rank"]}</span><span class="score" title="Score {item["score"]} of 100">{item["score"]}</span></div>
           <div class="main">
             <h2>{escape(name)}{f' <span class="hood">{escape(hood)}</span>' if hood else ""}</h2>
             <p class="addr">{addr}</p>
             <p class="specs">{escape(beds)} · {escape(baths)} · {escape(sqft)}</p>
-            <ul class="notes">{reasons_html}{warnings_html}</ul>
-            {note_html}
+            {reasons_html}{warnings_html}{note_html}
           </div>
           {commute_html or '<div class="legs"></div>'}
           <div class="price-col">
             <div class="price">{per_p}<span class="mo"> each</span></div>
-            <div class="total">{eff}/mo total</div>
+            <div class="total">{eff}/mo in all</div>
             {rent_html}
             {link_html}
           </div>
-          <p class="status"><i class="dot dot-{escape(tier)}"></i>{escape(tier_label)}<span class="stage">{escape(stage_label.capitalize())}</span>{f'<span class="tour">Tour {escape(str(tour))}</span>' if tour else ""}</p>
+          <p class="status"><b>{escape(tier_label)}</b>{f" · {stage_words}" if stage_words else ""}</p>
         </article>""")
 
     body = "".join(cards_html) if cards_html else '<p class="empty">No active listings in this shortlist yet.</p>'
@@ -193,72 +197,72 @@ def render_share_html(
   <title>{escape(city)} shortlist · Goldblum</title>
   <style>
     {_font_faces()}
-    :root {{ --band:#0f2e66; --bg:#eef1f6; --panel:#ffffff; --tint:#f6f8fa; --ink:#151b24; --ink-2:#555b65; --ink-3:#686e77; --rule:#dde2ea; --rule-soft:#ebeef3; --b50:#f2f7ff; --b100:#e5eeff; --b150:#d4e4ff; --b400:#6091e7; --b600:#265bb9; --b700:#19479a; --b800:#12387d; --under:#3870d4; --tight:#c88008; --over:#c0262d; --tight-text:#975d03; --over-text:#b32228; --over-past:#f8dcdc; --lamp:#e9993c; }}
+    :root {{ --navy:#0f2e66; --bg:#ffffff; --ink:#151b24; --ink-2:#4f5660; --ink-3:#656c76; --rule:#e1e5ea; --rule-strong:#c5cbd3; --track:#e9ecf0; --under:#7b879b; --tight:#c88008; --over:#c0262d; --tight-text:#975d03; --over-text:#b32228; --link:#1d4a9e; --lamp:#e9993c; }}
     * {{ box-sizing:border-box; }}
     body {{ margin:0; background:var(--bg); color:var(--ink); font:400 14px/1.5 "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", sans-serif; -webkit-font-smoothing:antialiased; font-variant-numeric:tabular-nums; }}
-    .band {{ background:var(--band); color:#fff; }}
-    .band-inner {{ max-width:1040px; margin:0 auto; padding:14px 20px; display:flex; align-items:center; justify-content:space-between; gap:16px; }}
-    .mark {{ display:inline-flex; align-items:center; gap:9px; font-size:19px; font-weight:650; letter-spacing:-0.02em; }}
+    .band {{ background:var(--navy); color:#fff; }}
+    .band-inner {{ max-width:1100px; margin:0 auto; padding:14px 24px; display:flex; align-items:center; justify-content:space-between; gap:16px; }}
+    .mark {{ display:inline-flex; align-items:center; gap:9px; font-size:19px; font-weight:600; letter-spacing:-0.02em; }}
     .mark i {{ width:18px; height:18px; border-radius:50%; border:1.5px solid #fff; display:inline-grid; place-items:center; }}
     .mark i::after {{ content:""; width:7px; height:7px; border-radius:50%; background:var(--lamp); }}
-    .band-date {{ color:rgba(255,255,255,0.78); font-size:13px; }}
-    main {{ max-width:1040px; margin:0 auto; padding:24px 20px 56px; }}
-    header {{ margin-bottom:16px; padding:20px 22px; background:var(--panel); border:1px solid var(--rule); border-radius:14px; box-shadow:0 1px 2px rgba(15,46,102,0.06); }}
-    h1 {{ margin:0 0 6px; font-size:28px; line-height:1.15; font-weight:650; letter-spacing:-0.024em; }}
-    .sub {{ margin:0; color:var(--ink-2); font-size:14px; }}
-    .key {{ display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:12px; font-size:12.5px; color:var(--ink-2); }}
-    .key span {{ display:inline-flex; align-items:center; gap:6px; }}
-    .key i {{ width:14px; height:8px; border-radius:4px; display:inline-block; }}
-    .row {{ position:relative; display:grid; grid-template-columns:52px minmax(0,1fr) 270px 170px; gap:8px 22px; margin-bottom:10px; padding:16px 20px 0; background:var(--panel); border:1px solid var(--rule); border-radius:12px; box-shadow:0 1px 2px rgba(15,46,102,0.06); overflow:hidden; }}
-    .row.top::before {{ content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--band); }}
-    .rank {{ display:flex; flex-direction:column; align-items:center; }}
-    .plate {{ display:inline-grid; place-items:center; width:32px; height:32px; border-radius:8px; background:var(--b50); box-shadow:inset 0 0 0 1px var(--b150); color:var(--b800); font-size:16px; font-weight:650; }}
-    .top .plate {{ background:var(--band); color:#fff; box-shadow:none; }}
-    .score {{ margin-top:8px; font-size:15px; font-weight:600; line-height:18px; }}
-    .unit {{ font-size:12px; color:var(--ink-3); line-height:14px; }}
+    .band-date {{ color:rgba(255,255,255,0.72); font-size:13.5px; }}
+    main {{ max-width:1100px; margin:0 auto; padding:36px 24px 56px; }}
+    h1 {{ margin:0; font-size:28px; line-height:1.18; font-weight:600; letter-spacing:-0.022em; }}
+    .sub {{ margin:10px 0 0; color:var(--ink-2); font-size:15px; }}
+    .key {{ margin:4px 0 0; color:var(--ink-3); font-size:13.5px; }}
+    .head-row, .row {{ display:grid; grid-template-columns:32px minmax(0,1fr) 340px 168px; column-gap:28px; }}
+    .head-row {{ margin-top:32px; padding:0 0 8px; border-bottom:1px solid var(--rule-strong); color:var(--ink-3); font-size:12.5px; }}
+    .head-row span:last-child {{ text-align:right; }}
+    .row {{ padding:18px 0 14px; border-bottom:1px solid var(--rule); }}
+    .rank {{ display:flex; flex-direction:column; }}
+    .rank .n {{ font-size:17px; line-height:24px; font-weight:600; }}
+    .rank .score {{ font-size:13px; line-height:18px; color:var(--ink-3); }}
     .main {{ min-width:0; }}
-    h2 {{ display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin:0; font-size:18px; line-height:24px; font-weight:600; letter-spacing:-0.014em; }}
-    .hood {{ display:inline-flex; align-items:center; height:22px; padding:0 8px; border-radius:6px; background:var(--b50); box-shadow:inset 0 0 0 1px var(--b100); color:var(--b800); font-size:12.5px; font-weight:500; letter-spacing:0; }}
-    .addr {{ margin:3px 0 0; color:var(--ink-3); font-size:12.5px; }}
-    .specs {{ margin:8px 0 0; font-size:13.5px; }}
-    .notes {{ margin:7px 0 0; padding:0; list-style:none; font-size:13px; color:var(--ink-2); display:flex; flex-wrap:wrap; gap:3px 14px; }}
-    .notes li::before {{ content:"✓"; margin-right:5px; color:var(--under); font-weight:600; }}
-    .notes li.warn {{ color:var(--tight-text); font-weight:500; }}
-    .notes li.warn::before {{ content:"!"; color:var(--tight); }}
-    .legs {{ display:flex; flex-direction:column; gap:7px; padding-top:3px; }}
-    .leg {{ display:grid; grid-template-columns:62px minmax(0,1fr) 44px 74px; align-items:center; gap:8px; font-size:13px; }}
-    .who {{ color:var(--ink-2); font-weight:500; white-space:nowrap; }}
+    h2 {{ display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 10px; margin:0; font-size:17px; line-height:24px; font-weight:600; letter-spacing:-0.012em; }}
+    .hood {{ font-size:14px; font-weight:400; letter-spacing:0; color:var(--ink-2); }}
+    .addr {{ margin:2px 0 0; color:var(--ink-3); font-size:13px; }}
+    .specs {{ margin:8px 0 0; font-size:14px; }}
+    .why {{ margin:6px 0 0; font-size:13.5px; color:var(--ink-2); }}
+    .warn {{ margin:4px 0 0; font-size:13.5px; color:var(--tight-text); }}
+    .legs {{ display:flex; flex-direction:column; gap:6px; padding-top:2px; }}
+    .leg {{ display:grid; grid-template-columns:62px minmax(0,1fr) 50px 80px; align-items:center; gap:10px; font-size:13.5px; }}
+    .who {{ color:var(--ink-2); white-space:nowrap; }}
     .min {{ text-align:right; font-weight:600; white-space:nowrap; }}
     .note {{ color:var(--ink-3); font-size:12.5px; white-space:nowrap; }}
-    .leg[data-band="tight"] .note {{ color:var(--tight-text); font-weight:500; }}
-    .leg[data-band="over"] .min, .leg[data-band="over"] .note {{ color:var(--over-text); font-weight:600; }}
-    .meter {{ position:relative; display:block; height:8px; border-radius:4px; background:#ebeef3; }}
-    .meter .past {{ position:absolute; top:0; right:0; bottom:0; border-radius:0 4px 4px 0; background:var(--over-past); opacity:0.7; }}
-    .meter .fill {{ position:absolute; left:0; top:0; bottom:0; border-radius:4px; background:var(--under); }}
+    .leg[data-band="tight"] .note {{ color:var(--tight-text); }}
+    .leg[data-band="over"] .min, .leg[data-band="over"] .note {{ color:var(--over-text); }}
+    .meter {{ position:relative; display:block; height:4px; border-radius:2px; background:var(--track); }}
+    .meter .fill {{ position:absolute; left:0; top:0; bottom:0; border-radius:2px; background:var(--under); }}
     .meter[data-band="tight"] .fill {{ background:var(--tight); }}
     .meter[data-band="over"] .fill {{ background:var(--over); }}
-    .meter .cap {{ position:absolute; top:-3px; bottom:-3px; width:2px; margin-left:-1px; border-radius:1px; background:var(--ink); box-shadow:0 0 0 1px #fff; }}
+    .meter .cap {{ position:absolute; top:-4px; bottom:-4px; width:2px; margin-left:-1px; background:var(--ink); }}
     .price-col {{ display:flex; flex-direction:column; align-items:flex-end; text-align:right; }}
-    .price {{ font-size:22px; line-height:26px; font-weight:650; letter-spacing:-0.02em; white-space:nowrap; }}
-    .mo {{ font-size:13px; font-weight:500; letter-spacing:0; color:var(--ink-2); }}
-    .total {{ font-size:13px; color:var(--ink-2); }}
-    .rent {{ display:flex; flex-direction:column; gap:4px; width:100%; margin-top:9px; }}
-    .rent .meter {{ height:6px; border-radius:3px; }}
-    .rent-note {{ font-size:12.5px; font-weight:500; color:var(--b700); }}
+    .price {{ font-size:20px; line-height:24px; font-weight:600; letter-spacing:-0.015em; white-space:nowrap; }}
+    .mo {{ font-size:13.5px; font-weight:400; letter-spacing:0; color:var(--ink-2); }}
+    .total {{ margin-top:2px; font-size:13px; color:var(--ink-3); }}
+    .rent {{ display:flex; flex-direction:column; gap:5px; width:100%; margin-top:10px; }}
+    .rent-note {{ font-size:13px; color:var(--ink-3); }}
     .rent[data-band="tight"] .rent-note {{ color:var(--tight-text); }}
-    .rent[data-band="over"] .rent-note {{ color:var(--over-text); font-weight:600; }}
-    .open {{ display:inline-block; margin-top:8px; font-size:13px; font-weight:500; color:var(--b600); text-decoration:underline; text-decoration-color:rgba(38,91,185,0.35); text-underline-offset:0.22em; }}
-    .status {{ grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:6px -20px 0; padding:9px 20px 9px 94px; border-top:1px solid var(--rule-soft); background:var(--tint); font-size:13px; font-weight:500; }}
-    .stage {{ color:var(--ink-2); font-weight:400; }}
-    .tour {{ padding:1px 8px; border-radius:6px; background:var(--b50); box-shadow:inset 0 0 0 1px var(--b150); color:var(--b800); font-weight:600; }}
-    .dot {{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:-4px; background:#81868f; }}
-    .dot-contact_now {{ background:var(--b600); box-shadow:0 0 0 3px var(--b150); }}
-    .dot-strong_next {{ background:var(--b400); }}
-    p.note {{ margin:8px 0 0; font-size:13px; color:var(--ink-2); }}
-    .empty {{ color:var(--ink-2); padding:24px; background:var(--panel); border:1px solid var(--rule); border-radius:12px; }}
-    footer {{ margin-top:20px; font-size:13px; color:var(--ink-2); }}
-    ::selection {{ background:var(--b600); color:#fff; }}
-    @media (max-width:860px) {{ .row {{ grid-template-columns:36px minmax(0,1fr); }} .legs, .price-col {{ grid-column:2; }} .price-col {{ align-items:flex-start; text-align:left; }} .rent {{ max-width:260px; }} .status {{ padding-left:20px; }} .plate {{ width:28px; height:28px; font-size:14px; }} }}
+    .rent[data-band="over"] .rent-note {{ color:var(--over-text); }}
+    .open {{ display:inline-block; margin-top:8px; font-size:13.5px; color:var(--link); text-decoration:underline; text-decoration-color:rgba(29,74,158,0.35); text-underline-offset:0.22em; }}
+    .status {{ grid-column:2 / -1; margin:12px 0 0; font-size:13.5px; color:var(--ink-2); }}
+    .status b {{ color:var(--ink); font-weight:600; }}
+    .row[data-tier="watch"] .status b {{ color:var(--ink-2); font-weight:400; }}
+    p.note {{ margin:6px 0 0; font-size:13.5px; color:var(--ink-2); white-space:normal; }}
+    .empty {{ color:var(--ink-2); padding:32px 0; }}
+    footer {{ margin-top:28px; font-size:13px; color:var(--ink-3); }}
+    ::selection {{ background:#cfdaf0; color:var(--ink); }}
+    @media (max-width:900px) {{
+      .head-row {{ display:none; }}
+      .row {{ grid-template-columns:22px minmax(0,1fr); column-gap:10px; row-gap:14px; }}
+      .rank .score {{ display:none; }}
+      .legs, .price-col {{ grid-column:2; }}
+      .price-col {{ align-items:flex-start; text-align:left; }}
+      .rent {{ max-width:300px; }}
+      .status {{ grid-column:2; margin-top:0; }}
+      main {{ padding:24px 16px 48px; }} .band-inner {{ padding:14px 16px; }}
+      h1 {{ font-size:24px; }}
+    }}
   </style>
 </head>
 <body>
@@ -267,8 +271,9 @@ def render_share_html(
     <header>
       <h1>{escape(city)} shortlist</h1>
       <p class="sub">{len(shown)} {"apartment" if len(shown) == 1 else "apartments"} still in the running{budget_line}. Where everyone works and any private notes are left out.</p>
-      <div class="key"><span><i style="background:var(--under)"></i>Under the limit</span><span><i style="background:var(--tight)"></i>Within 10% of it</span><span><i style="background:var(--over)"></i>Over it</span><span>Dark tick: each person’s cap, or the budget each</span></div>
+      <p class="key">Each bar runs to that person’s commute cap, or to the budget each: the dark tick. Amber is within 10% of it, red is past it.</p>
     </header>
+    <div class="head-row" aria-hidden="true"><span>Rank</span><span>Apartment</span><span>Worst commute against each cap</span><span>Rent each against budget</span></div>
     {body}
     <footer>Made on one roommate’s computer with Goldblum. Shared pages never include exact destinations.</footer>
   </main>

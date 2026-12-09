@@ -46,34 +46,27 @@
 
       <!-- ============================================================ TAB 1: SHORTLIST -->
       <section class="tab-panel" id="panel-shortlist" data-panel="shortlist">
-        <section class="panel overview" aria-labelledby="sieve-headline">
-          <div class="overview-top">
-            <div class="overview-lede">
-              <h1 class="lede-title" id="sieve-headline">Loading shortlist…</h1>
-              <p class="lede-sub" id="lede-sub"></p>
-            </div>
-            <ol class="sieve" id="sieve-steps" aria-label="Hard-filter sieve: how many apartments each limit removes">
-              <li class="sieve-step"><span class="sieve-n" id="sieve-total">0</span><span class="sieve-label">listed</span><span class="sieve-bar" id="sieve-bar-total"></span><span class="sieve-cut" id="sieve-cut-total">&nbsp;</span></li>
-              <li class="sieve-step"><span class="sieve-n" id="sieve-budget">0</span><span class="sieve-label">in budget</span><span class="sieve-bar" id="sieve-bar-budget"></span><span class="sieve-cut" id="sieve-cut-budget"></span></li>
-              <li class="sieve-step"><span class="sieve-n" id="sieve-specs">0</span><span class="sieve-label">right specs</span><span class="sieve-bar" id="sieve-bar-specs"></span><span class="sieve-cut" id="sieve-cut-specs"></span></li>
-              <li class="sieve-step sieve-step-final"><span class="sieve-n" id="sieve-commute">0</span><span class="sieve-label">under every cap</span><span class="sieve-bar" id="sieve-bar-commute"></span><span class="sieve-cut" id="sieve-cut-commute"></span></li>
-            </ol>
-          </div>
-          <div class="keynums" id="keynums"></div>
-        </section>
-
         <div class="workspace">
-          <aside class="panel side" aria-label="Limits and ranking">
+          <header class="overview" aria-labelledby="sieve-headline">
+            <h1 class="lede-title" id="sieve-headline">Loading shortlist…</h1>
+            <p class="sieve-line" id="sieve-line" aria-live="polite"></p>
+            <p class="lede-sub" id="lede-sub"></p>
+            <div class="keynums" id="keynums"></div>
+          </header>
+
+          <details class="side" id="side" open aria-label="Ranking, commute caps and filters">
+            <summary class="side-summary"><span>Ranking, caps and filters</span><span class="side-summary-state" id="side-state"></span></summary>
+            <div class="side-body">
             <section class="side-sec">
               <div class="sec-head">
                 <h2 class="sec-title">Rank by</h2>
                 <button class="text-btn" id="toggle-weights-btn" type="button" aria-expanded="false">Tune weights</button>
               </div>
-              <div class="seg seg-grid" id="preset-bar" role="group" aria-label="Ranking priority presets">
-                <button class="seg-btn is-active" type="button" data-preset="balanced">Balanced</button>
-                <button class="seg-btn" type="button" data-preset="commute">Commute</button>
-                <button class="seg-btn" type="button" data-preset="space">Space &amp; baths</button>
-                <button class="seg-btn" type="button" data-preset="budget">Lowest cost</button>
+              <div class="choice-list" id="preset-bar" role="radiogroup" aria-label="Ranking priority presets">
+                <button class="choice" type="button" role="radio" aria-checked="true" data-preset="balanced">Balanced</button>
+                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="commute">Commute first</button>
+                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="space">Space &amp; baths</button>
+                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="budget">Lowest cost</button>
               </div>
               <div class="weights-drawer" id="weights-drawer" hidden>
                 <div class="weights-grid" id="weights-grid"></div>
@@ -87,17 +80,12 @@
                 <h2 class="sec-title">Commute caps</h2>
                 <button class="text-btn" id="reset-caps-btn" type="button" hidden>Reset</button>
               </div>
-              <p class="sec-note">Each dot is an apartment that passes budget and specs, at that roommate’s worst leg. Drag a cap.</p>
+              <p class="sec-note" id="caps-note">Each dot is an apartment that passes budget and specs, at that person’s worst leg. Drag a cap to try it.</p>
               <div class="caps-items" id="caps-items"></div>
             </section>
 
             <section class="side-sec">
-              <h2 class="sec-title">Show</h2>
-              <div class="seg seg-full" role="group" aria-label="Show scope">
-                <button class="seg-btn is-active" type="button" data-scope="eligible">Passing</button>
-                <button class="seg-btn" type="button" data-scope="all">All listings</button>
-                <button class="seg-btn" type="button" data-scope="shortlist">Shortlisted</button>
-              </div>
+              <h2 class="sec-title">Filter</h2>
               <input class="input input-search" id="search-input" type="search" placeholder="Street, neighborhood, amenity" aria-label="Filter by street, neighborhood or amenity">
               <label class="select-field"><span>Source</span><select id="source-select"><option value="">All</option></select></label>
               <div class="check-stack">
@@ -105,32 +93,26 @@
                 <label class="check"><input id="hide-rejected-input" type="checkbox" checked><span>Hide dropped</span></label>
               </div>
             </section>
-          </aside>
+            </div>
+          </details>
 
-          <section class="results" aria-labelledby="results-title">
+          <section class="results" aria-label="Apartments">
             <div class="results-head">
-              <div class="results-title-group">
-                <h2 class="results-title" id="results-title">Shortlist</h2>
-                <p class="results-count" id="result-summary">Loading shortlist…</p>
+              <div class="scope-tabs" role="group" aria-label="Show">
+                <button class="scope-btn is-active" type="button" aria-pressed="true" data-scope="eligible">Passing <span class="scope-n" id="scope-n-eligible"></span></button>
+                <button class="scope-btn" type="button" aria-pressed="false" data-scope="all">All listings <span class="scope-n" id="scope-n-all"></span></button>
+                <button class="scope-btn" type="button" aria-pressed="false" data-scope="shortlist">Shortlisted <span class="scope-n" id="scope-n-shortlist"></span></button>
               </div>
-              <div class="results-tools">
-                <div class="band-legend" aria-label="Colour key for commutes and rent">
-                  <span><i class="swatch band-under"></i>Under the limit</span>
-                  <span><i class="swatch band-tight"></i>Within 10%</span>
-                  <span><i class="swatch band-over"></i>Over</span>
-                </div>
-                <label class="select-field"><span>Sort</span><select id="sort-select">
-                  <option value="score">Score</option>
-                  <option value="rent">Lowest rent</option>
-                  <option value="commute">Shortest commute</option>
-                  <option value="sqft">Most space</option>
-                  <option value="newest">New &amp; changed</option>
-                </select></label>
-              </div>
+              <label class="select-field select-quiet"><span>Sort</span><select id="sort-select">
+                <option value="score">Score</option>
+                <option value="rent">Lowest rent</option>
+                <option value="commute">Shortest commute</option>
+                <option value="sqft">Most space</option>
+                <option value="newest">New &amp; changed</option>
+              </select></label>
             </div>
 
             <p class="callout callout-warn" id="route-context" hidden></p>
-            <p class="callout" id="duplicates-note" hidden></p>
 
             <div class="ledger" id="ledger">
               <div class="ledger-head" aria-hidden="true">
@@ -141,12 +123,7 @@
               </div>
               <div class="listing-stack" id="listing-stack"></div>
             </div>
-            <div class="panel empty-box" id="empty-state" hidden>
-              <svg class="empty-mark" viewBox="0 0 48 48" width="48" height="48" aria-hidden="true">
-                <circle cx="24" cy="24" r="19" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
-                <path d="M13 24h22" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path>
-                <circle cx="31" cy="24" r="3.5" class="empty-mark-dot"></circle>
-              </svg>
+            <div class="empty-box" id="empty-state" hidden>
               <h3 id="empty-title">Nothing matches this view</h3>
               <p id="empty-message">Switch to All listings, loosen a commute cap, or add sources under Brief &amp; sources.</p>
               <div class="empty-actions" id="empty-actions">
@@ -182,11 +159,11 @@
         <div class="map-layout" id="map-layout">
           <div class="map-canvas-wrap">
             <div id="listing-map" class="listing-map" aria-label="Map of apartment listings"></div>
-            <div class="map-legend">
-              <span><i class="dot dot-contact"></i>Contact now</span>
-              <span><i class="dot dot-strong"></i>Strong next</span>
-              <span><i class="dot dot-watch"></i>Watch</span>
-              <span><i class="dot dot-ruled"></i>Ruled out</span>
+            <div class="map-legend" aria-label="Map key">
+              <span><i class="pin pin-contact"></i>Contact now</span>
+              <span><i class="pin pin-strong"></i>Strong next</span>
+              <span><i class="pin pin-watch"></i>Watch</span>
+              <span><i class="pin pin-ruled"></i>Ruled out</span>
             </div>
           </div>
           <aside class="map-sidebar" id="map-sidebar" aria-label="Listings on map"></aside>
@@ -198,7 +175,7 @@
         <div class="panel-head">
           <div>
             <h2>Compare finalists</h2>
-            <p class="sub-copy">Up to four finalists row by row: the real cost, the room, every commute both ways, and what to check on the tour.</p>
+            <p class="sub-copy">Up to four apartments side by side: what each costs, the room, every commute both ways, and what to check on the tour.</p>
           </div>
           <div class="panel-head-actions">
             <button class="btn btn-quiet btn-sm" id="compare-top3-btn" type="button">Load top 3</button>
@@ -213,15 +190,14 @@
         <div class="panel-head">
           <div>
             <h2>Pipeline</h2>
-            <p class="sub-copy">Replies, booked tours and follow-ups in one place. Goldblum never sends an email or an application for you.</p>
+            <p class="sub-copy" id="pipeline-sub">Replies, booked tours and follow-ups in one place. Goldblum never sends an email or an application for you.</p>
           </div>
           <div class="panel-head-actions">
             <button class="btn btn-quiet btn-sm" id="recheck-btn" type="button">Recheck live URLs</button>
-            <a class="btn btn-quiet btn-sm" href="/api/share.html" download="goldblum-shortlist.html">Export shortlist for roommates</a>
+            <a class="btn btn-quiet btn-sm" href="/api/share.html" download="goldblum-shortlist.html">Export for roommates</a>
           </div>
         </div>
 
-        <div class="kpi-strip" id="pipeline-kpis"></div>
         <div class="pipeline-board" id="pipeline-board"></div>
 
         <section class="events-section">
