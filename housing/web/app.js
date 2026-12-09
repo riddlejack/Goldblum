@@ -972,7 +972,11 @@
     });
     foot.append(statusMark(item.tier), stageSel);
     if (pipe.tour_time) foot.append(el("span", "tour-chip", `Tour ${pipe.tour_time}`));
-    if (pipe.next_action) foot.append(el("span", "foot-next", pipe.next_action));
+    if (pipe.next_action) {
+      const next = el("span", "foot-next", pipe.next_action);
+      next.title = pipe.next_action;
+      foot.append(next);
+    }
 
     const actions = el("span", "card-actions");
     const isCompared = compareIds.includes(l.id);
@@ -1255,6 +1259,7 @@
     };
 
     const tbl = el("table", "compare-table");
+    tbl.style.setProperty("--finalists", String(items.length));
     const cols = el("colgroup");
     cols.append(el("col", "compare-label-col"));
     items.forEach(() => cols.append(el("col")));

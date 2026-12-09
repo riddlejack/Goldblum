@@ -31,7 +31,7 @@
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="map">Map</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="compare">Compare <span class="tab-count" id="compare-count">0</span></button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="pipeline">Pipeline <span class="tab-count" id="pipeline-count">0</span></button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brief">Brief &amp; sources</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brief"><span>Brief<span class="tab-more"> &amp; sources</span></span></button>
         </nav>
 
         <div class="top-actions">
@@ -283,7 +283,7 @@
                 </div>
               </div>
               <form id="config-form" class="form-stack">
-                <div class="grid-3">
+                <div class="grid-route">
                   <label class="field"><span>Routing engine</span>
                     <select id="route-engine-select">
                       <option value="transitous">Transitous (any city, zero setup)</option>

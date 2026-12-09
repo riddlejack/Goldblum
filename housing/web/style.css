@@ -653,7 +653,8 @@ button.keynum:focus-visible { outline-offset: -3px; }
 }
 .top-tag { color: var(--b700); font-size: 12.5px; font-weight: 600; }
 .card-addr { margin-top: 3px; font-size: 12.5px; line-height: 18px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card-specs { margin-top: 8px; font-size: 13.5px; line-height: 20px; color: var(--ink); }
+/* each fact stays whole; the row breaks between facts, never runs into the commutes beside it */
+.card-specs { display: flex; flex-wrap: wrap; margin-top: 8px; font-size: 13.5px; line-height: 20px; color: var(--ink); }
 .spec { white-space: nowrap; }
 .spec:not(:last-child)::after { content: "·"; margin: 0 7px; color: var(--ink-3); }
 .spec-unknown { color: var(--tight-text); }
@@ -713,7 +714,8 @@ button.keynum:focus-visible { outline-offset: -3px; }
 .dot-ruled { background: transparent; box-shadow: inset 0 0 0 1.5px var(--g8); }
 .status-note { color: var(--ink-2); white-space: nowrap; }
 .tour-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-1); background: var(--b50); box-shadow: inset 0 0 0 1px var(--b150); color: var(--b800); font-weight: 600; white-space: nowrap; }
-.foot-next { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+/* takes the foot's spare room; given less than 14em, the actions move to a line of their own instead */
+.foot-next { flex: 1 1 0; min-width: 14em; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card-actions { display: inline-flex; align-items: center; gap: 14px; margin-left: auto; }
 .card-actions .text-btn { font-size: 13px; padding: 2px 0; }
 
@@ -892,6 +894,7 @@ button.keynum:focus-visible { outline-offset: -3px; }
 .head-btns { display: flex; gap: 8px; flex: none; }
 .form-stack { display: flex; flex-direction: column; gap: 14px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.grid-route { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .span-2 { grid-column: span 2; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -936,7 +939,10 @@ textarea.input { height: auto; }
 .mode-chip input::after { content: ""; width: 7px; height: 3.5px; border-left: 1.75px solid #ffffff; border-bottom: 1.75px solid #ffffff; transform: translateY(-1px) rotate(-45deg); opacity: 0; }
 .mode-chip input:checked { background: var(--b600); border-color: var(--b600); }
 .mode-chip input:checked::after { opacity: 1; }
-.dest-row { display: grid; grid-template-columns: 1.2fr 0.75fr 0.75fr 76px auto; gap: 8px; align-items: end; }
+.dest-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) 76px; gap: 8px; align-items: end; }
+/* the destination gets a full line with its Lookup beside it; lat, lon and days share the line below */
+.dest-row > :nth-child(1) { grid-column: 1 / 3; grid-row: 1; }
+.dest-row > :nth-child(5) { grid-column: 3; grid-row: 1; }
 .dest-lookup { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-top: 4px; }
 
 .source-list { display: flex; flex-direction: column; }
@@ -965,24 +971,42 @@ textarea.input { height: auto; }
 /* ---------------------------------------------------------------- Narrower windows */
 @media (max-width: 1280px) {
   .workspace { grid-template-columns: 288px minmax(0, 1fr); }
-  .ledger { --cols: 48px minmax(0, 1fr) 236px 156px; --col-gap: 18px; }
-  .commute-line { grid-template-columns: 44px minmax(0, 1fr) 42px 66px; gap: 7px; }
+  .ledger { --cols: 48px minmax(0, 1fr) 248px 156px; --col-gap: 18px; }
+  .commute-line { grid-template-columns: 50px minmax(0, 1fr) 42px 72px; gap: 7px; }
   .card-foot, .card-drawer { padding-left: 86px; }
   .masthead-inner { gap: 24px; }
   .masthead-city { display: none; }
   .band-legend { display: none; }
 }
 
+/* below 1180 the card's middle column got too thin for a name and its facts: the commutes go under them */
+@media (max-width: 1180px) {
+  .ledger { --cols: 48px minmax(0, 1fr) 156px; }
+  .ledger-head span:nth-child(3) { display: none; }
+  .card-main-row { grid-template-columns: var(--cols); grid-template-areas: "rank body price" "rank commute commute"; row-gap: 14px; }
+  .rank-col { grid-area: rank; }
+  .card-body { grid-area: body; }
+  .price-col { grid-area: price; }
+  .commute-col { grid-area: commute; max-width: 460px; padding-top: 0; }
+  .commute-line { grid-template-columns: 50px minmax(0, 1fr) 44px 76px; gap: 9px; }
+}
+
+/* below 1080 the masthead can't hold the wordmark, five tabs and two actions on one line: the tabs take a row */
 @media (max-width: 1080px) {
+  :root { --mast-h: 104px; }
+  .masthead-inner { height: auto; flex-wrap: wrap; gap: 0 12px; padding-top: 8px; }
+  .brand-group { height: 44px; flex: 1; }
+  .top-actions { height: 44px; }
+  .tab-nav { order: 3; width: calc(100% + 24px); margin: 0 -12px; height: 52px; gap: 0; }
   .overview-top { grid-template-columns: 1fr; }
-  .workspace { grid-template-columns: 1fr; }
+  .workspace, .brief-grid { grid-template-columns: 1fr; }
   .side { position: static; max-height: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .side-sec + .side-sec { border-top: 0; border-left: 1px solid var(--rule); }
   .band-legend { display: flex; }
 }
 
 @media (max-width: 980px) {
-  .brief-grid, .map-layout { grid-template-columns: 1fr; }
+  .map-layout { grid-template-columns: 1fr; }
   .map-sidebar { max-height: 360px; }
   .pipeline-board { grid-template-columns: 1fr; }
   .kpi-strip, .keynums { grid-template-columns: repeat(2, 1fr); }
@@ -991,25 +1015,31 @@ textarea.input { height: auto; }
   .card-drawer { grid-template-columns: 1fr; padding-left: 20px; }
   .compare-wrap { overflow-x: auto; }
   .compare-table thead th { position: static; }
+  .compare-table { min-width: 0; }
+  .compare-table col.compare-label-col { width: 150px; }
+  .compare-table th, .compare-table td { padding-left: 16px; padding-right: 16px; }
+  .compare-table thead th { padding-left: 16px; padding-right: 16px; }
   .ledger { --cols: 40px minmax(0, 1fr) 156px; }
-  .ledger-head span:nth-child(3) { display: none; }
-  .card-main-row { grid-template-columns: var(--cols); grid-template-areas: "rank body price" "rank commute commute"; row-gap: 14px; }
-  .rank-col { grid-area: rank; }
-  .card-body { grid-area: body; }
-  .price-col { grid-area: price; }
-  .commute-col { grid-area: commute; max-width: 460px; padding-top: 0; }
   .card-foot { padding-left: 20px; }
   .side { grid-template-columns: 1fr; }
   .side-sec + .side-sec { border-left: 0; border-top: 1px solid var(--rule); }
 }
 
 @media (max-width: 680px) {
-  :root { --gutter: 16px; --mast-h: 104px; }
-  .masthead-inner { height: auto; flex-wrap: wrap; gap: 0 12px; padding-top: 8px; }
-  .brand-group { height: 44px; flex: 1; }
-  .top-actions { height: 44px; }
+  :root { --gutter: 16px; }
   .top-actions .text-btn { display: none; }
-  .tab-nav { order: 3; width: calc(100% + 24px); margin: 0 -12px; height: 52px; gap: 0; }
+  /* five tabs share the phone's width: tighter sides and "Brief" for "Brief & sources" (the rest is still read out) */
+  .tab-nav { width: calc(100% + 16px); margin: 0 -8px; }
+  .tab-btn { flex: 1 0 auto; justify-content: center; gap: 5px; padding: 0 7px; }
+  .tab-btn::after { left: 7px; right: 7px; }
+  .tab-more { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* a phone's compare: the row labels stay put while the finalists scroll beside them */
+  .compare-table { min-width: calc(112px + var(--finalists, 3) * 200px); }
+  .compare-table col.compare-label-col { width: 112px; }
+  .compare-table th:first-child, .compare-table td:first-child:not([colspan]) { position: sticky; left: 0; z-index: 2; background: var(--panel); box-shadow: 1px 0 0 var(--rule-soft); }
+  .compare-table th, .compare-table td, .compare-table thead th { padding-left: 12px; padding-right: 12px; }
+  .compare-section-title, .compare-section-note { display: block; position: sticky; left: 12px; max-width: calc(100vw - 60px); }
+  .compare-section-note { margin-left: 0; }
   .shell { padding: 16px var(--gutter) 48px; }
   .overview-top { padding: 18px 16px 16px; }
   .lede-title { font-size: 24px; }
@@ -1025,10 +1055,15 @@ textarea.input { height: auto; }
   .price-col { align-items: flex-start; text-align: left; }
   .rent-meter { max-width: 260px; }
   .card-foot { padding: 8px 14px; }
+  .foot-next { flex-basis: 100%; min-width: 0; white-space: normal; }
+  .person-box { padding: 12px; }
+  .dest-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dest-row > :nth-child(1) { grid-column: 1 / -1; }
+  .dest-row > :nth-child(5) { grid-column: 2; grid-row: 3; }
   .card-actions { margin-left: 0; width: 100%; }
   .card-addr { white-space: normal; }
   .commute-line { grid-template-columns: 50px minmax(0, 1fr) 44px 76px; }
-  .grid-3, .grid-2, .person-top, .dest-row, .drawer-form-row { grid-template-columns: 1fr; }
+  .grid-3, .grid-2, .grid-route, .person-top, .drawer-form-row { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
   .listing-map { height: 390px; }
   .card-drawer { padding: 16px 14px; }
@@ -1036,6 +1071,11 @@ textarea.input { height: auto; }
   .sheet { padding: 18px 16px; }
   .sheet-head { margin: -18px -16px 16px; padding: 14px 16px; flex-wrap: wrap; }
   .panel-head h2, .map-toolbar h2 { font-size: 22px; }
+}
+
+@media (max-width: 380px) {
+  .tab-btn { padding: 0 5px; }
+  .tab-btn::after { left: 5px; right: 5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
