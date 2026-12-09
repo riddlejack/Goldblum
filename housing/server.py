@@ -4,6 +4,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 import errno
 import json
+import os
+import socket
 import threading
 from urllib.parse import urlparse
 
@@ -231,13 +233,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send(400, {"error": str(exc)})
 
 
+class _Server(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR lets a second server bind a port that is already serving, so a busy port would be
+    # shared instead of refused. Ask for the port exclusively there instead.
+    if os.name == "nt":
+        allow_reuse_address = False
+
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
 def _bind_server(store, port):
     handler = partial(Handler, store=store, lock=threading.Lock())
     last_error = None
     candidates = [port] if port == 0 else list(range(port, port + 20))
     for candidate in candidates:
         try:
-            return ThreadingHTTPServer(("127.0.0.1", candidate), handler)
+            return _Server(("127.0.0.1", candidate), handler)
         except OSError as exc:
             last_error = exc
             if exc.errno not in (errno.EADDRINUSE, 48, 98, 10048):
