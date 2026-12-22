@@ -1,0 +1,27 @@
+[
+  {"id": "chicago", "name": "Chicago", "region": "IL", "country": "US", "zone": "America/Chicago", "beds": 3, "budget": 1200, "redfin": "29470/IL/Chicago", "km": 16,
+   "people": [
+     {"name": "Maya", "place": "Willis Tower", "lat": 41.8789, "lon": -87.6359, "cap": 40, "mode": "transit"},
+     {"name": "Theo", "place": "University of Chicago", "lat": 41.7886, "lon": -87.5987, "cap": 55, "mode": "transit"},
+     {"name": "Sam", "place": "Wrigley Field", "lat": 41.9484, "lon": -87.6553, "cap": 45, "mode": "transit"}]},
+  {"id": "new-york", "name": "New York", "region": "NY", "country": "US", "zone": "America/New_York", "beds": 3, "budget": 1600, "redfin": "30749/NY/New-York", "km": 18,
+   "people": [
+     {"name": "Maya", "place": "Bryant Park", "lat": 40.7536, "lon": -73.9832, "cap": 40, "mode": "transit"},
+     {"name": "Theo", "place": "Brooklyn Museum", "lat": 40.6712, "lon": -73.9636, "cap": 45, "mode": "transit"},
+     {"name": "Sam", "place": "Columbia University", "lat": 40.8075, "lon": -73.9626, "cap": 50, "mode": "transit"}]},
+  {"id": "san-francisco", "name": "San Francisco", "region": "CA", "country": "US", "zone": "America/Los_Angeles", "beds": 3, "budget": 1700, "redfin": "17151/CA/San-Francisco", "km": 9,
+   "people": [
+     {"name": "Maya", "place": "Salesforce Tower", "lat": 37.7897, "lon": -122.3966, "cap": 40, "mode": "transit"},
+     {"name": "Theo", "place": "UC Berkeley", "lat": 37.8702, "lon": -122.2595, "cap": 60, "mode": "transit"},
+     {"name": "Sam", "place": "San Francisco City Hall", "lat": 37.7793, "lon": -122.4193, "cap": 50, "mode": "transit"}]},
+  {"id": "london", "name": "London", "region": "UK", "country": "GB", "zone": "Europe/London", "beds": 3, "budget": 900,
+   "people": [
+     {"name": "Maya", "place": "British Museum", "lat": 51.5194, "lon": -0.127, "cap": 40, "mode": "transit"},
+     {"name": "Theo", "place": "Canary Wharf", "lat": 51.5049, "lon": -0.0195, "cap": 45, "mode": "transit"},
+     {"name": "Sam", "place": "Natural History Museum", "lat": 51.4967, "lon": -0.1764, "cap": 45, "mode": "transit"}]},
+  {"id": "berlin", "name": "Berlin", "region": "Germany", "country": "DE", "zone": "Europe/Berlin", "beds": 3, "budget": 650,
+   "people": [
+     {"name": "Maya", "place": "Alexanderplatz", "lat": 52.5219, "lon": 13.4132, "cap": 40, "mode": "transit"},
+     {"name": "Theo", "place": "Freie Universität", "lat": 52.4537, "lon": 13.2895, "cap": 45, "mode": "transit"},
+     {"name": "Sam", "place": "Potsdamer Platz", "lat": 52.5096, "lon": 13.376, "cap": 40, "mode": "transit"}]}
+]
