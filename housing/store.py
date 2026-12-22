@@ -9,9 +9,12 @@ import math
 import os
 import re
 import sqlite3
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
+
+from .search import effective_monthly_cost
 
 FIELDS = (
     "id", "source", "source_id", "url", "title", "address", "unit", "grain",
@@ -468,20 +471,221 @@ def export_csv(rows):
     return output.getvalue()
 
 
+_UNIT_WORD = r"(?:apartment|apt|unit|suite|ste|flat)"
+_UNIT_IN_ADDRESS = re.compile(rf"(?:\b{_UNIT_WORD}\b\.?\s*#?\s*|#\s*)(\d[a-z0-9-]*|[a-z]-?\d*[a-z]?)(?![a-z0-9])")
+_STREET_TYPES = {
+    "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "boulevard": "blvd", "drive": "dr", "lane": "ln",
+    "court": "ct", "place": "pl", "terrace": "ter", "parkway": "pkwy", "square": "sq", "circle": "cir", "trail": "trl",
+}
+_DIRECTIONS = {
+    "north": "n", "south": "s", "east": "e", "west": "w",
+    "northeast": "ne", "northwest": "nw", "southeast": "se", "southwest": "sw",
+}
+_COUNTRY_WORDS = {"usa", "united", "states", "kingdom", "canada"}
+
+
 def _norm_unit(value: str) -> str:
-    cleaned = re.sub(r"^(?:apt\.?|unit|ste\.?|suite|#)\s*", "", str(value).strip(), flags=re.I)
+    cleaned = re.sub(rf"^(?:{_UNIT_WORD}\b\.?|#)\s*#?", "", str(value).strip(), flags=re.I)
     return re.sub(r"[^a-z0-9]", "", cleaned.lower())
 
 
+def _is_street_line(words, first) -> bool:
+    """Tell "1400 Example Ave" and "Examplestrasse 12" from a postcode with its town ("10115 Berlin", "E99 9XX")."""
+    if len(words) < 2:
+        return False
+    if not words[0][0].isdigit():
+        return words[0].isalpha() and re.fullmatch(r"\d{1,4}[a-z]?", words[-1]) is not None
+    if len(words[0]) < 4 or any(_STREET_TYPES.get(w, w) in _STREET_TYPES.values() for w in words[2:]):
+        return True
+    return first and not (len(words[0]) == 5 and len(words) == 2)
+
+
+def _parse_address(raw) -> dict:
+    """Split an address into a comparable street line, a unit, a postcode and the remaining place words.
+
+    ``street`` stays empty without a house number, because a street name alone does not identify a home.
+    """
+    empty = {"street": "", "unit": "", "postcode": "", "place": frozenset()}
+    if not raw:
+        return empty
+    text = unicodedata.normalize("NFKD", str(raw).casefold())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    found = _UNIT_IN_ADDRESS.search(text)
+    unit = _norm_unit(found.group(1)) if found else ""
+    parts = [re.findall(r"\w+", part) for part in _UNIT_IN_ADDRESS.sub(" ", text).split(",")]
+    parts = [part for part in parts if part]
+    at = next((i for i, part in enumerate(parts) if _is_street_line(part, first=i == 0)), None)
+    if at is None:
+        return {**empty, "unit": unit}
+    words = [_STREET_TYPES.get(w, _DIRECTIONS.get(w, w)) for w in parts[at]]
+    rest = [w for part in parts[at + 1:] for w in part]
+    end = max((i for i, w in enumerate(words) if i >= 2 and w in _STREET_TYPES.values()), default=None)
+    if end is not None:
+        # "Park Ave S" is a different street from "Park Ave", so a trailing direction stays.
+        if end + 1 < len(words) and words[end + 1] in _DIRECTIONS.values():
+            end += 1
+        tail, words = words[end + 1:], words[: end + 1]
+        if not unit and len(tail) == 1 and re.fullmatch(r"\d{1,4}[a-z]?|[a-z]\d{1,3}", tail[0]):
+            unit, tail = tail[0], []
+        rest = tail + rest
+    return {
+        "street": " ".join(words),
+        "unit": unit,
+        "postcode": next((w for w in rest if re.fullmatch(r"\d{5}", w)), ""),
+        "place": frozenset(w for w in rest if len(w) > 2 and w.isalpha() and w not in _COUNTRY_WORDS),
+    }
+
+
+def _home_facts(row) -> dict:
+    facts = _parse_address(row.get("address"))
+    if row.get("unit"):
+        facts["unit"] = _norm_unit(row["unit"]) or facts["unit"]
+    row_id = str(row["id"])
+    facts["source"] = str(row.get("source") or row_id.split(":", 1)[0])
+    facts["single"] = row.get("grain") not in ("floorplan", "property")
+    rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row)}
+    facts["rents"] = [float(r) for r in rents if r]
+    for key in ("bedrooms", "bathrooms", "sqft", "lat", "lon"):
+        facts[key] = row.get(key)
+    return facts
+
+
+def _within(a, b, share) -> bool | None:
+    """Whether two numbers agree to within a share of the larger; None when either is unknown."""
+    if a is None or b is None:
+        return None
+    return abs(a - b) <= share * max(abs(a), abs(b))
+
+
+def _rent_within(a, b, share) -> bool | None:
+    if not a["rents"] or not b["rents"]:
+        return None
+    return any(_within(x, y, share) for x in a["rents"] for y in b["rents"])
+
+
+def _metres_apart(a, b) -> float | None:
+    if None in (a["lat"], a["lon"], b["lat"], b["lon"]):
+        return None
+    north = (a["lat"] - b["lat"]) * 111_320
+    east = (a["lon"] - b["lon"]) * 111_320 * math.cos(math.radians(a["lat"]))
+    return math.hypot(north, east)
+
+
+def _same_place(a, b) -> bool | None:
+    """Whether equal street lines are in the same town: True, False, or None when nothing says either way."""
+    apart = _metres_apart(a, b)
+    if apart is not None and apart > 2000:
+        return False
+    if a["postcode"] and b["postcode"]:
+        return a["postcode"] == b["postcode"]
+    if a["place"] and b["place"] and (a["place"] <= b["place"] or b["place"] <= a["place"]):
+        return True
+    if apart is not None:
+        return apart <= 300
+    return False if a["place"] and b["place"] else None
+
+
+def _conflict(a, b) -> bool:
+    """Known facts that two copies of one home cannot disagree on."""
+    if a["unit"] and b["unit"] and a["unit"] != b["unit"]:
+        return True
+    if a["source"] == b["source"] and not (a["unit"] and a["unit"] == b["unit"]):
+        return True
+    return _within(a["bedrooms"], b["bedrooms"], 0) is False or _rent_within(a, b, 0.20) is False
+
+
 def duplicate_groups(rows):
-    """Suggest exact address/unit matches; never collapse different or unnamed units."""
-    groups = {}
-    for row in rows:
-        if row.get("grain") != "unit" or not row.get("address") or not row.get("unit"):
+    """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
+
+    Three kinds of evidence count, strongest first:
+
+    1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
+       A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
+    2. The same address on two different sites where one or both omit the unit, with equal bedrooms,
+       agreeing baths and size, and rents within 2%. Not used when the building shows more than one home
+       on any site or under any unit name: towers rent identical floorplans at identical prices.
+    3. One of them has no street address: pins within 60 m, equal beds and baths, matching known size and equal rent.
+
+    For 2 and 3 the match has to be the only candidate on that site, and 3 also skips buildings with several homes. Floorplans and whole buildings never group.
+    """
+    ids = [row["id"] for row in rows]
+    facts = [_home_facts(row) for row in rows]
+    cluster = {i: [i] for i in range(len(rows))}
+
+    def join(i, j):
+        a, b = cluster[i], cluster[j]
+        if a is b or any(_conflict(facts[x], facts[y]) for x in a for y in b):
+            return
+        a.extend(b)
+        for x in b:
+            cluster[x] = a
+
+    streets: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and home["street"]:
+            streets.setdefault(home["street"], []).append(i)
+
+    edges = []
+    shared_buildings: set = set()
+    for members in streets.values():
+        by_unit: dict = {}
+        for i in members:
+            by_unit.setdefault(facts[i]["unit"], []).append(i)
+        for unit, same in by_unit.items():
+            if unit:
+                for x, i in enumerate(same):
+                    for j in same[x + 1:]:
+                        if _same_place(facts[i], facts[j]) is not False:
+                            join(i, j)
+        per_source: dict = {}
+        for i in members:
+            per_source.setdefault(facts[i]["source"], set()).add(facts[i]["unit"] or i)
+        if len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values()):
+            shared_buildings.update(members)
             continue
-        addr_key = re.sub(r"[^a-z0-9]", "", str(row["address"]).lower())
-        unit_key = _norm_unit(row["unit"])
-        if not addr_key or not unit_key:
-            continue
-        groups.setdefault((addr_key, unit_key), []).append(row["id"])
-    return [ids for ids in groups.values() if len(ids) > 1]
+        for i in by_unit.get("", []):
+            for j in members:
+                a, b = facts[i], facts[j]
+                if i == j or (not b["unit"] and j < i) or a["source"] == b["source"]:
+                    continue
+                if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.02):
+                    continue
+                if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
+                    continue
+                if _same_place(a, b):
+                    edges.append((i, j))
+
+    # Listings without a street address, matched on their pin and an otherwise identical set of facts.
+    shapes: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and home["rents"] and None not in (home["bedrooms"], home["bathrooms"], home["sqft"], home["lat"], home["lon"]):
+            shapes.setdefault((home["bedrooms"], home["bathrooms"]), []).append(i)
+    for members in shapes.values():
+        for i in members:
+            if facts[i]["street"]:
+                continue
+            for j in members:
+                a, b = facts[i], facts[j]
+                if i == j or (not b["street"] and j < i) or a["source"] == b["source"] or j in shared_buildings:
+                    continue
+                if _within(a["sqft"], b["sqft"], 0.02) and _rent_within(a, b, 0.0) and _metres_apart(a, b) <= 60:
+                    edges.append((i, j))
+
+    matches: dict = {}
+    for i, j in edges:
+        matches.setdefault((i, facts[j]["source"]), []).append(j)
+        matches.setdefault((j, facts[i]["source"]), []).append(i)
+
+    def only_match(i, j):
+        return all(cluster[other] is cluster[j] for other in matches[(i, facts[j]["source"])])
+
+    for i, j in [edge for edge in edges if only_match(*edge) and only_match(edge[1], edge[0])]:
+        join(i, j)
+
+    groups, seen = [], set()
+    for i in range(len(rows)):
+        members = cluster[i]
+        if len(members) > 1 and id(members) not in seen:
+            seen.add(id(members))
+            groups.append([ids[x] for x in sorted(members)])
+    return groups
