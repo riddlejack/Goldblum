@@ -1,0 +1,70 @@
+/* The hosted demo: the app itself, answered from a saved state of the bundled invented homes. Changes live in this
+ * page's memory and go away on reload. site/build.py puts the app's own files beside this one. */
+(function () {
+  "use strict";
+
+  const message = "This demo holds a fixed set of invented homes. To search real listings, install Goldblum on your computer.";
+  const loaded = fetch("state.json").then((r) => { if (!r.ok) throw new Error("The demo did not load. Try again in a minute."); return r.json(); });
+  let area = null;
+
+  const places = (people) => JSON.stringify(people.map((p) => [p.id, p.modes, p.destinations.map((d) => [d.lat, d.lon, d.days_per_week])]));
+
+  function home(state, id) {
+    const row = state.listings.find((l) => l.id === id);
+    if (!row) throw new Error("That home is not in the demo.");
+    return row;
+  }
+
+  async function api(path, options) {
+    const state = await loaded;
+    const body = options && options.body ? JSON.parse(options.body) : null;
+    if (path === "/api/state") return structuredClone(state);
+    if (path === "/api/reach") {
+      area = area || fetch("reach.json").then((r) => r.json());
+      return area;
+    }
+    if (path === "/api/pipeline") {
+      const row = home(state, body.id);
+      const { id, note, ...changes } = body;
+      if (note !== undefined) row.annotation = { ...row.annotation, note };
+      if (changes.stage && changes.stage !== row.pipeline.stage) {
+        state.events.unshift({ listing_id: id, occurred_at: new Date().toISOString(), summary: `Stage: ${changes.stage}` });
+      }
+      Object.assign(row.pipeline, changes);
+      return row.pipeline;
+    }
+    if (path === "/api/weights") {
+      state.config.weights = body.weights;
+      return { saved: true };
+    }
+    if (path === "/api/config") {
+      if (places(body.people) !== places(state.config.people)) throw new Error(`New workplaces need new timetables. ${message}`);
+      state.config = body;
+      const caps = new Map(body.people.map((p) => [p.id, p.max_minutes]));
+      for (const ranking of state.rankings) for (const p of ranking.people) p.max_minutes = caps.get(p.person_id) ?? null;
+      return { saved: true };
+    }
+    throw new Error(message);
+  }
+
+  function add(tag, attrs) {
+    return new Promise((resolve, reject) => {
+      const node = Object.assign(document.createElement(tag), attrs, { onload: resolve, onerror: reject });
+      document.head.append(node);
+    });
+  }
+
+  /* OpenFreeMap's grey map, which welcomes public pages; OpenStreetMap's own tiles only if this browser can't draw it. */
+  function basemap(map) {
+    if (!document.createElement("canvas").getContext("webgl2")) return false;
+    const base = "../vendor/maplibre/";
+    add("link", { rel: "stylesheet", href: `${base}maplibre-gl.css` })
+      .then(() => add("script", { src: `${base}maplibre-gl.js` }))
+      .then(() => add("script", { src: `${base}leaflet-maplibre-gl.js` }))
+      .then(() => window.L.maplibreGL({ style: "https://tiles.openfreemap.org/styles/positron" }).addTo(map))
+      .catch(() => {});
+    return true;
+  }
+
+  window.GoldblumDemo = { api, basemap, message };
+})();
