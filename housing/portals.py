@@ -518,7 +518,7 @@ def explicit_empty(adapter: str, html: str) -> bool:
 
 # ---- coordinates -----------------------------------------------------------
 
-def locate_us_rows(rows: list[dict], *, timeout: float = 60) -> int:
+def locate_us_rows(rows: list[dict], *, timeout: float = 40) -> int:
     """Fill missing coordinates from full US street addresses in one Census request."""
     pending: dict[tuple[str, str, str, str], list[dict]] = {}
     for row in rows:
@@ -541,11 +541,14 @@ def locate_us_rows(rows: list[dict], *, timeout: float = 60) -> int:
     call = request.Request(CENSUS_BATCH, data=body, headers={
         "User-Agent": base.USER_AGENT, "Content-Type": f"multipart/form-data; boundary={boundary}",
     })
-    try:
-        with request.urlopen(call, timeout=timeout) as response:
-            answer = response.read(base.MAX_PAGE_BYTES).decode("utf-8", errors="replace")
-    except (error.URLError, TimeoutError, OSError):
-        return 0
+    answer = ""
+    for _ in range(2):  # the service sometimes stalls, then answers in a second or two
+        try:
+            with request.urlopen(call, timeout=timeout) as response:
+                answer = response.read(base.MAX_PAGE_BYTES).decode("utf-8", errors="replace")
+            break
+        except (error.URLError, TimeoutError, OSError):
+            continue
     located = 0
     for record in csv.reader(io.StringIO(answer)):
         if len(record) < 6 or record[2] != "Match" or not record[0].isdigit() or int(record[0]) >= len(keys):

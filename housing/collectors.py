@@ -977,6 +977,10 @@ def _robots_url(page_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, "/robots.txt", "", ""))
 
 
+# Each host under these belongs to a different property manager.
+_TENANT_DOMAINS = {"appfolio.com", "managebuilding.com"}
+
+
 def _registrable_domain(url: str) -> str:
     """Last two host labels, or three under suffixes like co.uk; IPs and localhost whole."""
     host = (urlsplit(url).hostname or "").lower().rstrip(".")
@@ -984,7 +988,8 @@ def _registrable_domain(url: str) -> str:
     if len(labels) < 2 or labels[-1].isdigit() or ":" in host:
         return host
     size = 3 if len(labels[-1]) == 2 and labels[-2] in {"ac", "co", "com", "edu", "gov", "net", "org"} else 2
-    return ".".join(labels[-size:])
+    domain = ".".join(labels[-size:])
+    return host if domain in _TENANT_DOMAINS else domain
 
 
 def _same_site(url: str, origin: str) -> bool:
@@ -1637,6 +1642,8 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         ))
     if adapter in ("apartmentlist", "rentable", "affordablehousing"):
         _portals().locate_us_rows(filtered_rows)
+        placed = sum(row["lat"] is not None for row in filtered_rows)
+        robots_message += f"; {placed} of {len(filtered_rows)} placed on the map from their address"
     cap_partial = listing_cap_truncated or bool(next_url) and (
         len(rows) >= max_listings or pages_attempted >= max_pages or requests_made >= max_requests
     )

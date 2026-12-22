@@ -227,6 +227,7 @@ class PortalCollectionTests(unittest.TestCase):
         self.assertEqual((closed["status"], len(urls)), ("blocked", 3))
         self.assertFalse(collectors._same_site("https://b.co.uk/x", "https://a.co.uk/x"))
         self.assertFalse(collectors._same_site("http://www.a.com/x", "https://www.a.com/x"))
+        self.assertFalse(collectors._same_site("https://other.appfolio.com/x", "https://sample.appfolio.com/x"))
         self.assertTrue(collectors._same_site("https://b.a.co.uk/x", "https://www.a.co.uk/x"))
 
     def test_access_settings_are_the_users_choice(self) -> None:
