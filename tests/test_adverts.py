@@ -1,0 +1,71 @@
+import pytest
+
+from housing import collectors
+from housing.adverts import is_room_ad, tidy
+from housing.ranking import score_all
+from housing.store import Store, duplicate_groups, validate_listing
+
+
+@pytest.mark.parametrize("title", [
+    "Wow!! Share Expenses, Save Money", "Sharing rent near the park", "Shared Housing for Students", "Last Private, Individual Bedroom In Three Bedroom House",
+    "Furnished bedroom available near campus", "House to share, garden", "Room for rent in 4br house", "Roommate wanted, 3 bed 2 bath", "$900/room 4 bed 2 bath",
+    "Roommate for quiet flat",
+])
+def test_one_room_is_recognised(title):
+    assert is_room_ad(title)
+
+
+@pytest.mark.parametrize("title", [
+    "3BR/2BA, perfect for roommates by the park", "Roommates welcome! 3 bedroom near campus", "Available 5 room apartment on Example St",
+    "Luxury 2x2 w/ individual leases", "Split the rent: 3 bed 2 bath", "1 bedroom for rent", "4 individual bedrooms, 2 baths", "Shared laundry, 2 bed",
+])
+def test_a_whole_home_sold_to_roommates_keeps_its_rent(title):
+    assert not is_room_ad(title)
+
+
+def listing(ident, **extra):
+    return {"id": f"site:{ident}", "source": "site", "source_id": ident, "title": f"Invented flat {ident}", "address": "Springfield", "unit": None, "grain": "unknown",
+            "rent": 750.0, "total_monthly_cost": None, "bedrooms": 1.0, "bathrooms": 1.0, "sqft": None, "lat": 40.123456, "lon": -80.123456, "amenities": [],
+            "notes": None, "parser_version": "craigslist-static-html-v2", **extra}
+
+
+def groups(*rows):
+    return [sorted(i.split(":")[1] for i in ids) for ids in duplicate_groups(list(rows))]
+
+
+def test_one_landlords_reposts_are_one_row_and_different_units_are_not():
+    assert groups(listing("a"), listing("b", title="Best location"), listing("c", title="Wow")) == [["a", "b", "c"]]
+    assert groups(listing("a", title="Sunny one bed by the park"), listing("b", title="Sunny one bed by the park!", rent=775.0)) == [["a", "b"]]
+    apart = [dict(rent=780.0, title="Another home"), dict(bedrooms=2.0), dict(lat=40.1236), dict(bathrooms=2.0), dict(grain="floorplan")]
+    for change in apart:
+        assert groups(listing("a"), listing("b", **change)) == [], change
+    for one, two in (({"unit": "1"}, {"unit": "2"}), ({"title": "One bed #4"}, {"title": "One bed #5"}), ({"title": "A12 | One bed"}, {"title": "B7 | One bed"}),
+                     ({"title": "2nd floor flat"}, {"title": "3rd floor flat"}), ({"title": "10 Example St"}, {"title": "12 Example St"}),
+                     ({"sqft": 500.0}, {"sqft": 640.0})):
+        assert groups(listing("a", **one), listing("b", **two)) == [], (one, two)
+
+
+def test_a_room_admitted_once_marks_its_reposts_and_an_old_wrong_tag_is_undone():
+    old = listing("old", title="3BR/2BA perfect for roommates", rent=None, bedrooms=3.0, amenities=["Gym", "Room in a shared home"],
+                  notes="The ad is for one room, not the whole home; it asks 2,400 a month for the room; Listed today")
+    rows = tidy([listing("a", title="Share expenses, save money"), listing("b", title="Best location"), listing("far", lat=41.0), old])
+    assert [("Room in a shared home" in r["amenities"], r["rent"]) for r in rows] == [(True, None), (True, None), (False, 750.0), (False, 2400.0)]
+    assert rows[3]["amenities"] == ["Gym"] and rows[3]["notes"] == "Listed today" and "asks 750 a month" in rows[1]["notes"]
+    scored = score_all(rows, {"search": {"max_rent": 1000}})
+    assert sum(item["group_lead"] == item["listing_id"] for item in scored) == 3  # The two room ads are one home, though neither has a rent.
+
+
+@pytest.mark.parametrize("price", [0, 1, 99])
+def test_a_price_that_is_no_rent_is_unknown_for_every_source(tmp_path, price):
+    fields = dict(source="s", provider_id="1", url=None, title=None, address=None, unit=None, grain="unit", bedrooms=1, bathrooms=1, observed_at="2026-01-01T00:00:00Z")
+    assert collectors._listing(rent=price, **fields)["rent"] is None
+    assert collectors._listing(rent=None, total_monthly_cost=price, **fields)["total_monthly_cost"] is None
+    assert collectors._listing(rent=700, **fields)["rent"] == 700
+    assert validate_listing({"id": "x", "rent": price})["rent"] is None
+    saved = tidy([listing("saved", rent=float(price))])[0]
+    assert saved["rent"] is None and "rent is unknown" in saved["notes"]
+    store = Store(tmp_path)
+    with store.connect() as db:  # As an older version stored it.
+        import json
+        db.execute("INSERT INTO observations(listing_id, observed_at, digest, data) VALUES('site:z','2026-01-01','d',?)", (json.dumps(listing("z", rent=float(price))),))
+    assert store.listings()[0]["rent"] is None and store.review_listings()[0]["rent"] is None

@@ -87,13 +87,13 @@
       "id": "craigslist-chicago",
       "name": "Craigslist Chicago apartments",
       "adapter": "craigslist",
-      "url": "https://www.craigslist.org/search/area/chicago?availabilityMode=0&cat=apa",
+      "url": "https://www.craigslist.org/search/area/chicago?cat=apa&availabilityMode=0&lat=41.8781&lon=-87.6298&search_distance=12",
       "enabled": true,
       "catalog_source": true,
       "permission_note": "Public unauthenticated static search cards only. No reply reveal, login, detail crawl, challenge handling, or rate-limit bypass.",
-      "max_pages": 1,
-      "max_listings": 120,
-      "max_requests": 3,
+      "max_pages": 3,
+      "max_listings": 1000,
+      "max_requests": 8,
       "search": {}
     },
     {

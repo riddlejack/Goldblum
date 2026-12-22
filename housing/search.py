@@ -92,10 +92,28 @@ def effective_monthly_cost(row: dict) -> float | None:
     return round(base, 2)
 
 
+# Tags collectors put in a listing's amenities when the advertised price is not open to everybody.
+LISTING_FLAGS = {
+    "Income-restricted": "Income limits: only for renters who qualify",
+    "Waiting list": "Waiting list, not open now",
+    "Room in a shared home": "One room, not the whole home",
+}
+INCOME_RESTRICTED = ("include", "flag", "exclude")
+
+
+def listing_flags(row: dict) -> list[str]:
+    return [tag for tag in LISTING_FLAGS if tag in (row.get("amenities") or [])]
+
+
+def income_restricted(row: dict) -> bool:
+    return bool({"Income-restricted", "Waiting list"} & set(listing_flags(row)))
+
+
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
-    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft"):
+    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
+                "value_of_time_per_hour"):
         value = search.get(key)
         if value in (None, ""):
             search[key] = None
@@ -109,6 +127,8 @@ def validate_search(search):
     for key in ("pets_required", "parking_required"):
         if key in search and not isinstance(search[key], bool):
             raise ValueError(f"search.{key} must be true or false")
+    if search.get("income_restricted") not in (None, "", *INCOME_RESTRICTED):
+        raise ValueError("search.income_restricted must be include, flag or exclude")
     if search.get("move_in_date"):
         try:
             date.fromisoformat(search["move_in_date"])
@@ -155,12 +175,16 @@ def assess(row, search, commute_rank: dict | None = None):
                 unknown.append("available_date")
             elif available > target:
                 excluded.append("available_date")
+    if search.get("income_restricted") == "exclude" and income_restricted(row):
+        excluded.append("income_restricted")
     if commute_rank is not None:
-        if not commute_rank.get("complete"):
-            unknown.append("commute")
-        elif commute_rank.get("over_cap_count", 0) > 0:
+        # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
+        if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):
             excluded.append("commute")
-    return {"eligible": not excluded, "excluded": excluded, "needs_check": unknown}
+        elif not commute_rank.get("complete"):
+            unknown.append("commute")
+    # Eligible means nothing rules it out. It passes only once every commute asked for is timed as well.
+    return {"eligible": not excluded, "passes": not excluded and "commute" not in unknown, "excluded": excluded, "needs_check": unknown}
 
 
 def summarize(rows, search, rankings: list[dict] | None = None):
@@ -174,13 +198,14 @@ def summarize(rows, search, rankings: list[dict] | None = None):
         ex = set(v["excluded"])
         if "rent" not in ex:
             after_budget += 1
-            if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"} & ex):
+            if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date", "income_restricted"} & ex):
                 after_size += 1
-                if "commute" not in ex:
+                if v["passes"]:
                     after_commute += 1
     return {
         "total": len(rows),
-        "matching": sum(v["eligible"] for v in values),
+        "matching": sum(v["passes"] for v in values),
+        "untimed": sum(v["eligible"] and not v["passes"] for v in values),
         "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
         "excluded": sum(not v["eligible"] for v in values),
         "sieve": {

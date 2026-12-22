@@ -1,0 +1,3 @@
+.demo-bar { background: var(--navy-wash); border-bottom: 1px solid var(--rule); font-size: 13.5px; line-height: 20px; color: var(--ink); }
+.demo-bar p { max-width: var(--page); margin: 0 auto; padding: 9px var(--gutter); }
+.demo-bar a { white-space: nowrap; }

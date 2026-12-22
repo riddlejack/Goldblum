@@ -9,9 +9,9 @@ JSON / CSV / configured source page
   -> CSV / JSON listing export
 ```
 
-`search.py` owns saved requirements and three-way matching: matching, excluded, or needs checking. `sources.py` reads city catalogs; unknown cities can use custom source configurations. `network.py` downloads public Chicago routing inputs on request. `store.py` owns validation, observation persistence, private shortlist notes and exports. `collectors.py` owns fetching and parsing. `routing.py` owns route requests, cache validation and household ranking. `cli.py` composes those capabilities; `server.py` exposes the same operations on loopback. `web/` is a small bundled interface with no build system.
+`find.py` runs the whole pipeline for `goldblum find` and the first-run form; `watch.py` repeats it and sends messages. `search.py` owns saved requirements and three-way matching: matching, excluded, or needs checking. `sources.py` reads city catalogs; unknown cities can use custom source configurations. `network.py` downloads public Chicago routing inputs on request. `store.py` owns validation, observation persistence, private shortlist notes and exports. `collectors.py` owns fetching and most parsing, `portals.py` the larger listing sites. `matrix.py` times many homes per request; `reach.py` serves the commute zones that `web/reach.js` draws, in the app and on the hosted map alike. `ranking.py` scores, compares and prices homes. `routing.py` owns route requests, cache validation and household ranking. `cli.py` composes those capabilities; `server.py` exposes the same operations on loopback. `web/` is a small bundled interface with no build system.
 
-Listing IDs are namespaced by source. Identical imports with identical timestamps are idempotent. Later captures append observations; current state selects the latest observed timestamp. Importing an older snapshot cannot overwrite a newer observation. Different units and sources are not automatically merged. A price change is an observation, not a new apartment. Provider ID reuse and ambiguous duplicates still require review.
+Listing IDs are namespaced by source. Identical imports with identical timestamps are idempotent. Later captures append observations; current state selects the latest observed timestamp. Importing an older snapshot cannot overwrite a newer observation. Every source's copy of a listing is stored separately. Ranking then groups copies of the same home by address, unit or bedrooms, position and rent, and errs towards leaving them apart. A price change is an observation, not a new apartment. Provider ID reuse and ambiguous duplicates still require review.
 
 Unknown values remain null. Property/floorplan/unit grain is preserved and exposed. Collection errors and review counts are machine-readable. Source page omissions do not prove unavailability. This intentionally favors visible uncertainty over false completeness.
 
@@ -19,16 +19,12 @@ Routing is separate from listing acquisition and preferences. Cached numerical r
 
 ## Current limits
 
-- USD listings. Explicit coordinates work globally; optional user-triggered Census address lookup is US-specific.
-- Supported property-manager pages and file imports; no universal scraper or ongoing citywide coverage guarantee.
-- Conservative source identity; no fuzzy entity-resolution service.
-- Local use only, without logins, cross-device synchronization, accounts or alerts.
-- Optional r5r routing environment; explicit Chicago network downloads, but no hosted route API.
-- Departure scenarios only; no guarantee of arrival by a deadline, no empirical transit delay prediction, no traffic-aware driving.
-- No claim that Windows or every transit network has been validated merely because Python installs there.
-- **Broader reliable coverage.** Browser recipes require an agent or user-controlled browser and do not guarantee token-free refresh. Baird's verified generic extraction reports numeric rent, beds, baths, and square feet, but its results mix Chicago-area cities and need explicit geography review plus manual pagination. POST Chicago's Entrata floorplans are accessible rather than blocked, but the page repeats carousel floorplans, mixes per-bed coliving ranges such as `$1,414 to $1,939` with separate full-unit offers, and lacks a verified recipe that preserves price scope and availability grain. SabbaticalHomes still returns human verification to ordinary requests. HomeHarvest/Realtor remains optional and subject to upstream access failure, not proven incremental coverage.
-- **Another city's verified catalog.** Adapters are reusable; a new city's source selection, geography and transit inputs still need validation. No nationwide coverage claim.
-- **Typical traffic-aware driving.** R5 driving is uncongested. Free Chicago traffic observations have road, date and licensing gaps; no blanket multiplier or false rush-hour estimate. Paid providers remain optional candidates, not a requirement or an activated service.
-- **Arrival deadlines and richer time sampling.** Current times are departure scenarios. A departure-time route is not an arrival-by guarantee. Transit estimates use schedules, not measured reliability.
+- **Coverage is broad, never complete.** No source list covers a whole city, and sites change their pages without notice. Collectors report failures; they don't hide them.
+- **Browser-only sites need you or an agent.** Zillow, Redfin, Apartments.com and similar refuse plain requests, so they are read from pages your own browser has open.
+- **Outside the US, UK and Canada** the built-in sources are thin. Commutes still work wherever Transitous has timetables.
+- **Commutes are timetable estimates.** They don't measure delays, and driving ignores traffic. The bad-day figure is the slowest of several departure times, not a record of late trains.
+- **Grouping the same home across sites** was measured on synthetic listings only. It misses copies that give no unit number in a large building.
+- **Scam and bargain notes** compare rent by bedroom count across your whole search, not by neighbourhood.
+- **One household per folder.** Roommates get a shared file, not live sync.
 
 New cities should require configuration and source/OSM/GTFS inputs, not edits to household logic. A shared parser's existence does not establish collection coverage in another city. A second-city integration should be verified before advertising city support.

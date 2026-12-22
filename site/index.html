@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; worker-src blob:; connect-src 'self' https://tiles.openfreemap.org https://api.transitous.org https://photon.komoot.io; base-uri 'none'; form-action 'none'">
+    <title>Where should we live? A map of every home that works for every roommate's commute</title>
+    <meta name="description" content="Add where each roommate works and how long they'll travel. The map shades the area where everyone's commute fits. Free, no account, open source.">
+    <meta property="og:title" content="Where should we live?">
+    <meta property="og:description" content="Add where each roommate works and how long they'll travel. The map shades the area where everyone's commute fits.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://riddlejack.github.io/Goldblum/">
+    <meta property="og:image" content="https://riddlejack.github.io/Goldblum/preview.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="preload" href="fonts/SchibstedGrotesk.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+    <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+    <link rel="stylesheet" href="site.css">
+    <script src="vendor/leaflet/leaflet.js" defer></script>
+    <script src="vendor/maplibre/maplibre-gl.js" defer></script>
+    <script src="vendor/maplibre/leaflet-maplibre-gl.js" defer></script>
+    <script src="reach.js" defer></script>
+    <script src="links.js" defer></script>
+    <script src="map.js" defer></script>
+    <script src="page.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <a class="wordmark" href="https://github.com/riddlejack/Goldblum">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.5"></circle><circle cx="10" cy="10" r="3.2" class="wordmark-dot"></circle></svg>
+        <span>Goldblum</span>
+      </a>
+      <nav aria-label="Site">
+        <button class="mast-btn" id="share" type="button">Copy link</button>
+        <a class="mast-btn" href="demo/index.html">Demo</a>
+        <a class="mast-btn" href="https://github.com/riddlejack/Goldblum">Code</a>
+      </nav>
+    </header>
+
+    <main class="shell">
+      <section class="intro">
+        <h1>Where should we live?</h1>
+        <p class="lede">Add where each of you works and the longest trip you'd put up with. The blue area is where everyone's commute fits.</p>
+        <div class="cities" role="group" aria-label="Example cities" id="cities"></div>
+      </section>
+
+      <section class="map-wrap" aria-label="Map of where everyone's commute fits">
+        <div id="map" role="application" aria-label="Map. Arrow keys move it, plus and minus zoom."></div>
+        <div class="views" role="group" aria-label="Whose commute to show" id="views"></div>
+        <div class="legend" id="legend"></div>
+      </section>
+
+      <div class="panel">
+        <section class="result" aria-live="polite">
+          <p class="answer" id="answer">Loading the map…</p>
+          <p class="answer-sub" id="answer-sub"></p>
+        </section>
+
+        <section aria-labelledby="people-title">
+          <div class="sec-head">
+            <h2 id="people-title">Who's moving in</h2>
+            <button class="text-btn" id="add" type="button">Add a person</button>
+          </div>
+          <form id="form" autocomplete="off">
+            <ol class="people" id="people"></ol>
+            <div class="go">
+              <button class="btn btn-ink" id="go" type="submit">Find our area</button>
+              <p class="go-note" id="go-note" role="status"></p>
+            </div>
+          </form>
+        </section>
+
+        <section aria-labelledby="areas-title">
+          <h2 id="areas-title">Homes to look at</h2>
+          <div class="wants">
+            <label>Bedrooms <input id="beds" type="number" inputmode="numeric" min="0" max="9"></label>
+            <label>Most each of you can pay a month <input id="budget" type="number" inputmode="numeric" min="0" step="50"></label>
+          </div>
+          <div id="spot"></div>
+          <ol class="areas" id="areas"></ol>
+        </section>
+
+        <section class="rank" aria-labelledby="rank-title">
+          <h2 id="rank-title">Rank real apartments in this zone</h2>
+          <p>Goldblum is a free program for your own computer. It collects rentals from many sites and ranks them by everyone's commute and the true monthly cost. Copy this into a terminal:</p>
+          <pre id="command" tabindex="0" aria-label="Commands to run"></pre>
+          <div class="rank-actions">
+            <button class="btn btn-quiet" id="copy" type="button">Copy commands</button>
+            <a href="https://github.com/riddlejack/Goldblum#readme">How to install it</a>
+          </div>
+        </section>
+
+        <section class="notes" aria-labelledby="notes-title">
+          <h2 id="notes-title">How the minutes are worked out</h2>
+          <p><b>Public transport.</b> The time from leaving home to being at work by 9:00 on an ordinary weekday, from published timetables: the walk to the stop (up to 20 minutes), the ride, any changes, and the wait if the last service gets in early. We checked it against 487 door-to-door answers from Transitous in these five cities: 92 in 100 were within 3 minutes. Delays and crowding aren't in it.</p>
+          <p><b>Bike and walking.</b> An estimate from the straight-line distance: 15 km/h with 30% added for turns by bike, 4 km/h with 25% added on foot. It doesn't know about hills or rivers.</p>
+          <p><b>Driving is left out,</b> because the free map data has no rush-hour traffic and the times would look far better than they are.</p>
+          <p><b>Privacy.</b> There is no account and no tracking. GitHub hosts this page and OpenFreeMap sends the map pictures, so they see the usual web request. When you press the button, the places you typed go to <a href="https://photon.komoot.io/">Photon</a> to be found on the map and their coordinates go to Transitous for the timetables. Names, limits and rent stay in this browser, except that a link to a rental site carries the spot, bedrooms and rent you're after. A copied link holds everything you typed after its # sign; browsers don't send that part to any server, but whoever you give the link to can read it.</p>
+        </section>
+
+        <footer class="foot">
+          <p>Timetables come from <a href="https://transitous.org/">Transitous</a>, run by volunteers: <a href="https://transitous.org/sources/">its sources</a>, <a href="https://transitous.org/donate/">donate to keep it going</a>. Map: <a href="https://openfreemap.org/">OpenFreeMap</a>, <a href="https://www.openmaptiles.org/">© OpenMapTiles</a>, data <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>.</p>
+          <p>Something wrong, or running a service this page uses? <a href="https://github.com/riddlejack/Goldblum/issues">Contact us on GitHub</a>. The code is <a href="https://github.com/riddlejack/Goldblum">open source</a> (MIT).</p>
+        </footer>
+      </div>
+    </main>
+    <noscript><p class="noscript">This page works out the map in your browser, so it needs JavaScript.</p></noscript>
+  </body>
+</html>

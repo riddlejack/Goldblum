@@ -1,8 +1,16 @@
-"""Lightweight city metadata (timezone, currency, country, center) with zero API keys."""
+"""Offline city metadata (timezone, currency, country, region, center) with zero API keys.
+
+Place data: GeoNames (geonames.org), CC BY 4.0. Rebuild with housing/cities/build_data.py.
+"""
 
 from __future__ import annotations
 
+from functools import lru_cache
+import gzip
+import importlib.resources
+import math
 import re
+import unicodedata
 
 # Built-in defaults for common cities so `goldblum setup --city <City>` immediately
 # selects the right timezone, currency, and map center offline.
@@ -126,49 +134,184 @@ _COUNTRY_HINTS: dict[str, tuple[str, str, str]] = {
 }
 
 
+# Currency for each country that has a city in places.tsv.gz.
+_CURRENCY_COUNTRIES = (
+    "AED:AE AFN:AF ALL:AL AMD:AM AOA:AO ARS:AR AUD:AU,KI AWG:AW AZN:AZ BAM:BA BBD:BB BDT:BD BGN:BG BHD:BH "
+    "BIF:BI BND:BN BOB:BO BRL:BR BSD:BS BTN:BT BWP:BW BYN:BY BZD:BZ CAD:CA CDF:CD CHF:CH CLP:CL CNY:CN "
+    "COP:CO CRC:CR CUP:CU CVE:CV CZK:CZ DJF:DJ DKK:DK DOP:DO DZD:DZ EGP:EG ERN:ER ETB:ET "
+    "EUR:AT,BE,CY,DE,EE,ES,FI,FR,GF,GP,GR,HR,IE,IT,XK,LT,LU,LV,MC,ME,MQ,MT,NL,PT,RE,SI,SK,YT FJD:FJ "
+    "GBP:GB,IM,JE GEL:GE GHS:GH GIP:GI GMD:GM GNF:GN GTQ:GT GYD:GY HKD:HK HNL:HN HTG:HT HUF:HU IDR:ID "
+    "ILS:IL,PS INR:IN IQD:IQ IRR:IR ISK:IS JMD:JM JOD:JO JPY:JP KES:KE KGS:KG KHR:KH KMF:KM KPW:KP KRW:KR "
+    "KWD:KW KYD:KY KZT:KZ LAK:LA LBP:LB LKR:LK LRD:LR LSL:LS LYD:LY MAD:EH,MA MDL:MD MGA:MG MKD:MK MMK:MM "
+    "MNT:MN MOP:MO MRU:MR MUR:MU MVR:MV MWK:MW MXN:MX MYR:MY MZN:MZ NAD:NA NGN:NG NIO:NI NOK:NO NPR:NP "
+    "NZD:NZ OMR:OM PAB:PA PEN:PE PGK:PG PHP:PH PKR:PK PLN:PL PYG:PY QAR:QA RON:RO RSD:RS RUB:RU RWF:RW "
+    "SAR:SA SBD:SB SDG:SD SEK:SE SGD:SG SLE:SL SOS:SO SRD:SR SSP:SS STN:ST SYP:SY SZL:SZ THB:TH TJS:TJ "
+    "TMT:TM TND:TN TRY:TR TTD:TT TWD:TW TZS:TZ UAH:UA UGX:UG USD:EC,GU,MH,MP,PR,SV,TL,US,VI UYU:UY UZS:UZ "
+    "VES:VE VND:VN VUV:VU WST:WS XAF:CF,CG,CM,GA,GQ,TD XCD:AG,LC XCG:CW XOF:BF,BJ,CI,GW,ML,NE,SN,TG "
+    "XPF:NC,PF YER:YE ZAR:ZA ZMW:ZM ZWG:ZW "
+)
+_CURRENCY_BY_COUNTRY = {
+    country: entry.split(":")[0]
+    for entry in _CURRENCY_COUNTRIES.split()
+    for country in entry.split(":")[1].split(",")
+}
+
+_US_STATES = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA", "colorado": "CO",
+    "connecticut": "CT", "delaware": "DE", "district of columbia": "DC", "florida": "FL", "georgia": "GA",
+    "hawaii": "HI", "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS",
+    "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD", "massachusetts": "MA",
+    "michigan": "MI", "minnesota": "MN", "mississippi": "MS", "missouri": "MO", "montana": "MT",
+    "nebraska": "NE", "nevada": "NV", "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM",
+    "new york": "NY", "north carolina": "NC", "north dakota": "ND", "ohio": "OH", "oklahoma": "OK",
+    "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC", "south dakota": "SD",
+    "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT", "virginia": "VA", "washington": "WA",
+    "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+}
+_CA_PROVINCES = {
+    "alberta": "AB", "british columbia": "BC", "manitoba": "MB", "new brunswick": "NB",
+    "newfoundland": "NL", "newfoundland and labrador": "NL", "nova scotia": "NS", "ontario": "ON",
+    "prince edward island": "PE", "quebec": "QC", "saskatchewan": "SK", "yukon": "YT",
+    "northwest territories": "NT", "nunavut": "NU",
+}
+_GB_NATIONS = {"england": "ENG", "scotland": "SCT", "wales": "WLS", "northern ireland": "NIR"}
+_COUNTRY_CODES = {"us": "US", "usa": "US", "u s": "US", "u s a": "US", "gb": "GB", "great britain": "GB", "nz": "NZ", "new zealand": "NZ"}
+_CITY_ALIASES = {
+    "nyc": "new york city", "new york": "new york city", "la": "los angeles", "sf": "san francisco",
+    "dc": "washington", "washington dc": "washington", "philly": "philadelphia", "quebec city": "quebec",
+}
+
+
 def _norm(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char))
     return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
 
 
-def resolve_city_meta(city: str | None) -> dict:
-    """Resolve timezone, currency, country, and optional center for a city string.
+def _place_key(text: str) -> str:
+    key = _norm(text)
+    key = _CITY_ALIASES.get(key, key)
+    return re.sub(r"\bst\b", "saint", key)
 
-    Returns ``matched: False`` when the city is not in the built-in table so
-    callers know to ask the user or geocode it rather than silently assuming Chicago.
-    """
-    if not city or not isinstance(city, str) or not city.strip():
-        return {"timezone": "UTC", "currency": "USD", "country": None, "lat": None, "lon": None, "matched": False}
 
-    raw = city.strip()
-    parts = [_norm(part) for part in raw.split(",") if _norm(part)]
+@lru_cache(maxsize=1)
+def _places() -> dict[str, list[tuple]]:
+    """Name -> places (largest first) from the bundled GeoNames extract."""
+    data = importlib.resources.files("housing").joinpath("cities", "places.tsv.gz").read_bytes()
+    header, *lines = gzip.decompress(data).decode("utf-8").split("\n")
+    zones = header.split("\t")
+    index: dict[str, list[tuple]] = {}
+    for line in lines:
+        name, country, region, lat, lon, zone = line.split("\t")
+        index.setdefault(_place_key(name), []).append((name, country, region, float(lat), float(lon), zones[int(zone)]))
+    return index
+
+
+def _qualifiers(text: str) -> list[tuple[str, str | None]]:
+    """What "CA", "Ontario" or "UK" can mean, likeliest first, as (country, region)."""
+    key = _norm(text)
+    found: list[tuple[str, str | None]] = []
+    if key in _US_STATE_TZ:
+        found.append(("US", key.upper()))
+    if key in _US_STATES:
+        found.append(("US", _US_STATES[key]))
+    if key in _CA_PROVINCES or key.upper() in _CA_PROVINCES.values():
+        found.append(("CA", _CA_PROVINCES.get(key, key.upper())))
+    if key in _GB_NATIONS:
+        found.append(("GB", _GB_NATIONS[key]))
+    elif key in _COUNTRY_HINTS:
+        found.append((_COUNTRY_HINTS[key][2], None))
+    elif key in _COUNTRY_CODES:
+        found.append((_COUNTRY_CODES[key], None))
+    elif key.upper() in _CURRENCY_BY_COUNTRY:
+        found.append((key.upper(), None))
+    return found
+
+
+def _split_city(raw: str) -> tuple[str, list[list[tuple[str, str | None]]]]:
+    """Split "Columbus, OH", "Columbus OH USA" or "Columbus" into a name and qualifiers."""
+    parts = [part.strip() for part in raw.split(",") if _norm(part)]
+    if not parts:
+        return "", []
+    name, rest = parts[0], [_qualifiers(part) for part in parts[1:]]
+    words = name.split()
+    while len(words) > 1 and _place_key(" ".join(words)) not in _places():
+        size = next((n for n in (3, 2, 1) if len(words) > n and _qualifiers(" ".join(words[-n:]))), None)
+        if size is None:
+            break
+        rest.append(_qualifiers(" ".join(words[-size:])))
+        words = words[:-size]
+    return " ".join(words), [options for options in rest if options]
+
+
+def _find_place(name: str, qualifiers: list[list[tuple[str, str | None]]]) -> tuple | None:
+    def fits(place: tuple) -> bool:
+        return all(any(place[1] == country and region in (None, place[2]) for country, region in options)
+                   for options in qualifiers)
+
+    matches = [place for place in _places().get(_place_key(name), []) if fits(place)]
+    if len(matches) > 1 and qualifiers:
+        # "Toronto, CA" could be California or Canada: prefer the likelier reading.
+        for country, region in qualifiers[0]:
+            preferred = [p for p in matches if p[1] == country and region in (None, p[2])]
+            if preferred:
+                return preferred[0]
+    return matches[0] if matches else None
+
+
+def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = (math.sin((p2 - p1) / 2) ** 2
+         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    return 12742 * math.asin(math.sqrt(min(1.0, a)))
+
+
+@lru_cache(maxsize=256)
+def _resolve(raw: str) -> dict:
+    name, qualifiers = _split_city(raw)
+    place = _find_place(name, qualifiers)
+    alias = _CITY_ALIASES.get(_norm(name))
+    if alias or _norm(name) == "new york city":
+        name = "New York" if "new york" in (alias or _norm(name)) else alias.title()
+    curated = _CITY_DEFAULTS.get(_norm(name))
+    if curated and not qualifiers:
+        # A bare name keeps its well-known meaning, e.g. "Portland" is in Oregon.
+        near = [p for p in _places().get(_place_key(name), [])
+                if distance_km(p[3], p[4], curated["lat"], curated["lon"]) < 60]
+        return {**curated, "name": name, "region": (near[0][2] or None) if near else None, "matched": True}
+    if place:
+        lat, lon = place[3], place[4]
+        if curated and distance_km(lat, lon, curated["lat"], curated["lon"]) < 60:
+            lat, lon = curated["lat"], curated["lon"]
+        return {
+            "timezone": place[5], "currency": _CURRENCY_BY_COUNTRY.get(place[1], "USD"), "country": place[1],
+            "lat": lat, "lon": lon, "name": name, "region": place[2] or None, "matched": True,
+        }
+    if qualifiers:
+        # A place too small for the bundled list still gets its state or country defaults.
+        country, region = qualifiers[0][0]
+        zone = _US_STATE_TZ.get((region or "").lower()) if country == "US" else None
+        zone = zone or next((hint[0] for hint in _COUNTRY_HINTS.values() if hint[2] == country), None)
+        if zone:
+            return {"timezone": zone, "currency": _CURRENCY_BY_COUNTRY.get(country, "USD"), "country": country,
+                    "lat": None, "lon": None, "name": name, "region": region, "matched": True}
+    # Substring city check (e.g. "Greater London")
     full = _norm(raw)
-
-    # Exact match on full normalized name or first comma segment (e.g. "London, UK" -> "london")
-    for candidate in (full, parts[0] if parts else ""):
-        if candidate in _CITY_DEFAULTS:
-            return {**_CITY_DEFAULTS[candidate], "matched": True}
-
-    # Check if second/last part is a US state abbreviation
-    for part in parts[1:]:
-        if part in _US_STATE_TZ:
-            return {
-                "timezone": _US_STATE_TZ[part],
-                "currency": "USD",
-                "country": "US",
-                "lat": None,
-                "lon": None,
-                "matched": True,
-            }
-        if part in _COUNTRY_HINTS:
-            tz, curr, country = _COUNTRY_HINTS[part]
-            return {"timezone": tz, "currency": curr, "country": country, "lat": None, "lon": None, "matched": True}
-
-    # Substring city check (e.g. "Chicago USA" or "Greater London")
     for key, info in _CITY_DEFAULTS.items():
         if re.search(rf"\b{re.escape(key)}\b", full):
-            return {**info, "matched": True}
+            return {**info, "name": key.title(), "region": None, "matched": True}
+    return {"timezone": "UTC", "currency": "USD", "country": None, "lat": None, "lon": None,
+            "name": name or None, "region": None, "matched": False}
 
-    return {"timezone": "UTC", "currency": "USD", "country": None, "lat": None, "lon": None, "matched": False}
+
+def resolve_city_meta(city: str | None) -> dict:
+    """Resolve timezone, currency, country, region, and center for a city string, offline.
+
+    ``matched`` is False when the city is unknown, so callers can ask the user
+    or geocode it rather than silently assuming a place.
+    """
+    return dict(_resolve(city.strip() if isinstance(city, str) else ""))
 
 
 def is_us_city(city: str | None, currency: str | None = None) -> bool:
@@ -180,4 +323,4 @@ def is_us_city(city: str | None, currency: str | None = None) -> bool:
     return (currency or "").upper() == "USD"
 
 
-__all__ = ["is_us_city", "resolve_city_meta"]
+__all__ = ["distance_km", "is_us_city", "resolve_city_meta"]

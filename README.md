@@ -1,126 +1,135 @@
 # Goldblum
 
+**Find apartments that work for every roommate's commute.** Goldblum pulls rentals from many sites, times the door-to-door trip for each person, and ranks what's left by commute and real monthly cost. It's free, it runs on your computer, and there's no account.
+
 *Life, uh, finds a lease.*
 
-**An open-source multi-site apartment search, multi-roommate commute ranker, and tour tracker that works in any city — locally, for free.**
+[![Dragging one roommate's commute limit on a map of Chicago. The blue area, where all three roommates' commutes fit, grows and shrinks as the limit moves.](docs/assets/map.gif)](https://riddlejack.github.io/Goldblum/)
 
-Built while apartment hunting in Chicago with three roommates and three different commutes. Manual portal browsing was slow, every listing hid different trade-offs (concessions buried on one site, high fees on another, bad transit transfers), and the place we ended up signing was buried on page 13 of Redfin's recommended sort.
+**[Open the map](https://riddlejack.github.io/Goldblum/)** to see where all of you could live. Nothing to install.
+**[Try the app](https://riddlejack.github.io/Goldblum/demo/)** on invented Chicago apartments, also in your browser.
 
-Goldblum packages both halves of what actually found our apartment:
-1. **Multi-source collection** across direct property managers (AppFolio, ManageBuilding, ShowMojo), Craigslist, JSON feeds, HomeHarvest, and browser-assisted portal capture.
-2. **The decision engine** — a household brief, hard-filter sieve that keeps unknown facts visible, concession-adjusted effective rent, multi-person door-to-door commutes, weighted ranking with plain-English reasons, live-URL rechecking, and a tour pipeline.
+## Search your own city
 
-![Goldblum's Shortlist on the synthetic Chicago demo: the headline reads 5 of 12 apartments pass every limit, with 2 over budget, 1 short on specs and 4 over a commute cap, then four plain facts (lowest passing rent, shortest worst commute, most room each, next tour). On the left, ranking presets, a commute-cap plot per roommate with each apartment as a dot, and filters. On the right, a ruled ledger: each apartment's rank and score, name, address and facts, every roommate's worst commute and each person's rent drawn as a bar against a dark tick for their cap and the budget, grey with room to spare, amber within 10 percent and red when over, and its status in words.](docs/assets/demo-shortlist.png)
-
-The original Chicago search took in 32,242 listing captures, consolidated them into 16,581 records, kept 2,930 for review, and modeled commutes from 7,013 locations across 672 weekly departure slots. Historical captures include repeats; the records are not all unique, available apartments. [Numbers and methods](docs/case-study.md).
-
----
-
-## Try the interactive demo in 30 seconds
-
-Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/getting-started/installation/). Zero API keys, zero R/Java setup:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also takes care of Python:
 
 ```sh
-uv tool install git+https://github.com/riddlejack/goldblum
-goldblum --workspace demo-search demo --serve
+curl -LsSf https://astral.sh/uv/install.sh | sh                                         # Mac, Linux
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"      # Windows
 ```
 
-Open the printed `http://127.0.0.1:8765` link to explore 12 synthetic multi-roommate listings with live commute-cap sliders, priority presets (`Balanced`, `Commute`, `Space & baths`, `Lowest cost`), an interactive map, a side-by-side comparison of up to four finalists, and a tour tracker. Each view has its own link (`#shortlist`, `#map`, `#compare`, `#pipeline`, `#brief`).
-
----
-
-## Run a real search in any city
-
-### Option A: With an AI coding agent (Claude Code, Codex, Cursor, etc.)
-
-Goldblum bundles its agent skills directly inside the package:
+Open a new terminal window, so it can find `uv`. Then install Goldblum and tell it who's moving in:
 
 ```sh
-mkdir my-apartment-search && cd my-apartment-search
-goldblum skills install
+uv tool install git+https://github.com/riddlejack/Goldblum
+
+goldblum find "Austin, TX" --beds 3 --baths 2 --budget 1100 \
+  --work "Alex: Texas State Capitol, 40 min, transit" \
+  --work "Sam: University of Texas at Austin, 25 min, bike" \
+  --work "Jo: Austin Central Library, 45 min, transit"
 ```
 
-Open the folder in your AI agent and say:
+`--budget` is per person. The first run takes a few minutes, then opens a ranked shortlist in your browser. If you'd rather fill in a form, run `goldblum` on its own.
 
-> Use `setup-search` to set up my apartment search in Austin, TX (or London, Seattle, Chicago, etc.). Walk me through my household brief, find local property managers and portals, collect listings, time everyone's commutes, and rank the shortlist.
+That exact search, on December 22, 2026, took 3 minutes 35 seconds and saved 710 listings. With copies and reposts merged, that day's listings come to 635 homes. 28 pass every limit we could check. 50 more have no commute time, because Goldblum could not place them on the map.
 
-Your agent gets four bundled skills:
-- **`setup-search`** — gathers your household brief, configures timezone & currency, discovers local AppFolio/ManageBuilding/ShowMojo/portal sources in your city, geocodes addresses, computes commutes, and ranks results.
-- **`collect-browser`** — batch-extracts cards from browser-rendered portals (Zillow, Apartments.com, RentCafe, Compass, Domu, Apartment List, or any custom site) with resumable page tracking.
-- **`refresh-search`** — refreshes sources, rechecks shortlisted live URLs, flags price drops or removed listings, and drafts outreach (you always send messages yourself).
-- **`repair-source`** — diagnoses a broken source adapter with a minimal fixture and an end-to-end parser-to-store test.
+![The shortlist: apartments ranked for three roommates, with each person's commute drawn against their limit and the rent each against the budget.](docs/assets/demo-shortlist.png)
 
-### Option B: Standalone CLI + local web UI (no AI required)
+## Why I built it
+
+I was apartment hunting in Chicago with three roommates and three different commutes. Every site lets you sort by one address. Free months were buried on one listing, fees on another, and places that looked close on the map had terrible transfers.
+
+So I collected everything I could find: 32,242 listing captures, which came down to 16,581 records, with commutes timed from 7,013 locations. The apartment we signed was on page 13 of Redfin's recommended sort. I live there now. [How those numbers were counted](docs/case-study.md).
+
+## What it does
+
+**Everyone's commute, both ways.** Each person has their own workplace, limit and way of travelling: transit, bike, walk or drive. Goldblum checks several departure times, so you see a typical trip and a bad day rather than one lucky connection. Drag a limit and the list re-ranks.
+
+**What it really costs.** Rent is worked out after free months and monthly fees. Tell it what an hour of commuting is worth to you and it adds that too, so a cheap place an hour away stops looking cheap. It can also suggest a rent split where the person with the longest trip pays less.
+
+**Fewer bad leads.** The same home on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another home beats this one on everything known, and when a rent is low enough to check for a scam. Missing facts stay visible as things to ask about; they never quietly rule a place out, and a home with no commute time is listed but not counted as passing.
+
+**It keeps looking.** Get a message when a new home passes everyone's limits or a price drops:
 
 ```sh
-goldblum setup --city "Seattle, WA" --residents 3 --budget-per-person 1300 --bedrooms 3 --bathrooms 2
-goldblum start
+goldblum watch --every 30m --notify https://ntfy.sh/your-secret-topic
 ```
 
-- **Any city, any currency:** Timezone and currency auto-detect for major cities worldwide (or pass `--timezone Europe/London --currency GBP`).
-- **Add local sources:** Add any property manager's AppFolio, ManageBuilding, ShowMojo, Craigslist, or JSON URL in the **Brief & sources** tab (Chicago ships with a ready-made starter catalog; other cities start with Craigslist where available plus one-click custom source setup).
-- **Fill missing coordinates worldwide:** `goldblum geocode-listings` uses US Census in the US and falls back to OpenStreetMap Nominatim worldwide, with private local caching.
+ntfy, Discord, Slack, Telegram and plain webhooks are supported.
 
----
+**The rest of the hunt.** Compare up to four finalists side by side, track tours from first message to signed lease, and send roommates a single HTML file that leaves out your workplaces and notes.
 
-## Multi-roommate commutes anywhere (zero paid API keys)
+## Does it work in my city?
 
-A place farther away on a map is often faster door-to-door. Enter each person's destinations, schedule, allowed modes (`walk`, `bike`, `transit`, `drive`), and personal one-way commute cap (`max_minutes`):
+These are real first runs from December 22, 2026, with no setup beyond the city and the brief. Counts are listings before merging duplicates. They come from separate runs that only collected, so Austin's differs by two from the search above.
 
-- **Default: Transitous (MOTIS)** — works worldwide out of the box with zero paid API keys and zero extra software. Coordinates are rounded before querying and every leg is cached privately in `.goldblum/routing/`.
-- **Local private routing (optional):** Point `routing.engine = "motis"` at a self-hosted MOTIS server, or use `routing.engine = "r5r"` with local OSM/GTFS feeds and R/Java for full departure-window percentiles. [Routing details](docs/routing.md).
+| City | 3-bed search | 1-bed search | Sources |
+|---|---:|---:|---|
+| Austin | 708 | 1,291 | Craigslist, Apartment List, Rentable, AffordableHousing.com |
+| New York | 667 | 749 | same |
+| Seattle | 601 | 1,117 | same |
+| Columbus, OH | 585 | 1,064 | same |
+| Chicago | 522 | 695 | same, plus local property managers |
+| Toronto | 328 | 356 | Craigslist, Kijiji |
+| London | 227 | 223 | Rightmove, Craigslist |
+| Bloomington, IN | 189 | 184 | Craigslist, Apartment List, Rentable, AffordableHousing.com |
 
-Goldblum evaluates outbound and return trips separately, enforces same-mode custody for bikes/cars (never "bike there, bus home"), flags per-person cap breaches, and lets you test cap changes live in the browser without rerouting.
+Any US city should work the same way. Elsewhere you may only get Craigslist, plus whatever you add. If your city comes back thin, [open an issue](https://github.com/riddlejack/Goldblum/issues) and name the site locals use.
 
----
+**More sources.** Realtor.com works through [HomeHarvest](https://github.com/ZacharyHampton/HomeHarvest): install with `uv tool install "goldblum[collect] @ git+https://github.com/riddlejack/Goldblum"`. You can add AppFolio, ManageBuilding and ShowMojo property managers or any JSON feed by pasting a link. Zillow, Redfin, Apartments.com, RentCafe, Compass, Domu and others are read through your own browser. [All sources](docs/collection.md).
 
-## Decision engine, recheck & roommate sharing
+**Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world.
 
-![Compare finalists for the top three demo listings in rank order: a ruled table of rent each against the budget, concessions and fees, rooms and floor area, each roommate's worst commute against their cap with out-and-back times, why each ranks where it does, and what to check on the tour. The best value in each row is set in a heavier weight with a word beside it (lowest, most baths, most room, shortest), and the two commutes within a minute or two of the cap are called out in amber.](docs/assets/demo-compare.png)
+## With Claude Code, Codex or another agent
 
-- **Hard-filter sieve:** Screens by effective rent, bedrooms, bathrooms, square footage, move-in date (`NOW`, `12/15/26`, `Oct 1`, ISO), pets, parking, and per-person commute caps — while keeping unknown fields visible under `Verify:` instead of silently discarding good apartments.
-- **Concession math:** Accounts for monthly fees and free-month concessions (e.g., 2 months free on a 12-month lease) so you rank on true effective monthly cost.
-- **Reasoned ranking:** Combines rent, multi-person commute (average, worst leg, roommate spread), bathrooms, space per person, and data completeness into a 0–100 score with plain-English reasons and tier suggestions (`contact_now`, `strong_next`, `watch`, `ruled_out`).
-- **Live recheck & tour pipeline:** Run `goldblum recheck` to verify active/shortlisted URLs haven't gone 404/off-market, track stages from `found` to `signed` with tour times and next actions, and export a **privacy-safe single-file HTML shortlist** (`goldblum share --output shortlist.html`) that strips exact workplace coordinates and private notes by default.
-
----
-
-## Scraping & privacy notes
-
-- **Use at your own risk:** Goldblum ships bounded HTTP collectors (AppFolio, ManageBuilding, ShowMojo, Craigslist, SabbaticalHomes, optional HomeHarvest) and read-only browser recipes to give renters maximum utility on a budget. Collectors check `robots.txt`, honor `Crawl-delay`, enforce page/request caps, and never log in, solve CAPTCHAs, or bypass access controls. Site terms vary and may change; you are responsible for how you run collection. [Source details](docs/collection.md).
-- **Local-first privacy:** Everything lives in `.goldblum/` (`0600` permissions on POSIX) and is ignored by Git. The web UI binds strictly to `127.0.0.1` with Host/Origin checks. CSV exports and default HTML share snapshots omit personal notes and household destinations.
-
----
-
-<details>
-<summary>CLI command reference & local development</summary>
+You don't need one. If you use one, it can hunt down local property managers and read the browser-only sites for you:
 
 ```sh
-goldblum doctor                                # Check install, bundled skills, routing
-goldblum demo --serve                          # Launch 12-listing interactive demo
-goldblum skills install                        # Install bundled agent skills in current folder
-goldblum setup --city "London, UK" --residents 2 --budget-per-person 1400 --bedrooms 2
-goldblum collect                               # Bounded HTTP collection
-goldblum geocode-listings --limit 50           # Worldwide coordinate lookup
-goldblum route                                 # Multi-person commutes (Transitous/MOTIS/R5)
-goldblum rank --preset balanced                # Reasoned ranking + sieve breakdown
-goldblum recheck                               # Live URL status check for shortlisted homes
-goldblum pipeline <id> --stage tour_booked --tour-time "Sat 2:00 PM"
-goldblum share --output shortlist.html         # Privacy-safe HTML shortlist for roommates
-goldblum review                                # Open local web UI on 127.0.0.1
+mkdir my-search && cd my-search && goldblum skills install
 ```
 
-Local development:
+Then ask it to *use setup-search to find us a 3-bedroom in Austin*. Agents draft messages to landlords; they don't send them.
+
+## How the commute maths works
+
+Asking a router for one trip at a time means homes × people × directions. For 300 homes and three people that is 1,800 requests, more than twice the daily amount Transitous asks projects to stay under.
+
+Goldblum asks the reverse question instead: from this workplace, how long to each of these 100-odd homes? That took 96 requests for the same 300 homes, including several departure times. Answers are cached, so new listings only cost what's new. Against individual trip plans, typical times were off by 1.3 minutes on average, both on 45 random points in Chicago and on 15 in London. The worst was 6.5 minutes, and about one trip in twelve in Chicago was off by more than 3.
+
+The map uses one request per workplace, which returns the travel time to every stop in reach. The overlap is worked out in your browser, so dragging a limit needs no server. [Routing details](docs/routing.md), including how to run your own router.
+
+These are timetable estimates. Driving times ignore traffic. Check your finalists in the app you normally use.
+
+## Privacy and scraping
+
+Your search lives in a `.goldblum/` folder on your computer. Rounded coordinates go to the routing service and addresses to the geocoder; nothing goes to me. The map keeps workplaces in the part of the link after `#`, which browsers don't send to the site, but anyone you share the link with can see them.
+
+By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms don't allow automated reading. Which sources you run, and how, is your decision: every source can be switched on or off, and [the settings are documented](docs/collection.md).
+
+## Commands
 
 ```sh
-git clone https://github.com/riddlejack/goldblum.git
-cd goldblum
+goldblum                         # open the app
+goldblum find "City, ST" ...     # search, time commutes, rank
+goldblum find                    # refresh the saved search
+goldblum watch --notify URL      # tell me about new matches
+goldblum recheck                 # are my shortlisted homes still listed?
+goldblum share --output list.html
+goldblum demo --serve            # invented apartments, nothing fetched
+goldblum doctor                  # what's installed and working
+```
+
+## Contributing
+
+The most useful thing you can add is a source for your city. Each one is a small parser with an invented test page; [housing/portals.py](housing/portals.py) has several to copy.
+
+```sh
+git clone https://github.com/riddlejack/Goldblum.git && cd Goldblum
 uv sync --locked
 uv run pytest
+node --test tests/site.test.mjs
 ```
 
-Upgrading from an older `.housing/` workspace? Goldblum detects `.housing/` automatically and keeps the `housing` CLI alias working. [Architecture](docs/architecture.md) · [Browser workflow](docs/browser-collection.md)
+Python standard library only, no build step. [Architecture](docs/architecture.md).
 
-</details>
-
-Code: MIT. Map data © OpenStreetMap contributors. Listings and transit feeds retain their respective source terms.
+MIT licence. Travel times from [Transitous](https://transitous.org/) and [its sources](https://transitous.org/sources/), run by volunteers who [take donations](https://transitous.org/donate/). Map data © OpenStreetMap contributors. Listings belong to their sources.

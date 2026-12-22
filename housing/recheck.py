@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib import error, request
 from urllib.parse import urlsplit
 
-from . import __version__
+from . import collectors
+from .config import load_config
 from .store import now
 
-USER_AGENT = f"goldblum/{__version__} (local personal listing recheck)"
-MAX_CHECK_BYTES = 512 * 1024
+MAX_CHECK_CHARS = 512 * 1024
 UNAVAILABLE_MARKERS = (
     "no longer available",
     "listing has been removed",
@@ -30,25 +29,51 @@ BLOCKED_MARKERS = (
 )
 
 
-def _fetch_check(url: str, timeout: int = 15) -> tuple[int, str]:
-    req = request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.5"})
-    try:
-        with request.urlopen(req, timeout=timeout) as resp:
-            body = resp.read(MAX_CHECK_BYTES).decode("utf-8", errors="replace")
-            return resp.status, body
-    except error.HTTPError as exc:
-        body = exc.read(MAX_CHECK_BYTES).decode("utf-8", errors="replace") if exc.fp else ""
-        return exc.code, body
-    except (error.URLError, TimeoutError, OSError) as exc:
-        return 0, str(exc)
+class Visitor:
+    """Opens ad pages under the collectors' rules: robots.txt, the chosen user agent and a pause between requests to a site."""
+
+    def __init__(self, config: dict[str, Any] | None = None, timeout: int = 15) -> None:
+        config = config or {}
+        self.settings = config.get("collection")
+        self.sources = {source["id"]: source for source in config.get("sources") or []}
+        self.timeout = timeout
+        self.robots: dict[str, collectors.Robots] = {}
+        self.visited: set[str] = set()
+
+    def _pause(self, site: str, delay: float = 0.0) -> None:
+        if site in self.visited:
+            collectors._sleep(max(delay, collectors.PAGE_DELAY))
+        self.visited.add(site)
+
+    def fetch(self, url: str, source_id: str | None = None) -> tuple[int, str]:
+        """Return the page's status and text, or status 0 with the reason it was not opened."""
+        respect, agent = collectors._access_settings(self.sources.get(source_id) or {}, self.settings)
+        for _ in range(collectors.MAX_REDIRECTS + 1):
+            site, delay = urlsplit(url).netloc.lower(), 0.0
+            if respect:
+                if site not in self.robots:
+                    self._pause(site)
+                allowed, message, _used, delay = collectors._robots_permission(url, self.timeout, agent, self.robots)
+                if not allowed:
+                    return 0, f"Not opened: {message}"
+            self._pause(site, delay)
+            page = collectors._fetch_url(url, self.timeout, accept="text/html,*/*;q=0.5", user_agent=agent)
+            if not (page.location and 300 <= page.status < 400):
+                return page.status, page.body.decode("utf-8", errors="replace")[:MAX_CHECK_CHARS] if page.status else page.error
+            if not collectors._same_site(page.location, url):
+                return 0, "Not opened: the ad now redirects to another site"
+            url = page.location
+        return 0, "Not opened: too many redirects"
 
 
-def check_listing_url(url: str, *, timeout: int = 15) -> dict[str, Any]:
+def check_listing_url(url: str, *, visitor: Visitor | None = None, source_id: str | None = None) -> dict[str, Any]:
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return {"live_status": "error", "http_status": 0, "detail": "Invalid HTTP(S) URL"}
-    status, body = _fetch_check(url, timeout=timeout)
+    status, body = (visitor or Visitor()).fetch(url, source_id)
     low = " ".join(body.lower().split())
+    if status == 0 and body.startswith("Not opened: "):
+        return {"live_status": "blocked", "http_status": 0, "detail": body}
     if status in (404, 410):
         return {"live_status": "unavailable", "http_status": status, "detail": f"Listing returned HTTP {status}"}
     if status in (401, 403, 429) or any(marker in low for marker in BLOCKED_MARKERS):
@@ -61,7 +86,10 @@ def check_listing_url(url: str, *, timeout: int = 15) -> dict[str, Any]:
 
 
 def recheck_listings(store, *, listing_ids: list[str] | None = None, limit: int = 20, timeout: int = 15) -> dict[str, Any]:
-    """Recheck live URLs for active/shortlisted listings and record events in the store."""
+    """Recheck live URLs for active/shortlisted listings and record events in the store.
+
+    Obeys the same robots.txt, user agent and pacing settings as collecting does.
+    """
     all_rows = store.review_listings()
     if listing_ids:
         target_set = set(listing_ids)
@@ -77,10 +105,11 @@ def recheck_listings(store, *, listing_ids: list[str] | None = None, limit: int 
         ]
     targets = [r for r in targets if r.get("url")][: max(1, min(limit, 50))]
 
+    visitor = Visitor(load_config(store.workspace), timeout)
     checked_at = now()
     results: list[dict[str, Any]] = []
     for row in targets:
-        outcome = check_listing_url(row["url"], timeout=timeout)
+        outcome = check_listing_url(row["url"], visitor=visitor, source_id=row.get("source"))
         store.update_pipeline(
             row["id"],
             live_status=outcome["live_status"],
@@ -112,4 +141,4 @@ def recheck_listings(store, *, listing_ids: list[str] | None = None, limit: int 
     }
 
 
-__all__ = ["check_listing_url", "recheck_listings"]
+__all__ = ["Visitor", "check_listing_url", "recheck_listings"]

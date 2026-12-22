@@ -10,6 +10,8 @@
     <link rel="preload" href="/fonts/SchibstedGrotesk.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/style.css">
     <script src="/vendor/leaflet/leaflet.js" defer></script>
+    <script src="/reach.js" defer></script>
+    <script src="/rank.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -36,13 +38,62 @@
 
         <div class="top-actions">
           <a class="text-btn" href="/api/share.html" download="goldblum-shortlist.html" title="Download a privacy-safe single-file HTML shortlist for roommates">Share with roommates</a>
-          <button class="btn btn-quiet btn-sm" id="top-refresh-btn" type="button">Refresh listings</button>
+          <button class="btn btn-quiet btn-sm" id="top-refresh-btn" type="button">Refresh</button>
         </div>
       </div>
     </header>
 
     <main class="shell">
       <div class="banner" id="notice" role="status" aria-live="polite" hidden></div>
+
+      <!-- ============================================================ A SEARCH IN PROGRESS -->
+      <section class="run" id="run" aria-labelledby="run-title" hidden>
+        <div class="run-head">
+          <h2 id="run-title">Finding your homes</h2>
+          <span class="run-time" id="run-time"></span>
+          <button class="btn btn-quiet btn-sm" id="run-stop" type="button">Stop</button>
+          <button class="btn btn-quiet btn-sm" id="run-change" type="button" hidden>Change the search</button>
+          <button class="btn btn-quiet btn-sm" id="run-close" type="button" hidden>Close</button>
+        </div>
+        <p class="run-line" id="run-line" role="status" aria-live="polite"></p>
+        <p class="sec-note" id="run-hint">This usually takes 3 to 5 minutes. It asks free public services politely, one page at a time. You can leave this page open and come back.</p>
+        <div class="run-places" id="run-places" hidden>
+          <h3>Workplaces found</h3>
+          <ul id="run-places-list"></ul>
+          <p class="sec-note" id="run-places-note"></p>
+        </div>
+        <details class="subtle-details" id="run-steps">
+          <summary>Step by step</summary>
+          <ol class="run-stages" id="run-stages"></ol>
+        </details>
+      </section>
+
+      <!-- ============================================================ THE FIRST SEARCH -->
+      <section class="start" id="start" aria-labelledby="start-title" hidden>
+        <h1 class="lede-title" id="start-title">Where do you want to live?</h1>
+        <p class="sieve-line">Goldblum looks through public rental sites, works out everyone’s commute from every home, and ranks what you can afford. It runs on this computer, and it is free.</p>
+        <form id="start-form" class="form-stack">
+          <div class="start-basics">
+            <label class="field start-city"><span>City</span><input id="start-city" placeholder="Austin, TX" autocomplete="address-level2" required></label>
+            <label class="field"><span>Bedrooms, at least</span><input id="start-beds" type="number" min="0" max="12" step="1" inputmode="numeric" placeholder="3"></label>
+            <label class="field"><span>Bathrooms, at least</span><input id="start-baths" type="number" min="0" max="12" step="0.5" inputmode="decimal" placeholder="1"></label>
+            <label class="field"><span>Budget each, a month</span><input id="start-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="1100"></label>
+            <label class="field"><span>Move in by (optional)</span><input id="start-move-in" type="date"></label>
+          </div>
+          <fieldset class="start-people-set">
+            <legend>Who is sharing the rent?</legend>
+            <p class="sec-note">One line each. Leave the workplace empty for someone who works from home.</p>
+            <div id="start-people"></div>
+            <button class="text-btn" id="start-add" type="button">Add a person</button>
+          </fieldset>
+          <div class="start-foot">
+            <button class="btn btn-ink" type="submit">Find homes</button>
+            <span class="form-status" id="start-status" role="alert"></span>
+          </div>
+          <p class="sec-note">It takes 3 to 5 minutes. Addresses go to the free lookup and timetable services that place them, and to nobody else.</p>
+        </form>
+        <p class="start-skip"><span id="start-skip-text">Already have listings, or want to set each source by hand?</span> <button class="text-btn" id="start-skip" type="button">Open the full setup</button></p>
+      </section>
 
       <!-- ============================================================ TAB 1: SHORTLIST -->
       <section class="tab-panel" id="panel-shortlist" data-panel="shortlist">
@@ -80,8 +131,14 @@
                 <h2 class="sec-title">Commute caps</h2>
                 <button class="text-btn" id="reset-caps-btn" type="button" hidden>Reset</button>
               </div>
-              <p class="sec-note" id="caps-note">Each dot is an apartment that passes budget and specs, at that person’s worst leg. Drag a cap to try it.</p>
+              <p class="sec-note" id="caps-note">Each dot is a home that passes budget and specs, at that person’s longest trip. Drag a cap to try it.</p>
               <div class="caps-items" id="caps-items"></div>
+            </section>
+
+            <section class="side-sec" id="hour-sec" hidden>
+              <h2 class="sec-title">Your time</h2>
+              <label class="hour-field"><span>An hour of commuting costs you <span id="hour-currency">$</span></span><input class="input" id="hour-input" type="number" min="0" max="500" step="1" inputmode="decimal" placeholder="0" aria-label="What an hour of commuting costs you"></label>
+              <p class="sec-note">Adds everyone’s travel time to the rent, so a cheap place far away shows what it really costs.</p>
             </section>
 
             <section class="side-sec">
@@ -100,12 +157,13 @@
             <div class="results-head">
               <div class="scope-tabs" role="group" aria-label="Show">
                 <button class="scope-btn is-active" type="button" aria-pressed="true" data-scope="eligible">Passing <span class="scope-n" id="scope-n-eligible"></span></button>
-                <button class="scope-btn" type="button" aria-pressed="false" data-scope="all">All listings <span class="scope-n" id="scope-n-all"></span></button>
+                <button class="scope-btn" type="button" aria-pressed="false" data-scope="all">All homes <span class="scope-n" id="scope-n-all"></span></button>
                 <button class="scope-btn" type="button" aria-pressed="false" data-scope="shortlist">Shortlisted <span class="scope-n" id="scope-n-shortlist"></span></button>
               </div>
               <label class="select-field select-quiet"><span>Sort</span><select id="sort-select">
                 <option value="score">Score</option>
                 <option value="rent">Lowest rent</option>
+                <option value="true" id="sort-true" hidden>Lowest with commuting time</option>
                 <option value="commute">Shortest commute</option>
                 <option value="sqft">Most space</option>
                 <option value="newest">New &amp; changed</option>
@@ -118,10 +176,11 @@
               <div class="ledger-head" aria-hidden="true">
                 <span>Rank</span>
                 <span>Apartment</span>
-                <span>Worst commute against each cap</span>
+                <span>Longest usual trip against each cap</span>
                 <span class="num">Rent each against budget</span>
               </div>
               <div class="listing-stack" id="listing-stack"></div>
+              <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
             </div>
             <div class="empty-box" id="empty-state" hidden>
               <h3 id="empty-title">Nothing matches this view</h3>
@@ -143,6 +202,7 @@
             <p class="sub-copy" id="map-status">Pick a pin to see its rent and every roommate’s commute.</p>
           </div>
           <div class="map-toolbar-actions">
+            <label class="select-field" id="zone-field"><span>Commute area</span><select id="zone-select"><option value="">Off</option></select></label>
             <label class="check"><input id="map-show-landmarks" type="checkbox"><span>Show where everyone commutes (stays on this computer)</span></label>
             <button class="btn btn-quiet btn-sm" id="locate-listings-btn" type="button">Locate missing addresses</button>
           </div>
@@ -150,12 +210,13 @@
 
         <div class="map-gate" id="map-gate" hidden>
           <div>
-            <h3>Load map tiles from OpenStreetMap / Carto?</h3>
-            <p>Only visible map tiles are fetched; private household destinations stay on your computer.</p>
+            <h3>Load the map from OpenStreetMap?</h3>
+            <p>This fetches pictures of the area on screen. Workplaces are not sent.</p>
             <button class="btn btn-ink" id="load-map-btn" type="button">Load the map</button>
           </div>
         </div>
 
+        <p class="sec-note zone-note" id="zone-note" role="status" aria-live="polite"></p>
         <div class="map-layout" id="map-layout">
           <div class="map-canvas-wrap">
             <div id="listing-map" class="listing-map" aria-label="Map of apartment listings"></div>
@@ -164,6 +225,7 @@
               <span><i class="pin pin-strong"></i>Strong next</span>
               <span><i class="pin pin-watch"></i>Watch</span>
               <span><i class="pin pin-ruled"></i>Ruled out</span>
+              <span id="zone-key" hidden><i class="zone-swatch"></i>Commute fits here</span>
             </div>
           </div>
           <aside class="map-sidebar" id="map-sidebar" aria-label="Listings on map"></aside>
@@ -213,9 +275,10 @@
             <article class="sheet">
               <div class="sheet-head">
                 <div>
-                  <h2>Household brief</h2>
-                  <p class="sub-copy">Works in any city. Timezone and currency auto-detect from the city name, and you can override either.</p>
+                  <h2>What you need</h2>
+                  <p class="sub-copy">Works in any city. The timezone and currency follow from the city name, and you can change either.</p>
                 </div>
+                <button class="btn btn-quiet btn-sm" id="edit-search-btn" type="button">Use the short form</button>
               </div>
               <form id="setup-form" class="form-stack">
                 <div class="grid-3">
@@ -251,7 +314,7 @@
               <div class="sheet-head">
                 <div>
                   <h2>Roommates &amp; commutes</h2>
-                  <p class="sub-copy">Zero-key worldwide routing via Transitous (MOTIS), or switch to local MOTIS / local R5.</p>
+                  <p class="sub-copy">Travel times come from <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its timetable sources</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>, free and with no account. You can also run your own router.</p>
                 </div>
                 <div class="head-btns">
                   <button class="btn btn-quiet btn-sm" id="add-person-btn" type="button">Add roommate</button>
@@ -292,9 +355,9 @@
               <div class="sheet-head">
                 <div>
                   <h2>Listing sources</h2>
-                  <p class="sub-copy" id="collection-summary">Configure local property managers or rental boards. Scraping is use-at-your-own-risk; Goldblum never logs in or bypasses blocks.</p>
+                  <p class="sub-copy" id="collection-summary">The rental sites and property managers this search reads. Goldblum never logs in or gets around a block; whether a site allows it is on you.</p>
                 </div>
-                <button class="btn btn-ink btn-sm" id="run-collect-btn" type="button">Run collection</button>
+                <button class="btn btn-ink btn-sm" id="run-collect-btn" type="button">Refresh</button>
               </div>
               <div class="source-list" id="source-run-list"></div>
 
@@ -309,6 +372,11 @@
                         <option value="managebuilding">ManageBuilding / Buildium</option>
                         <option value="showmojo">ShowMojo</option>
                         <option value="craigslist">Craigslist</option>
+                        <option value="apartmentlist">Apartment List</option>
+                        <option value="rentable">Rentable</option>
+                        <option value="affordablehousing">AffordableHousing.com</option>
+                        <option value="rightmove">Rightmove (UK)</option>
+                        <option value="kijiji">Kijiji (Canada)</option>
                         <option value="json">JSON Feed</option>
                         <option value="assisted">Browser-assisted portal</option>
                       </select>
@@ -354,7 +422,7 @@
 
     <footer class="site-footer">
       <p>Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.</p>
-      <p>Map tiles © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · MIT licence</p>
+      <p>Travel times: <a href="https://transitous.org/sources/" target="_blank" rel="noopener noreferrer">Transitous and its sources</a>. Maps: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>.</p>
     </footer>
   </body>
 </html>

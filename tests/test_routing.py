@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import zipfile
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from housing import routing
+from housing import matrix, routing
 
 
 def _write_gtfs(path: Path, start: str = "20260701", end: str = "20260731") -> None:
@@ -623,3 +627,231 @@ def test_first_network_build_does_not_invalidate_its_own_cache(tmp_path, monkeyp
     second = routing.compute_routes(listings, config, tmp_path / "routes")
     assert second["cache"]["hit"] is True
     assert calls == 1
+
+
+# --- MOTIS batches ------------------------------------------------------------
+
+class FakeMotis:
+    """A bus every ``headway`` minutes with a fixed ride, plus a slow walk.
+
+    Durations are wait-included and one minute too long, as the real batch
+    endpoint reports them.
+    """
+
+    def __init__(self, headway=10, ride=20, walk=50, batch=True):
+        self.headway, self.ride, self.walk, self.batch = headway, ride, walk, batch
+        self.calls = []
+        self.fail_from = None
+
+    def __call__(self, request, timeout=None):
+        url = urlsplit(request.full_url)
+        body = json.loads(request.data) if request.data else None
+        self.calls.append((url.path, body or dict(parse_qsl(url.query, keep_blank_values=True))))
+        assert "goldblum/" in request.get_header("User-agent") and "https://" in request.get_header("User-agent")
+        if self.fail_from is not None and len(self.calls) > self.fail_from:
+            raise HTTPError(request.full_url, 503, "busy", {}, None)
+        if url.path == "/api/v1/plan":
+            return self._answer(self._plan(self.calls[-1][1]))
+        if not self.batch:
+            raise HTTPError(request.full_url, 404, "missing", {}, None)
+        homes = len(body["many"])
+        assert homes <= matrix.MAX_MANY
+        if url.path == matrix.STREET_PATH:
+            return self._answer([{"duration": 12 * 60}] * homes)
+        clock = datetime.fromisoformat(body["time"].replace("Z", "+00:00"))
+        minute = clock.hour * 60 + clock.minute
+        slack = (minute - self.ride) % self.headway if body["arriveBy"] else -minute % self.headway
+        return self._answer({
+            "street_durations": [{"duration": self.walk * 60} if self.walk else {}] * homes,
+            "transit_durations": [[{"duration": (self.ride + slack + 1) * 60, "transfers": 0}]] * homes,
+        })
+
+    def _plan(self, query):
+        if query["transitModes"] == "":
+            return {"direct": [{"duration": 12 * 60}], "itineraries": []}
+        clock = datetime.fromisoformat(query["time"].replace("Z", "+00:00"))
+        start = clock.replace(minute=0) - timedelta(hours=1)
+        leaves = [start + timedelta(minutes=self.headway * index) for index in range(24)]
+        return {"direct": [{"duration": self.walk * 60}], "itineraries": [
+            {"startTime": leave.isoformat(), "endTime": (leave + timedelta(minutes=self.ride)).isoformat()}
+            for leave in leaves
+        ]}
+
+    @staticmethod
+    def _answer(value):
+        return io.BytesIO(json.dumps(value).encode())
+
+
+@pytest.fixture
+def motis(monkeypatch):
+    server = FakeMotis()
+    monkeypatch.setattr(matrix.urlrequest, "urlopen", server)
+    monkeypatch.setattr(matrix, "_sleep", lambda _: None)
+    return server
+
+
+def _motis_config(**destination) -> dict:
+    return {
+        "timezone": "America/Chicago",
+        "routing": {"engine": "transitous", "date": "2026-10-06", "outbound_time": "08:00", "return_time": "17:30"},
+        "people": [{
+            "id": "p", "modes": ["walk", "transit"], "max_minutes": 25,
+            "destinations": [{"id": "work", "lat": 41.88, "lon": -87.63, "days_per_week": 5, **destination}],
+        }],
+    }
+
+
+def _homes(count):
+    return [{"id": str(index), "lat": round(41.8 + index / 1000, 4), "lon": -87.65} for index in range(count)]
+
+
+def test_batches_cover_many_homes_and_only_new_homes_are_asked_again(tmp_path, motis):
+    config = _motis_config(arrive_by="09:00")
+    seen = []
+    first = routing.compute_routes(_homes(300), config, tmp_path, progress=seen.append)
+    assert seen == sorted(seen) and seen[-1] == 1 and len(seen) == 8
+    # Three chunks of homes x five times x two directions; walking comes free.
+    assert first["status"] == "success"
+    assert first["engine"]["metadata"]["requests_made"] == len(motis.calls) == 30
+    motis.calls.clear()
+    second = routing.compute_routes(_homes(310), config, tmp_path)
+    assert len(motis.calls) == 10
+    assert all(len(body["many"]) == 10 for _, body in motis.calls)
+    assert len(second["results"]) == 620
+    assert json.loads((tmp_path / "motis" / "usage.json").read_text())["requests"] == 40
+
+
+def test_typical_trip_removes_waiting_and_bad_day_keeps_it(tmp_path, motis):
+    payload = routing.compute_routes(_homes(1), _motis_config(arrive_by="09:00"), tmp_path)
+    row = next(row for row in payload["results"] if row["mode"] == "transit")
+    assert row["arrive_by"] == "09:00"
+    assert row["outbound_minutes"] == pytest.approx(20, abs=2.5)
+    assert row["return_minutes"] == pytest.approx(20, abs=2.5)
+    assert row["outbound_bad_day_minutes"] == 25  # 20 riding + 5 early at one sampled deadline
+    ranked = routing.rank_listings(_homes(1), _motis_config()["people"], payload)[0]["people"][0]
+    assert ranked["over_cap"] is False
+    assert ranked["bad_day_leg_minutes"] == 25 and ranked["bad_day_over_cap"] is False
+    deadlines = {body["time"] for _, body in motis.calls if body["arriveBy"]}
+    assert max(deadlines) == "2026-10-06T14:00:00Z" and min(deadlines) == "2026-10-06T13:40:00Z"
+
+
+def test_departure_time_still_works_and_return_samples_onward(tmp_path, motis):
+    payload = routing.compute_routes(_homes(1), _motis_config(), tmp_path)
+    assert payload["results"][0]["arrive_by"] is None
+    outward = sorted(body["time"][11:16] for _, body in motis.calls if body["arriveBy"])
+    homeward = sorted(body["time"][11:16] for _, body in motis.calls if not body["arriveBy"])
+    assert outward == ["13:30", "13:35", "13:40", "13:45", "13:50"]  # leaving at 8:00 local
+    assert homeward == ["22:30", "22:35", "22:40", "22:45", "22:50"]
+
+
+def test_samples_of_one_trip_are_not_counted_as_different_trips():
+    # The same train, seen from five clock times, then a missing majority.
+    typical, bad_day = matrix.summarize_samples([41, 36, 31, 26, 21], 5)
+    assert (typical, bad_day) == (17.5, 40)
+    assert matrix.summarize_samples([30, None, None, None, 30], 5) == (None, None)
+    assert matrix.summarize_samples([31], 5) == (30, 30)
+
+
+def test_street_modes_need_one_request_per_direction_and_shared_workplaces_share_it(tmp_path, motis):
+    config = _motis_config()
+    config["people"][0]["modes"] = ["bike"]
+    config["people"].append({**json.loads(json.dumps(config["people"][0])), "id": "q"})
+    payload = routing.compute_routes(_homes(2), config, tmp_path)
+    assert [path for path, _ in motis.calls] == [matrix.STREET_PATH] * 2
+    assert {row["outbound_minutes"] for row in payload["results"]} == {12}
+    assert {row["outbound_bad_day_minutes"] for row in payload["results"]} == {12}
+
+
+def test_server_without_batches_falls_back_to_plan(tmp_path, motis):
+    motis.batch = False
+    config = _motis_config(arrive_by="09:00")
+    config["routing"].update(engine="motis", motis_url="http://127.0.0.1:8080/api/v1/plan")
+    payload = routing.compute_routes(_homes(3), config, tmp_path)
+    transit = [row for row in payload["results"] if row["mode"] == "transit"]
+    assert payload["engine"]["metadata"]["batched"] is False
+    assert [path for path, _ in motis.calls].count("/api/v1/plan") == 6
+    assert {row["outbound_minutes"] for row in transit} == {20}
+    assert {row["outbound_bad_day_minutes"] for row in transit} == {29}
+
+
+def test_failed_requests_are_reported_not_saved_as_missing_routes(tmp_path, motis):
+    config = _motis_config()
+    motis.fail_from = 0
+    with pytest.raises(routing.RoutingError, match="unavailable right now.*HTTP 503"):
+        routing.compute_routes(_homes(2), config, tmp_path)
+    assert len(motis.calls) == 3  # one request, retried twice, then no more knocking
+
+    motis.calls.clear()
+    motis.fail_from = 5  # the morning works, the evening does not
+    partial = routing.compute_routes(_homes(2), config, tmp_path)
+    assert partial["status"] == "partial" and partial["warnings"]
+    assert {row["unavailable_reason"] for row in partial["results"]} == {"routing_request_failed"}
+
+    motis.calls.clear()
+    motis.fail_from = None
+    assert routing.compute_routes(_homes(2), config, tmp_path)["status"] == "success"
+    assert len(motis.calls) == 5
+
+
+def test_public_service_stops_at_its_daily_limit(tmp_path, motis, monkeypatch):
+    monkeypatch.setattr(matrix, "PUBLIC_DAILY_LIMIT", 7)
+    payload = routing.compute_routes(_homes(1), _motis_config(), tmp_path)
+    assert len(motis.calls) == 7
+    assert "run it again tomorrow" in payload["warnings"][0]
+
+
+def test_automatic_date_skips_holidays_and_does_not_expire_saved_routes(tmp_path, motis, monkeypatch):
+    class Clock(datetime):
+        today_is = datetime(2026, 12, 22, 12)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.today_is.replace(tzinfo=tz)
+
+    monkeypatch.setattr(routing, "datetime", Clock)
+    config = _motis_config()
+    config["routing"].pop("date")
+    payload = routing.compute_routes(_homes(1), config, tmp_path)
+    assert payload["results"][0]["date"] == "2027-01-05"
+    Clock.today_is = datetime(2027, 1, 7, 12)
+    assert routing.routes_match(_homes(1), config, payload)
+    again = routing.compute_routes(_homes(1), config, tmp_path)
+    assert again["cache"]["hit"] is False and again["results"][0]["date"] == "2027-01-12"
+
+
+def _rows(home, **modes):
+    """One person's answers for one home: minutes, or why there are none."""
+    return [{"listing_id": home, "person_id": "a", "destination_id": "w", "mode": mode, "outbound_minutes": value if isinstance(value, (int, float)) else None,
+             "return_minutes": value if isinstance(value, (int, float)) else None, "roundtrip_valid": isinstance(value, (int, float)),
+             "unavailable_reason": value if isinstance(value, str) else None} for mode, value in modes.items()]
+
+
+def _standing(results, modes, cap=35, home="h"):
+    people = [{"id": "a", "modes": list(modes), "max_minutes": cap, "destinations": [{"id": "w"}]}]
+    return routing.rank_listings([{"id": home}], people, {"results": results})[0]["people"][0]
+
+
+@pytest.mark.parametrize("answers,status", [
+    ({"transit": 22, "bike": 55}, "timed"),
+    ({"transit": 50, "bike": 55}, "over"),
+    ({"transit": "routing_request_failed", "bike": 55}, "unknown"),
+    ({"transit": "routing_request_failed", "bike": 20}, "timed"),
+    ({"transit": "route_not_found", "bike": 55}, "over"),
+    ({"transit": "route_not_found", "bike": "route_not_found"}, "no_trip"),
+    ({"transit": "listing_coordinates_missing", "bike": "listing_coordinates_missing"}, "unknown"),
+    ({}, "unknown"),
+])
+def test_where_a_person_stands_when_the_router_knows_the_workplace(answers, status):
+    others = _rows("other", transit=10, bike=10)
+    person = _standing(_rows("h", **answers) + others, ("transit", "bike"))
+    assert person["status"] == status and person["over_cap"] is (status == "over")
+    assert (person["worst_leg_minutes"] is None) is (status in ("unknown", "no_trip"))
+
+
+def test_no_timetable_for_a_workplace_is_not_the_same_as_no_trip():
+    far, near = _rows("h", transit="route_not_found", walk="route_not_found"), _rows("near", walk=12)
+    on_foot = [{**_rows("near", transit=12)[0], "on_foot": True}]
+    assert _standing(far + near, ("walk", "transit"))["status"] == "unknown"
+    assert _standing(far + near + on_foot, ("walk", "transit"))["status"] == "unknown"  # Walking there is no sign of a bus.
+    assert _standing(far + near + _rows("near", transit=12), ("walk", "transit"))["status"] == "unknown"  # Rows saved before on_foot.
+    assert _standing(far + near + _rows("near", transit=9), ("walk", "transit"))["status"] == "no_trip"

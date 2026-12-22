@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from housing import collectors, geocode, recheck, routing
+from housing import collectors, geocode, matrix, recheck, routing
 from housing.cities_meta import resolve_city_meta
 from housing.cli import collect, install_skills, main, seed_demo, setup, state
 from housing.config import default_config, load_config, save_config
@@ -157,12 +157,15 @@ def test_nominatim_worldwide_geocoder_fallback_and_cache(tmp_path):
 def test_transitous_any_city_routing_without_r_or_java(tmp_path, monkeypatch):
     calls = []
 
-    def fake_motis(endpoint, f_lat, f_lon, t_lat, t_lon, mode, iso_time, **kwargs):
-        calls.append((mode, f_lat, f_lon, t_lat, t_lon))
-        return 18.0 if mode == "transit" else 26.0
+    def fake_fetch(self, path, *, body=None, query=None):
+        calls.append(body["one"])
+        homes = len(body["many"])
+        return {
+            "street_durations": [{"duration": 26 * 60}] * homes,
+            "transit_durations": [[{"duration": 18 * 60, "transfers": 0}]] * homes,
+        }
 
-    monkeypatch.setattr(routing, "_motis_query_pair", fake_motis)
-    monkeypatch.setattr(routing, "_sleep", lambda _: None)
+    monkeypatch.setattr(matrix.CommuteMatrix, "_fetch", fake_fetch)
 
     config = {
         "city": "London, UK",
@@ -181,7 +184,7 @@ def test_transitous_any_city_routing_without_r_or_java(tmp_path, monkeypatch):
     payload = routing.compute_routes(listings, config, tmp_path / "routing")
     assert payload["status"] == "success"
     assert payload["engine"]["name"] == "Transitous (MOTIS)"
-    assert len(calls) == 4  # walk out/back + transit out/back
+    assert len(calls) == 10  # five sampled times out and back, walking included
 
     # Second run hits cache with zero extra requests
     calls.clear()
@@ -208,8 +211,8 @@ def test_pipeline_recheck_share_privacy_and_skills_install(tmp_path, monkeypatch
     store.update_pipeline("example-manager:south-loop-4b", stage="toured", note="PrivatePinCode9942")
 
     current = state(store)
-    assert current["search_summary"]["sieve"]["total"] == 12
-    assert len(current["scored"]) == 12
+    assert current["search_summary"]["sieve"]["total"] == 42
+    assert len(current["scored"]) == 42
     assert current["events"]
 
     html = render_share_html(current["listings"], current["config"], current["rankings"])
@@ -222,7 +225,7 @@ def test_pipeline_recheck_share_privacy_and_skills_install(tmp_path, monkeypatch
     # Recheck live URL handling (mocked 404 -> unavailable + event recorded)
     store.import_rows([{"id": "live1", "source": "s", "title": "Live Test", "url": "https://example.test/unit/1", "rent": 2000}])
     store.annotate("s:live1", "shortlist", "")
-    monkeypatch.setattr(recheck, "_fetch_check", lambda url, timeout=15: (404, "Page not found"))
+    monkeypatch.setattr(recheck.Visitor, "fetch", lambda self, url, source_id=None: (404, "Page not found"))
     rc = recheck.recheck_listings(store)
     assert rc["checked"] == 1 and rc["unavailable"] == 1
     assert any(e["event_type"] == "recheck" for e in store.events("s:live1"))

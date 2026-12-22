@@ -9,7 +9,7 @@ def test_unknown_size_is_pending_but_known_mismatch_is_excluded():
     search = validate_search({"residents": 3, "budget_per_person": 1000, "min_bedrooms": 3, "min_sqft": 1200})
     assert search["max_rent"] == 3000
     row = {"rent": 2900, "bedrooms": 3, "sqft": None}
-    assert assess(row, search) == {"eligible": True, "excluded": [], "needs_check": ["sqft"]}
+    assert assess(row, search) == {"eligible": True, "passes": True, "excluded": [], "needs_check": ["sqft"]}
     row["sqft"] = 900
     assert assess(row, search)["excluded"] == ["sqft"]
     with pytest.raises(ValueError):
