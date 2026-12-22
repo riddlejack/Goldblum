@@ -242,3 +242,17 @@ def test_two_thousand_listings_rank_quickly():
     result = score_all(homes, CONFIG, ranks)
     assert time.perf_counter() - started < 3  # about 0.2 s on a laptop; the margin is for slow CI
     assert any(r["beaten_by"] for r in result)
+
+
+def test_income_limited_homes_rank_after_open_ones_unless_asked():
+    def home(key, rent, *tags):
+        return {"id": key, "source": "x", "address": f"{key} Invented St", "rent": rent, "bedrooms": 2, "bathrooms": 1, "amenities": list(tags)}
+    homes = [home("1", 900, "Income-restricted"), home("2", 1900)]
+    config = {"search": {"residents": 2, "budget_per_person": 1000, "max_rent": 2000, "min_bedrooms": 2}, "people": []}
+    flagged = score_all(homes, config)
+    assert [r["listing_id"] for r in flagged] == ["2", "1"] and flagged[1]["held"] and flagged[1]["eligible"]
+    assert flagged[0]["beaten_by"] is None
+    config["search"]["income_restricted"] = "include"
+    assert [r["listing_id"] for r in score_all(homes, config)] == ["1", "2"]
+    config["search"]["income_restricted"] = "exclude"
+    assert [r["eligible"] for r in score_all(homes, config)] == [True, False]

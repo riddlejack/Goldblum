@@ -31,8 +31,11 @@ def cases(store):
     """The demo homes scored by Python after each kind of change a slider makes in the browser."""
     saved = state(store)
 
-    def case(name, *, weights="balanced", caps=None, hour=None, unknown=()):
+    def case(name, *, weights="balanced", caps=None, hour=None, unknown=(), limited=()):
         start = copy.deepcopy(saved)
+        for row in start["listings"]:
+            if row["id"] in limited:
+                row["amenities"] = [*(row.get("amenities") or []), "Income-restricted"]
         start["config"]["search"]["value_of_time_per_hour"] = hour
         start["routes"]["results"] = [r for r in start["routes"]["results"] if (r["listing_id"], r["person_id"]) not in unknown]
         config = start["config"]
@@ -54,6 +57,7 @@ def cases(store):
         case("tight caps", caps={"riley": 18, "morgan": 12, "sam": 25}),
         case("loose caps and a priced hour", caps={"riley": 60, "sam": 75}, hour=15.5),
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
+        case("income limits", limited={first, second}),
         case("one trip unknown", caps={"riley": 10}, unknown={(first, "sam"), (second, "riley"), (second, "sam")}),
     ]
 

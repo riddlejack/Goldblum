@@ -3,7 +3,7 @@
 import json
 from importlib.resources import files
 
-RECIPES = ("domu", "compass", "apartments", "zillow", "apartmentlist", "rentcafe", "generic")
+RECIPES = ("domu", "compass", "apartments", "zillow", "apartmentlist", "rentcafe", "redfin", "generic")
 
 
 def extraction_script(source, recipe="generic", search_url=None, options=None):

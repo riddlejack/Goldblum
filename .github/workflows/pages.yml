@@ -3,7 +3,7 @@ name: Publish the web page
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'housing/web/reach.js', 'housing/web/fonts/**', 'housing/web/vendor/leaflet/**', '.github/workflows/pages.yml']
+    paths: ['site/**', 'housing/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
   contents: read

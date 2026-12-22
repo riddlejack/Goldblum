@@ -92,6 +92,23 @@ def effective_monthly_cost(row: dict) -> float | None:
     return round(base, 2)
 
 
+# Tags collectors put in a listing's amenities when the advertised price is not open to everybody.
+LISTING_FLAGS = {
+    "Income-restricted": "Income limits: only for renters who qualify",
+    "Waiting list": "Waiting list, not open now",
+    "Room in a shared home": "One room, not the whole home",
+}
+INCOME_RESTRICTED = ("include", "flag", "exclude")
+
+
+def listing_flags(row: dict) -> list[str]:
+    return [tag for tag in LISTING_FLAGS if tag in (row.get("amenities") or [])]
+
+
+def income_restricted(row: dict) -> bool:
+    return bool({"Income-restricted", "Waiting list"} & set(listing_flags(row)))
+
+
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
@@ -110,6 +127,8 @@ def validate_search(search):
     for key in ("pets_required", "parking_required"):
         if key in search and not isinstance(search[key], bool):
             raise ValueError(f"search.{key} must be true or false")
+    if search.get("income_restricted") not in (None, "", *INCOME_RESTRICTED):
+        raise ValueError("search.income_restricted must be include, flag or exclude")
     if search.get("move_in_date"):
         try:
             date.fromisoformat(search["move_in_date"])
@@ -156,6 +175,8 @@ def assess(row, search, commute_rank: dict | None = None):
                 unknown.append("available_date")
             elif available > target:
                 excluded.append("available_date")
+    if search.get("income_restricted") == "exclude" and income_restricted(row):
+        excluded.append("income_restricted")
     if commute_rank is not None:
         # One known trip over its cap rules a home out, even while another person's trip is unknown.
         if commute_rank.get("over_cap_count", 0) > 0:
@@ -176,7 +197,7 @@ def summarize(rows, search, rankings: list[dict] | None = None):
         ex = set(v["excluded"])
         if "rent" not in ex:
             after_budget += 1
-            if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"} & ex):
+            if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date", "income_restricted"} & ex):
                 after_size += 1
                 if "commute" not in ex:
                     after_commute += 1

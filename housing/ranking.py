@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import assess, effective_monthly_cost
+from .search import LISTING_FLAGS, assess, effective_monthly_cost, income_restricted, listing_flags
 from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
@@ -280,7 +280,7 @@ def score_listing(
 
     # Plain-English reasons & warnings
     reasons: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = [LISTING_FLAGS[tag] for tag in listing_flags(listing)]
 
     if listing.get("concession_months") and eff_cost is not None and listing.get("rent"):
         label = listing.get("concession_text") or f"{listing['concession_months']:g} mo free"
@@ -345,6 +345,8 @@ def score_listing(
         "coverage": coverage_pct,
         "tier": tier,
         "suggested_tier": suggested_tier,
+        # Homes not everybody can rent rank after the ones anybody can, unless the search or the person says otherwise.
+        "held": income_restricted(listing) and search.get("income_restricted") != "include" and explicit_tier == "auto",
         "eligible": sieve["eligible"],
         "excluded": sieve["excluded"],
         "needs_check": sieve["needs_check"],
@@ -619,6 +621,8 @@ def score_all(
     tier_order = {"contact_now": 0, "strong_next": 1, "watch": 2, "ruled_out": 3}
     scored.sort(
         key=lambda item: (
+            item["tier"] == "ruled_out",
+            item["held"],
             tier_order.get(item["tier"], 2),
             not item["eligible"],
             -item["score"],
@@ -630,8 +634,10 @@ def score_all(
         item["rank"] = idx
     currency = str(config.get("currency") or "USD").upper()
     leads = [item for item in scored if item["group_lead"] == item["listing_id"]]
-    _flag_prices(scored, rows, leads, currency)
-    _find_beaten(scored, rows, leads, config.get("people") or [], currency)
+    # An income-limited rent is neither a fair comparison nor an option for everybody.
+    open_leads = [item for item in leads if not item["held"]]
+    _flag_prices([item for item in scored if not item["held"]], rows, open_leads, currency)
+    _find_beaten(scored, rows, open_leads, config.get("people") or [], currency)
     return scored
 
 

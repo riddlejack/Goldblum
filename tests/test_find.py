@@ -93,7 +93,7 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     store, lines = Store(tmp_path), []
     result = find.run_find(store, ASK, lambda stage, status, message: lines.append((stage, status, message)))
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
-    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2}
+    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
     assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
@@ -326,3 +326,30 @@ def test_a_known_trip_over_its_cap_rules_a_home_out_even_when_another_is_unknown
     from housing.search import assess
     assert assess({}, {}, {"complete": False, "over_cap_count": 1})["excluded"] == ["commute"]
     assert assess({}, {}, {"complete": False, "over_cap_count": 0})["needs_check"] == ["commute"]
+
+
+def test_income_limited_homes_come_after_open_ones_unless_asked_for(tmp_path, world):
+    world["homes"][:] = [
+        {"id": "limited", "title": "Limited", "address": "8 Invented St, Austin, TX", "rent": 1500, "bedrooms": 3, "bathrooms": 2,
+         "lat": 30.30, "lon": -97.74, "amenities": ["Income-restricted"]},
+        {"id": "room", "title": "Room", "address": "9 Invented St, Austin, TX", "rent": None, "bedrooms": 3, "bathrooms": 2,
+         "lat": 30.30, "lon": -97.74, "amenities": ["Room in a shared home"]},
+        dict(HOMES[0])]
+    store = Store(tmp_path)
+
+    def order(**more):
+        result = find.run_find(store, {**ASK, **more})
+        return [r["id"] for r in result["top"]], result
+
+    ids, result = order()
+    assert ids == ["fake:near", "fake:limited", "fake:room"]
+    assert "Income limits: only for renters who qualify" in find.table(result) and "One room, not the whole home" in find.table(result)
+    assert result["top"][1]["warnings"][0].startswith("Income limits")
+    assert order(income_restricted="include")[0][0] == "fake:limited"
+    assert load_config(tmp_path)["search"]["income_restricted"] == "include"
+    ids, result = order(income_restricted="exclude")
+    assert "fake:limited" not in ids and result["counts"]["passing"] == 2
+    cli.setup(store, "Austin, TX", {"min_bedrooms": 3})  # The app's form does not send the choice.
+    assert load_config(tmp_path)["search"]["income_restricted"] == "exclude"
+    with pytest.raises(ValueError, match="include, flag or exclude"):
+        order(income_restricted="maybe")

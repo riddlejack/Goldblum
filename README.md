@@ -127,7 +127,7 @@ The most useful thing you can add is a source for your city. Each one is a small
 git clone https://github.com/riddlejack/Goldblum.git && cd Goldblum
 uv sync --locked
 uv run pytest
-node --test tests/*.test.mjs
+node --test tests/site.test.mjs
 ```
 
 Python standard library only, no build step. [Architecture](docs/architecture.md).

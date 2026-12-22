@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 from functools import lru_cache
+import gzip
 import importlib.resources
 import io
 import json
@@ -24,6 +25,7 @@ from .cities_meta import _norm, _place_key, _places, distance_km, resolve_city_m
 
 PORTAL_ADAPTERS = ("apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji")
 CENSUS_BATCH = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
+HUD_TAX_CREDIT = "https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/LIHTC/FeatureServer/0/query"
 CRAIGSLIST_RADIUS_MILES = 12
 CRAIGSLIST_FULL_PAGE = 150  # the static page stops near 350 postings, fewer once repeats are folded
 
@@ -32,6 +34,54 @@ CRAIGSLIST_FULL_PAGE = 150  # the static page stops near 350 postings, fewer onc
 
 def _slug(text: str) -> str:
     return _norm(text).replace(" ", "-")
+
+
+@lru_cache(maxsize=1)
+def _redfin_cities() -> dict[tuple[str, str], str]:
+    data = importlib.resources.files("housing").joinpath("cities", "redfin.tsv.gz").read_bytes()
+    rows = (line.split("\t") for line in gzip.decompress(data).decode("utf-8").splitlines())
+    return {(state, _place_key(name.replace("-", " "))): number for state, name, number in rows}
+
+
+def browser_pages(name: str, state: str) -> list[tuple[str, str, str, str]]:
+    """Id, name, recipe and city page of each portal that only a real browser can read."""
+    name = re.sub(r"^New York City$", "New York", name)
+    slug = f"{_slug(name)}-{state.lower()}"
+    number = _redfin_cities().get((state, _place_key(name)))
+    long = re.sub(r"^st-", "saint-", slug)  # Zillow and Apartments.com spell out Saint Paul
+    borough = state == "NY" and re.fullmatch(r"(?:the-)?(brooklyn|queens|bronx|manhattan|staten-island)-ny", slug)
+    pages = [
+        ("zillow", "Zillow", "zillow",
+         f"https://www.zillow.com/{f'{borough.group(1)}-new-york-ny' if borough else long}/rentals/"),
+        ("redfin", "Redfin", "redfin", f"https://www.redfin.com/city/{number}/{state}/{_slug(name).title()}/rentals"),
+        ("apartments-com", "Apartments.com", "apartments", f"https://www.apartments.com/{long}/"),
+        ("rentcafe", "RentCafe", "rentcafe", f"https://www.rentcafe.com/apartments-for-rent/{slug}/"),
+        ("compass", "Compass", "compass", f"https://www.compass.com/for-rent/{slug}/"),
+    ]
+    return [page for page in pages if number or page[0] != "redfin"]
+
+
+def browser_search(recipe: str | None, url: str, search: Mapping[str, object]) -> tuple[str, dict[str, int]]:
+    """A browser portal's city page with the brief filled in, and which limits that address holds.
+
+    Only filters whose address form is known are added; the rest are set on the page. An address that already
+    carries filters is the user's own and is left alone.
+    """
+    beds, rent = _beds(search), base.max_rent(search)
+    rent = int(rent) if rent else None
+    path = urlsplit(url).path
+    if urlsplit(url).query:
+        return url, {}
+    if recipe == "zillow" and beds and re.fullmatch(r"/[a-z0-9-]+/rentals/", path):
+        return f"{url}{beds}-_beds/", {"min_bedrooms": beds}
+    if recipe == "apartments" and (beds or rent) and re.fullmatch(r"/[a-z0-9-]+/", path):
+        size = f"min-{beds}-bedrooms" if beds else ""
+        words = "-".join(part for part in (size, f"under-{rent}" if rent else "") if part)
+        return f"{url}{words}/", {k: v for k, v in (("min_bedrooms", beds), ("max_rent", rent)) if v}
+    if recipe == "redfin" and (beds or rent) and re.fullmatch(r"/city/\d+/[A-Z]{2}/[^/]+/rentals", path):
+        limits = [f"min-beds={beds}" if beds else "", f"max-price={rent}" if rent else ""]
+        return f"{url}/filter/{','.join(filter(None, limits))}", {k: v for k, v in (("min_bedrooms", beds), ("max_rent", rent)) if v}
+    return url, {}
 
 
 def _with_query(url: str, updates: Mapping[str, object]) -> str:
@@ -364,6 +414,13 @@ def _parse_affordablehousing(html: str, base_url: str, source: str, observed_at:
         area = re.search(r"\|\s*([\d,]+)\s*sqft", details)
         unit = re.fullmatch(r"(.+?), ([^,]{1,12}), ([^,]+, [A-Z]{2} \d{5})", address)
         months, concession = base._extract_concession(text)
+        whole = card  # the badges sit beside this block, inside the same <article>
+        while whole.tag != "article" and whole.parent is not None:
+            whole = whole.parent
+        whole = whole if whole.tag == "article" else card
+        badges = base._text(whole)
+        voucher = re.search(r"section 8[^|]{0,12}(?:welcome|ok|accepted)", text, re.I)
+        experienced = base._first(whole, base._has_class("ic--go8--badge"))
         rows.append(base._listing(
             source=source,
             provider_id=match.group(1),
@@ -383,11 +440,17 @@ def _parse_affordablehousing(html: str, base_url: str, source: str, observed_at:
             notes=base._join_notes(
                 f"Advertised price {price_text} covers {details.split('|')[0].strip()}" if price is None and prices else None,
                 "Includes required monthly fees; base rent not reported" if all_in and price else None,
-                "Listing says Section 8 vouchers are welcome" if re.search(r"section 8 (?:welcome|ok|accepted)", text, re.I) else None,
+                "Listing says Section 8 vouchers are welcome" if voucher
+                else "The owner has rented to Section 8 voucher holders before" if experienced else None,
             ),
             concession_months=months,
             concession_text=concession,
         ))
+        if re.search(r"\bWaiting List\b", badges):
+            base._tag(rows[-1], "Waiting list", "The site shows a waiting list for this home, not an open one")
+        if re.search(r"\bIncome Restricted\b", badges):
+            base._tag(rows[-1], "Income-restricted",
+                      "The site marks this home Income Restricted: a household earning over its limit cannot rent it. Ask for the limit")
     return rows
 
 
@@ -560,6 +623,79 @@ def locate_us_rows(rows: list[dict], *, timeout: float = 40) -> int:
     return located
 
 
+# ---- income limits ----------------------------------------------------------
+
+_STREET_NOISE = {"st", "street", "ave", "av", "avenue", "rd", "road", "ln", "lane", "blvd", "boulevard", "dr", "drive", "way", "ct",
+                 "court", "pl", "place", "ter", "terrace", "pkwy", "parkway", "hwy", "highway", "cir", "circle", "trl", "trail"}
+_DIRECTIONS = {"n": "n", "north": "n", "s": "s", "south": "s", "e": "e", "east": "e", "w": "w", "west": "w"}
+
+
+def _street_key(address: object) -> tuple[str, str, str] | None:
+    """House number, street name and direction, so "1638 East 2nd Street" matches "1638 E 2nd St"."""
+    text = re.sub(r"\b(?:martin luther king|m\.? ?l\.? ?k\.?)\b\.?(?: jr\b\.?| junior\b)?", "mlk", str(address or "").split(",")[0].lower())
+    match = re.match(r"(\d+)(?:-\d+)?\s+(.+)", re.sub(r"\s+(?:apt|unit|ste|suite|#).*$", "", text))
+    if not match:
+        return None
+    words = re.findall(r"[a-z0-9]+", match.group(2))
+    name = [word for word in words if word not in _STREET_NOISE and word not in _DIRECTIONS and word != "jr"]
+    return (match.group(1), " ".join(name), "".join(_DIRECTIONS[w] for w in words if w in _DIRECTIONS)) if name else None
+
+
+@lru_cache(maxsize=8)
+def _tax_credit_homes(lat: float, lon: float) -> tuple[dict, ...]:
+    """HUD's low-income housing tax credit projects around a city. Only the area is sent, never an address."""
+    found: list[dict] = []
+    for page in range(3):
+        query = urlencode({
+            "where": "1=1", "geometry": f"{lon - .5:.1f},{lat - .4:.1f},{lon + .5:.1f},{lat + .4:.1f}",
+            "geometryType": "esriGeometryEnvelope", "inSR": 4326, "outSR": 4326, "f": "json",
+            "outFields": "PROJECT,PROJ_ADD,STD_ADDR,N_UNITS,LI_UNITS,NONPROG", "orderByFields": "OBJECTID",
+            "resultOffset": page * 2000, "resultRecordCount": 2000,
+        })
+        try:
+            call = request.Request(f"{HUD_TAX_CREDIT}?{query}", headers={"User-Agent": base.USER_AGENT})
+            with request.urlopen(call, timeout=20) as response:
+                answer = json.loads(response.read(base.MAX_PAGE_BYTES))
+        except (error.URLError, TimeoutError, OSError, ValueError):
+            break
+        found += [{**item.get("attributes", {}), **(item.get("geometry") or {})} for item in answer.get("features") or []]
+        if not answer.get("exceededTransferLimit"):
+            break
+    return tuple(found)
+
+
+def mark_income_limits(rows: list[dict]) -> int:
+    """Tag homes at an address HUD lists as income-limited, because the ads themselves often leave it out."""
+    placed = [row for row in rows if row.get("lat") is not None and _street_key(row.get("address"))
+              and re.search(r", (?!AB|BC|MB|N[BLST]|ON|PE|QC|SK|YT)[A-Z]{2}(?: \d{5}(?:-\d{4})?)?$", str(row["address"]))]
+    if not placed:
+        return 0
+    lat, lon = (round(median(row[axis] for row in placed), 1) for axis in ("lat", "lon"))
+    projects: dict[tuple[str, str], list[tuple]] = {}
+    for item in _tax_credit_homes(lat, lon):
+        key = _street_key(item.get("STD_ADDR")) or _street_key(item.get("PROJ_ADD"))
+        if key and item.get("y") is not None and str(item.get("NONPROG") or "") != "1":
+            projects.setdefault(key[:2], []).append((key[2], item))
+    marked = 0
+    for row in placed:
+        number, street, direction = _street_key(row["address"])
+        for toward, item in projects.get((number, street), []):
+            if toward and direction and toward != direction or distance_km(row["lat"], row["lon"], item["y"], item["x"]) > 1.5:
+                continue
+            total, limited = _positive(item.get("N_UNITS")), _positive(item.get("LI_UNITS"))
+            name = str(item.get("PROJECT") or "").strip().title()
+            count = f"{limited} of its {total} homes have" if total and limited and limited <= total else "some or all of its homes have"
+            note = (f"HUD lists this address as low-income tax-credit housing ({name}): {count} income limits. "
+                    "Ask what a household your size may earn")
+            if total and limited and limited < total / 2:
+                row["notes"] = base._join_notes(note, row.get("notes"))
+            else:
+                base._tag(row, "Income-restricted", note)
+                marked += 1
+            break
+    return marked
+
+
 # ---- automatic sources -----------------------------------------------------
 
 @lru_cache(maxsize=2)
@@ -624,4 +760,4 @@ def automatic_sources(city: str) -> list[dict]:
     return sources
 
 
-__all__ = ["PORTAL_ADAPTERS", "automatic_sources", "explicit_empty", "locate_us_rows", "next_url", "parse", "search_url"]
+__all__ = ["PORTAL_ADAPTERS", "automatic_sources", "browser_pages", "browser_search", "explicit_empty", "locate_us_rows", "mark_income_limits", "next_url", "parse", "search_url"]

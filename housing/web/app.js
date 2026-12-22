@@ -349,7 +349,11 @@
     const budget = budgetEach();
     const reasons = [];
     const warnings = [];
-    const flags = [];
+    const amenities = row.amenities || [];
+    if (amenities.includes("Income-restricted")) warnings.push("Income limits: only for renters who qualify");
+    if (amenities.includes("Waiting list")) warnings.push("Waiting list, not open now");
+    if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole home");
+    const flags = [...warnings];
     if (item.price_flag) warnings.push(item.price_flag.note);
     if (row.concession_months && each !== null && num(row.rent)) {
       const months = num(row.concession_months);
@@ -407,7 +411,7 @@
         liveWeights = { ...liveWeights, ...state.config.weights };
       }
       if (!compareIds.length && state.listings.length) {
-        compareIds = computeHomes().filter((x) => x.eligible && !x.price_flag).slice(0, 3).map((x) => x.listing.id);
+        compareIds = computeHomes().filter((x) => x.eligible && !x.price_flag && !x.held).slice(0, 3).map((x) => x.listing.id);
       }
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
@@ -771,7 +775,7 @@
     box.replaceChildren();
     const pick = (list, value, dir) => list.filter((it) => value(it) !== null).sort((a, b) => (dir === "min" ? value(a) - value(b) : value(b) - value(a)))[0] || null;
     const res = residentsCount();
-    const cheapest = pick(passing.filter((it) => !it.price_flag), (it) => it.cost_per_person, "min");
+    const cheapest = pick(passing.filter((it) => !it.price_flag && !it.held), (it) => it.cost_per_person, "min");
     const quickest = pick(passing, worstLeg, "min");
     const roomiest = pick(passing, (it) => (num(it.listing.sqft) !== null ? num(it.listing.sqft) / res : null), "max");
     const tours = scored.filter((it) => (it.listing.pipeline || {}).tour_time && (it.listing.pipeline || {}).stage === "tour_booked");

@@ -12,7 +12,7 @@
   const WEEKS_PER_MONTH = 52 / 12;
   const DEFAULT_CAP = 40;
   const MIN_CAP = 15;
-  const SPEC_FIELDS = ["bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"];
+  const SPEC_FIELDS = ["bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date", "income_restricted"];
   const TIERS = { contact_now: 0, strong_next: 1, watch: 2, ruled_out: 3 };
 
   const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -164,6 +164,7 @@
       coverage: round(coverage * 100),
       tier: !pipeline.tier || pipeline.tier === "auto" ? suggested : pipeline.tier,
       ...verdict,
+      held: Boolean(base.held),
       effective_monthly_cost: cost,
       cost_per_person: each,
       components,
@@ -193,7 +194,9 @@
       return item;
     });
     out.sort((a, b) =>
-      (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
+      Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
+      || Number(a.held) - Number(b.held)
+      || (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
       || Number(b.eligible) - Number(a.eligible)
       || b.score - a.score
       || (a.cost_per_person ?? Infinity) - (b.cost_per_person ?? Infinity) || 0

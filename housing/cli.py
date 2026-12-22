@@ -104,7 +104,9 @@ def setup(store, city, search, include_sources=True, *, timezone=None, currency=
         config["currency"] = currency.strip().upper()
     elif clean_city and (clean_city.lower() != prev_city.lower() or not config.get("currency")):
         config["currency"] = meta["currency"]
-    config["search"] = validate_search(dict(search or {}))
+    # The app's form does not show this choice, so saving the form must not reset it.
+    kept = {k: v for k, v in (config.get("search") or {}).items() if k == "income_restricted"}
+    config["search"] = validate_search({**kept, **(search or {})})
     config.setdefault("routing", {"engine": "transitous"})
     if include_sources and clean_city:
         defaults = default_sources(clean_city, config["search"])
@@ -497,7 +499,7 @@ def find_command(args) -> int:
     else:  # With --json, stdout carries only the result.
         progress = {"progress": terminal_progress(sys.stderr if args.json else sys.stdout)}
     ask = {key: getattr(args, key) for key in ("city", "beds", "baths", "sqft", "budget", "max_rent", "people", "move_in", "pets", "parking",
-                                               "timezone", "currency", "work")}
+                                               "income_restricted", "timezone", "currency", "work")}
     workspace = args.workspace.expanduser().resolve()
     saved = saved_search(Store(workspace)) if (workspace / "config.json").exists() else None
     if not saved and sys.stdin.isatty() and not args.json:
@@ -550,6 +552,9 @@ def main(argv=None):
     p.add_argument("--move-in", metavar="YYYY-MM-DD")
     p.add_argument("--pets", action=argparse.BooleanOptionalAction, default=None, help="must allow pets")
     p.add_argument("--parking", action=argparse.BooleanOptionalAction, default=None, help="must have parking")
+    p.add_argument("--income-restricted", choices=("include", "flag", "exclude"),
+                   help="homes only for renters under an income limit, and waiting lists: rank them with the rest, "
+                        "after the rest with a warning (the default), or leave them out")
     p.add_argument("--timezone")
     p.add_argument("--currency")
     p.add_argument("--no-open", action="store_true", help="print the shortlist and stop instead of opening the app")
