@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .adverts import near_rent, room_price, same_pin, tidy, unknown_rents
 from .search import effective_monthly_cost
 
 FIELDS = (
@@ -142,6 +143,7 @@ def validate_listing(row):
         result["observed_at"] = dt.astimezone(timezone.utc).isoformat()
     except (ValueError, TypeError):
         raise ValueError("observed_at must be an ISO timestamp with timezone") from None
+    unknown_rents(result)
     return result
 
 
@@ -266,7 +268,7 @@ class Store:
             rows = db.execute("""SELECT data FROM (SELECT data, listing_id,
                 ROW_NUMBER() OVER (PARTITION BY listing_id ORDER BY observed_at DESC,seq DESC) rn
                 FROM observations) WHERE rn=1 ORDER BY listing_id""").fetchall()
-        return [json.loads(row[0]) for row in rows]
+        return tidy([json.loads(row[0]) for row in rows])
 
     def annotate(self, listing_id, status="none", note=""):
         if status not in ("none", "shortlist", "rejected") or not isinstance(note, str) or len(note) > 10000:
@@ -396,6 +398,9 @@ class Store:
         versions = {}
         for listing_id, raw in history:
             versions.setdefault(listing_id, []).append(json.loads(raw))
+        # Older sightings are read by today's rules too, among today's ads, so a new rule does not look like a new price.
+        tidy([rows[1] for rows in versions.values() if len(rows) > 1] + [dict(rows[0]) for rows in versions.values()])
+        tidy([rows[0] for rows in versions.values()])
         result = []
         ignored = {"observed_at", "source_content_sha256", "parser_version"}
         for listing_id, rows in versions.items():
@@ -542,9 +547,22 @@ def _home_facts(row) -> dict:
         facts["unit"] = _norm_unit(row["unit"]) or facts["unit"]
     row_id = str(row["id"])
     facts["source"] = str(row.get("source") or row_id.split(":", 1)[0])
+    facts["grain"], facts["title"] = row.get("grain"), row.get("title")
     facts["single"] = row.get("grain") not in ("floorplan", "property")
     rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row)}
     facts["rents"] = [float(r) for r in rents if r]
+    facts["asked"] = row.get("rent") or row.get("total_monthly_cost") or room_price(row)  # What reposts are compared on.
+    if not facts["unit"]:  # Many ads name the unit or floor only in the title.
+        title = str(row.get("title") or "").casefold()
+        found = _UNIT_IN_ADDRESS.search(title)
+        floor = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)\s+fl(?:oor|r)?\b", title)
+        code = re.match(r"\W*([a-z]{1,2}\d{1,4})\b", title)  # "A69 | Spacious 3BR": the manager's own number for the home.
+        facts["titled_unit"] = (_norm_unit(found.group(1)) if found else f"floor{floor.group(1)}" if floor else code.group(1) if code else "")
+    else:
+        facts["titled_unit"] = facts["unit"]
+    named = re.match(r"[^\w$£€]*(\d{1,5})\s+(?!(?:bed|br|bd|bath|ba|room|month|week|min|sq|x)[a-z]*\b)([a-z]{3,})", str(row.get("title") or "").casefold())
+    priced = named and facts["asked"] and float(named.group(1)) == round(facts["asked"])
+    facts["titled_street"] = facts["street"] or (" ".join(named.groups()) if named and not priced else "")
     for key in ("bedrooms", "bathrooms", "sqft", "lat", "lon"):
         facts[key] = row.get(key)
     return facts
@@ -585,11 +603,29 @@ def _same_place(a, b) -> bool | None:
     return False if a["place"] and b["place"] else None
 
 
+def _repost(a, b) -> bool:
+    """Whether one site carries the same home twice: one pin, equal bedrooms, nearly the same rent.
+
+    Two units of one building share all three, so anything that tells them apart keeps them apart: another unit or
+    floor, another house number, or a different size or bath count.
+    """
+    if a["source"] != b["source"] or not same_pin(a, b) or not near_rent(a["asked"], b["asked"], (a["title"], b["title"])):
+        return False
+    if a["titled_unit"] != b["titled_unit"] and a["titled_unit"] and b["titled_unit"]:
+        return False
+    if a["titled_street"] and b["titled_street"] and a["titled_street"] != b["titled_street"] and not (
+        a["titled_street"].startswith(b["titled_street"]) or b["titled_street"].startswith(a["titled_street"])
+    ):
+        return False
+    return (_within(a["bedrooms"], b["bedrooms"], 0) is True and _within(a["bathrooms"], b["bathrooms"], 0) is not False
+            and _within(a["sqft"], b["sqft"], 0.02) is not False)
+
+
 def _conflict(a, b) -> bool:
     """Known facts that two copies of one home cannot disagree on."""
     if a["unit"] and b["unit"] and a["unit"] != b["unit"]:
         return True
-    if a["source"] == b["source"] and not (a["unit"] and a["unit"] == b["unit"]):
+    if a["source"] == b["source"] and not (a["unit"] and a["unit"] == b["unit"]) and not _repost(a, b):
         return True
     return _within(a["bedrooms"], b["bedrooms"], 0) is False or _rent_within(a, b, 0.20) is False
 
@@ -597,7 +633,7 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Three kinds of evidence count, strongest first:
+    Four kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
@@ -606,7 +642,10 @@ def duplicate_groups(rows):
        on any site or under any unit name: towers rent identical floorplans at identical prices.
     3. One of them has no street address: pins within 60 m, equal beds and baths, matching known size and equal rent.
 
-    For 2 and 3 the match has to be the only candidate on that site, and 3 also skips buildings with several homes. Floorplans and whole buildings never group.
+    4. The same site carrying one home several times: exactly the same pin, equal bedrooms and nearly equal rents (see
+       adverts.near_rent), with nothing (unit, floor, house number, size, baths) that differs.
+
+    For 2 and 3 the match has to be the only candidate on that site, and 3 also skips buildings with several homes. Floorplans never group, and whole buildings only by 4.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -619,6 +658,19 @@ def duplicate_groups(rows):
         a.extend(b)
         for x in b:
             cluster[x] = a
+
+    pins: dict = {}
+    for i, home in enumerate(facts):
+        if home["grain"] != "floorplan" and home["lat"] is not None and home["asked"]:
+            pins.setdefault((home["source"], home["bedrooms"], round(home["lat"], 4), round(home["lon"], 4)), []).append(i)
+    for members in pins.values():  # Cheapest first, so a chain of small steps cannot link two far-apart rents.
+        members.sort(key=lambda i: (facts[i]["asked"], str(ids[i])))
+        for x, j in enumerate(members):
+            for i in members[:x]:
+                if cluster[i][0] == i and cluster[i] is not cluster[j] and _repost(facts[i], facts[j]):
+                    join(i, j)
+                    if cluster[i] is cluster[j]:
+                        break
 
     streets: dict = {}
     for i, home in enumerate(facts):
@@ -639,7 +691,7 @@ def duplicate_groups(rows):
                             join(i, j)
         per_source: dict = {}
         for i in members:
-            per_source.setdefault(facts[i]["source"], set()).add(facts[i]["unit"] or i)
+            per_source.setdefault(facts[i]["source"], set()).add(facts[i]["unit"] or f"ad {cluster[i][0]}")
         if len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values()):
             shared_buildings.update(members)
             continue

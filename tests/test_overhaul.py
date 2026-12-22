@@ -225,7 +225,7 @@ def test_pipeline_recheck_share_privacy_and_skills_install(tmp_path, monkeypatch
     # Recheck live URL handling (mocked 404 -> unavailable + event recorded)
     store.import_rows([{"id": "live1", "source": "s", "title": "Live Test", "url": "https://example.test/unit/1", "rent": 2000}])
     store.annotate("s:live1", "shortlist", "")
-    monkeypatch.setattr(recheck, "_fetch_check", lambda url, timeout=15: (404, "Page not found"))
+    monkeypatch.setattr(recheck.Visitor, "fetch", lambda self, url, source_id=None: (404, "Page not found"))
     rc = recheck.recheck_listings(store)
     assert rc["checked"] == 1 and rc["unavailable"] == 1
     assert any(e["event_type"] == "recheck" for e in store.events("s:live1"))

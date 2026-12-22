@@ -16,11 +16,12 @@ import json
 import re
 import time
 from typing import Any, Callable, Iterable, Mapping
-from urllib import error, request, robotparser
-from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+from urllib import error, request
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 import zlib
 
 from . import __version__
+from .adverts import join_notes as _join_notes, mark_room_ad as _mark_room_ad, tag as _tag, unknown_rents
 
 USER_AGENT = f"goldblum/{__version__} (local personal-use collector)"
 MAX_PAGE_BYTES = 12 * 1024 * 1024
@@ -252,57 +253,6 @@ def _extract_concession(text: str) -> tuple[float | None, str | None]:
     return months, _clean(match.group(0))
 
 
-def _join_notes(*parts: str | None) -> str | None:
-    cleaned = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
-    return "; ".join(cleaned) or None
-
-
-def _tag(row: dict, tag: str, note: str) -> None:
-    """Record a fact the shortlist must warn about (see search.LISTING_FLAGS) and say it in the notes."""
-    row["amenities"] = [*(row.get("amenities") or []), *([] if tag in (row.get("amenities") or []) else [tag])]
-    row["notes"] = _join_notes(note, row.get("notes"))
-
-
-# "Game room", "bed room" and "room for two" describe a home, so they are blanked before looking for a room ad.
-_HOME_ROOMS = re.compile(
-    r"\b(?:bonus|breakfast|class|club|community|craft|dining|entertainment|exercise|family|fitness|flex|front|game|great|guest|gym|"
-    r"laundry|living|media|mud|play|powder|reading|rec|recreation|storage|sun|theater|theatre|tv|utility|work|yoga)[- ]?rooms?\b"
-    r"|\broom for (?:two|a|an|your|every|the)\b|\broom ?mate[- ](?:friendly|floor\w*|layout\w*|style)", re.I)
-_ROOM = r"(?:bed)?rooms?"
-_MATE = r"(?:room ?m?ates?|roomies?|house ?mates?|flat ?mates?)"
-_ROOM_AD = re.compile(
-    rf"\brooms?\s+(?:for|to|4)\s+(?:rent|lease|let)\b|\brooms?\s+(?:is\s+|are\s+|now\s+)?(?:available|avail|open(?:ing)?)\b"
-    rf"|\b(?:available|renting|rent|rents|lease|sublet)\s+(?:out\s+)?(?:a\s+|an\s+|my\s+|one\s+|1\s+)?(?:\w+\s+)?room\b"
-    rf"|\b(?:private|furnished|unfurnished|furn|cozy|sunny|single|upstairs|downstairs|affordable)\s+(?:private\s+)?rooms?\b"
-    rf"|\bprivate\s+bedrooms?\s+(?:for|in|available|w/|with\s+(?:shared|private))"
-    rf"|^(?:\$\s?\d+\s+)?(?:a\s+)?bedroom\s+(?:is\s+)?(?:available|open|in|for)\b"
-    rf"|\b(?:master|primary)\s+bedroom\s+(?:(?:and|&|\+)\s+bath(?:room)?\s+)?(?:is\s+)?(?:available|for\s+rent)\b"
-    rf"|\bsober\s+(?:living|home)\b|\brecovery\s+home\b|\bhouse\s?share\b|\bshared\s+bath(?:room)?\b|\bcuarto\b"
-    rf"|\b(?:fe)?male\s+(?:\w+\s+)?{_MATE}\b"
-    rf"|\broom\s+(?:in|near)\s+(?:a|an|my|our|the|shared|north|south|east|west|n\.?|s\.?|e\.?|w\.?|\d+)\b"
-    rf"|\b(?:per|by\s+the)\s+(?:{_ROOM}|bed|person)\b|\$\s?[\d,]+\s*(?:/|an?\s|each\s)\s*(?:{_ROOM}|bed|person)\b|/\s?rooms?\b"
-    rf"|\b{_MATE}\s+(?:wanted|needed)\b|\b(?:need|needs|seeks?|seeking|wanted|looking)\s+(?:for\s+)?(?:an?\s+)?(?:\w+\s+){{0,2}}{_MATE}\b"
-    rf"|\b{_MATE}\s+(?:for|in)\s|^\W*{_MATE}\b|\broom\s+(?:w/|with)\s*(?:\w+\s+){{0,3}}bed\b"
-    rf"|\bshared\s+(?:house|home|apartment|apt|condo|living|room|bedroom)\b|\bco-?living\b|\broom\s?share\b|\bindividual\s+leases?\b", re.I)
-
-
-def is_room_ad(text: str | None) -> bool:
-    """Whether an ad's title offers one room in a shared home rather than the home itself."""
-    plain = re.sub(r"\bbed\s+(rooms?)\b", r"bed\1", str(text or ""), flags=re.I)
-    return bool(_ROOM_AD.search(_HOME_ROOMS.sub(" ", plain)))
-
-
-def _mark_room_ad(row: dict) -> None:
-    """One room's price must not stand as the rent of the whole home."""
-    if not is_room_ad(row.get("title")):
-        return
-    price = next((row[key] for key in ("rent", "total_monthly_cost") if row.get(key) is not None), None)
-    row["rent"] = None
-    row.pop("total_monthly_cost", None)
-    _tag(row, "Room in a shared home",
-         "The ad is for one room, not the whole home" + (f"; it asks {price:,g} a month for the room" if price else ""))
-
-
 def _bed_bath(value: str) -> tuple[int | float | None, int | float | None]:
     studio = bool(re.search(r"\bstudio\b", value, re.I))
     bed_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:bd|bed(?:room)?s?)\b", value, re.I)
@@ -407,6 +357,7 @@ def _listing(
         row["concession_months"] = concession_months
     if concession_text:
         row["concession_text"] = concession_text
+    unknown_rents(row)
     return row
 
 
@@ -1051,8 +1002,64 @@ def _same_site(url: str, origin: str) -> bool:
     )
 
 
+class Robots:
+    """A robots.txt file, read the way search engines read it (RFC 9309).
+
+    Python's own parser compares ``*`` and ``$`` as plain characters and takes the first rule that fits. Here
+    ``*`` is any run of characters, ``$`` is the end of the address, the longest rule wins and Allow wins a tie.
+    """
+
+    def __init__(self, text: str = "") -> None:
+        self.groups: dict[str, dict] = {}
+        named: list[dict] = []
+        in_names = False
+        for line in text.lstrip("\ufeff").splitlines():
+            key, colon, value = line.split("#", 1)[0].partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if not colon:
+                continue
+            if key == "user-agent":
+                if not in_names:
+                    named = []
+                named.append(self.groups.setdefault(value.lower(), {"rules": [], "delay": None}))
+                in_names = True
+                continue
+            if key not in ("allow", "disallow", "crawl-delay"):
+                continue  # A Sitemap or unknown line belongs to no group.
+            in_names = False
+            for group in named:
+                if key == "crawl-delay":
+                    group["delay"] = value
+                elif value:
+                    group["rules"].append((len(value), key == "allow", self._pattern(value)))
+
+    @staticmethod
+    def _plain(path: str) -> str:
+        return quote(unquote(path), safe="/?&=:;,+~!*'()@$%[]")
+
+    @classmethod
+    def _pattern(cls, rule: str) -> re.Pattern:
+        ends = rule.endswith("$")
+        parts = [re.escape(cls._plain(part)) for part in re.split(r"\*+", rule[:-1] if ends else rule)]
+        return re.compile(".*?".join(parts) + (r"\Z" if ends else ""), re.S)
+
+    def _group(self, user_agent: str) -> dict:
+        product = user_agent.split("/")[0].lower()
+        names = [name for name in self.groups if name != "*" and name and name in product]
+        return self.groups.get(max(names, key=len) if names else "*") or {"rules": [], "delay": None}
+
+    def can_fetch(self, user_agent: str, url: str) -> bool:
+        parts = urlsplit(url)
+        path = self._plain(urlunsplit(("", "", parts.path or "/", parts.query, "")))
+        fits = [(length, allow) for length, allow, pattern in self._group(user_agent)["rules"] if pattern.match(path)]
+        return max(fits)[1] if fits else True
+
+    def crawl_delay(self, user_agent: str) -> str | None:
+        return self._group(user_agent)["delay"]
+
+
 def _robots_permission(page_url: str, timeout: int, user_agent: str = USER_AGENT,
-                       cache: dict[str, robotparser.RobotFileParser] | None = None) -> tuple[bool, str, int, float]:
+                       cache: dict[str, Robots] | None = None) -> tuple[bool, str, int, float]:
     cache = {} if cache is None else cache
     host = urlsplit(page_url).netloc.lower()
     if host in cache:
@@ -1068,20 +1075,17 @@ def _robots_permission(page_url: str, timeout: int, user_agent: str = USER_AGENT
     if not _same_site(result.url, page_url):
         return False, "robots.txt redirected to a different host; collection stopped", used, 0.0
     if result.status in (404, 410):
-        cache[host] = robotparser.RobotFileParser()
-        cache[host].parse([])
+        cache[host] = Robots()
         return True, f"robots.txt absent (HTTP {result.status})", used, 0.0
     if result.status != 200:
         detail = result.error or f"HTTP {result.status}"
         return False, f"robots.txt unavailable ({detail}); collection stopped", used, 0.0
-    parser = robotparser.RobotFileParser()
-    parser.set_url(robots_url)
-    parser.parse(result.body.decode("utf-8", errors="replace").splitlines())
+    parser = Robots(result.body.decode("utf-8", errors="replace"))
     cache[host] = parser
     return _robots_answer(parser, page_url, user_agent, used)
 
 
-def _robots_answer(parser: robotparser.RobotFileParser, page_url: str, user_agent: str,
+def _robots_answer(parser: Robots, page_url: str, user_agent: str,
                    used: int) -> tuple[bool, str, int, float]:
     if not parser.can_fetch(user_agent, page_url):
         return False, "robots.txt disallows this listings URL", used, 0.0
@@ -1558,7 +1562,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
 
     requests_made, crawl_delay = 0, 0.0
     robots_message = "robots.txt not checked (respect_robots is off)"
-    robots_cache: dict[str, robotparser.RobotFileParser] = {}
+    robots_cache: dict[str, Robots] = {}
 
     def permitted(url: str) -> bool:
         """Check each URL against its host's robots.txt, fetching that file once."""

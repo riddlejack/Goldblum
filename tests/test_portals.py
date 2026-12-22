@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from housing import collectors, portals
+from housing import adverts, collectors, portals
 from housing.cities_meta import resolve_city_meta
 from housing.sources import default_sources, source_catalog
 
@@ -190,11 +190,11 @@ class PortalParseTests(unittest.TestCase):
     def test_room_ads_never_price_the_whole_home(self) -> None:
         for title in ("Room for rent in 4br house", "Looking for a roommate", "$900/room 4 bed 2 bath", "Private room near campus",
                       "3 bed, leased by the bedroom", "Rooms available in shared house", "I'm looking a roommate to rent a room 850 only"):
-            self.assertTrue(collectors.is_room_ad(title), title)
+            self.assertTrue(adverts.is_room_ad(title), title)
         for title in ("4 Bedroom House for Rent", "Bonus Room for a Studio or Office, 4 Bed", "Roommate-Friendly 2 Bed 2 Bath",
                       "Room for Two: 2 Bed 2 Bath", "3 bedroom available now", "2 BED ROOMS for rent", "Private Yard and Game Room, 3 Bed",
                       "Hardwood Floors and a Shared Back Yard", "2x1 Now available, Room to grow", None):
-            self.assertFalse(collectors.is_room_ad(title), title)
+            self.assertFalse(adverts.is_room_ad(title), title)
         page = ('<ol><li class="cl-static-search-result" title="Room for rent, 3br"><a href="https://austin.craigslist.org/apa/d/x/123.html">'
                 '<div class="title">Room for rent, 3br</div><div class="price">$950</div></a></li></ol>')
         room = collectors.parse("craigslist", page, "https://austin.craigslist.org/search/apa", "cl", SEEN)[0]
