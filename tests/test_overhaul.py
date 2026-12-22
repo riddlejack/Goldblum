@@ -211,8 +211,8 @@ def test_pipeline_recheck_share_privacy_and_skills_install(tmp_path, monkeypatch
     store.update_pipeline("example-manager:south-loop-4b", stage="toured", note="PrivatePinCode9942")
 
     current = state(store)
-    assert current["search_summary"]["sieve"]["total"] == 12
-    assert len(current["scored"]) == 12
+    assert current["search_summary"]["sieve"]["total"] == 42
+    assert len(current["scored"]) == 42
     assert current["events"]
 
     html = render_share_html(current["listings"], current["config"], current["rankings"])

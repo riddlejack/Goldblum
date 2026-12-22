@@ -53,7 +53,7 @@ def test_bundled_routes_match_demo_and_reject_destination_changes():
     routes = json.loads(examples.joinpath("routes.json").read_text())
     assert routes["demo"] is True and routes_match(rows, config, routes)
     ranks = rank_listings(rows, config["people"], routes)
-    assert len(ranks) == 12 and all(rank["complete"] for rank in ranks)
+    assert len(ranks) == 42 and all(rank["complete"] for rank in ranks)
     config["people"][0]["max_minutes"] = 10
     assert routes_match(rows, config, routes)  # Preferences rerank without network work.
     config["people"][0]["destinations"][0]["lat"] += 0.1
