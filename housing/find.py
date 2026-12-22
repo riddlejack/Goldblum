@@ -442,7 +442,15 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
     else:
         progress("commute", "running", f"Timing trips there and back for {_plural(len(people), 'person', 'people')} ...")
         try:
-            payload = cli.route(store, only_new=True)
+            told = [0]
+
+            def moved(part):
+                tenth = int(part * 10)
+                if tenth > told[0]:
+                    told[0] = tenth
+                    progress("commute", "running", f"{tenth * 10}% timed")
+
+            payload = cli.route(store, only_new=True, progress=moved)
             if not any(r.get("outbound_minutes") is not None for r in payload["results"]):
                 problem("commute", "The router returned no trips. Homes are ranked without commutes; run find again to retry.")
             else:

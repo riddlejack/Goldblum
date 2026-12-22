@@ -76,7 +76,7 @@ def render_share_html(
             }
             for p in people
         ]
-    scored = score_all(listings, safe_config, commute_rankings)
+    scored = score_all(listings, safe_config, commute_rankings, one_per_home=True)
     by_id = {str(row["id"]): row for row in listings}
     commute_by_id = {str(r["listing_id"]): r for r in (commute_rankings or []) if isinstance(r, dict)}
     shown = [item for item in scored if item["tier"] != "ruled_out"][:max_items]

@@ -157,10 +157,11 @@ def assess(row, search, commute_rank: dict | None = None):
             elif available > target:
                 excluded.append("available_date")
     if commute_rank is not None:
-        if not commute_rank.get("complete"):
-            unknown.append("commute")
-        elif commute_rank.get("over_cap_count", 0) > 0:
+        # One known trip over its cap rules a home out, even while another person's trip is unknown.
+        if commute_rank.get("over_cap_count", 0) > 0:
             excluded.append("commute")
+        elif not commute_rank.get("complete"):
+            unknown.append("commute")
     return {"eligible": not excluded, "excluded": excluded, "needs_check": unknown}
 
 

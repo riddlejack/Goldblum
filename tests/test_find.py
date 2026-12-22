@@ -33,7 +33,7 @@ def world(monkeypatch):
                 "permission_note": "test", "max_pages": 1, "max_listings": 50, "search": {}} for n in ("fake", "broken")]
     monkeypatch.setattr("housing.sources.default_sources", lambda city, search=None: json.loads(json.dumps(sources)))
 
-    def collect_source(source):
+    def collect_source(source, settings=None):
         if source["id"] == "broken":
             raise KeyError("layout changed")
         return {"status": "success", "message": "", "requests": 2, "listings": rows(told["homes"])}
@@ -54,7 +54,7 @@ def world(monkeypatch):
     monkeypatch.setattr("housing.geocode.geocode_any", geocode_any)
     monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
 
-    def compute(listings, config, output):
+    def compute(listings, config, output, **_):
         listings = list(listings)
         told["computed"] = [r["id"] for r in listings]
         results = []
@@ -122,7 +122,7 @@ def test_running_again_keeps_the_search_and_times_only_new_homes(tmp_path, world
 
 
 def test_a_failed_router_or_unknown_workplace_leaves_a_usable_shortlist(tmp_path, world, monkeypatch):
-    monkeypatch.setattr(routing, "compute_routes", lambda *a: (_ for _ in ()).throw(routing.RoutingError("router down")))
+    monkeypatch.setattr(routing, "compute_routes", lambda *a, **k: (_ for _ in ()).throw(routing.RoutingError("router down")))
     result = find.run_find(Store(tmp_path), {**ASK, "work": ASK["work"] + ["Sam: Nowhere Ltd, 20 min", "Kim: Springfield Plant"]})
     assert result["counts"]["homes"] == 3 and len(result["top"]) == 3
     assert any("router down" in p for p in result["problems"])
@@ -320,3 +320,9 @@ def test_commutes_are_timed_on_an_ordinary_tuesday():
     assert reach.commute_date(config, date(2026, 12, 14)) == "2026-12-15"
     assert reach.commute_date(config, date(2026, 12, 16)) == "2027-01-05"
     assert reach.commute_date({}, date(2027, 3, 2)) == "2027-03-09"
+
+
+def test_a_known_trip_over_its_cap_rules_a_home_out_even_when_another_is_unknown():
+    from housing.search import assess
+    assert assess({}, {}, {"complete": False, "over_cap_count": 1})["excluded"] == ["commute"]
+    assert assess({}, {}, {"complete": False, "over_cap_count": 0})["needs_check"] == ["commute"]

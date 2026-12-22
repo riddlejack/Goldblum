@@ -198,8 +198,12 @@ def geocode_listings(store, limit=25, provider="auto"):
     }
 
 
-def route(store, only_new=False):
-    """Time every home, or with ``only_new`` just those without a saved commute."""
+# With fewer homes than this left after rent and size, near misses are timed too, so there is something to compare.
+MIN_TIMED = 60
+
+
+def route(store, only_new=False, progress=None):
+    """Time every home, or with ``only_new`` just those without a saved commute that rent and size have not ruled out."""
     from . import routing
     config = load_config(store.workspace)
     listings = store.listings()
@@ -211,12 +215,14 @@ def route(store, only_new=False):
         complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept}) if r["complete"]}
         kept = [r for r in kept if str(r["listing_id"]) in complete]
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
-        asked.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
+        fits = {str(row["id"]): assess(row, config.get("search", {}))["eligible"] for row in asked}
+        asked.sort(key=lambda row: not fits[str(row["id"])])
+        asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
         if kept and not asked:
             payload = {**saved, "results": kept}
         else:
-            payload = routing.compute_routes(asked, config, store.workspace / "routing")
+            payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
             payload["results"] = kept + payload["results"]
         payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
         valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
@@ -225,7 +231,7 @@ def route(store, only_new=False):
                               "origin_count": len({r["listing_id"] for r in payload["results"]})}
         payload["status"] = "success" if valid == len(payload["results"]) else "partial"
     else:
-        payload = routing.compute_routes(listings, config, store.workspace / "routing")
+        payload = routing.compute_routes(listings, config, store.workspace / "routing", progress=progress)
     timed = {str(r["listing_id"]) for r in payload["results"]}
     payload["origins"] = {key: value for key, value in _origins(listings).items() if key in timed}
     path = store.workspace / "routes.json"
@@ -258,10 +264,10 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
     return kept
 
 
-def _collect_one(source) -> dict:
+def _collect_one(source, settings=None) -> dict:
     from .collectors import collect_source
     try:
-        return collect_source(source)
+        return collect_source(source, settings=settings)
     except Exception as exc:  # One broken source must not lose the others.
         return {"status": "error", "message": f"{type(exc).__name__}: {exc}", "requests": 0, "listings": []}
 
@@ -277,6 +283,7 @@ def collect(store, only=None, progress=None):
         for source in sources
         if source.get("enabled", False) and (not only or source["id"] == only)
     ]
+    settings = config.get("collection")
     by_site: dict[str, list[dict]] = {}
     for source in chosen:
         site = ".".join((urlsplit(str(source.get("url") or "")).hostname or source["adapter"]).split(".")[-2:])
@@ -300,13 +307,13 @@ def collect(store, only=None, progress=None):
 
     if len(by_site) == 1:
         for source in chosen:
-            record(source, _collect_one(source))
+            record(source, _collect_one(source, settings))
     elif by_site:
         results: queue.SimpleQueue = queue.SimpleQueue()
 
         def one_site(group):
             for source in group:
-                results.put((source, _collect_one(source)))
+                results.put((source, _collect_one(source, settings)))
 
         pool = ThreadPoolExecutor(max_workers=6)
         try:
