@@ -95,7 +95,8 @@ def effective_monthly_cost(row: dict) -> float | None:
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
-    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft"):
+    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
+                "value_of_time_per_hour"):
         value = search.get(key)
         if value in (None, ""):
             search[key] = None

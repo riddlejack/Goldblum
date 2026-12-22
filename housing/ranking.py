@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import math
+from statistics import median
 from typing import Any, Iterable
 
 from .search import assess, effective_monthly_cost
+from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
 
@@ -20,6 +22,22 @@ WEIGHT_PRESETS: dict[str, dict[str, int]] = {
 
 # A value within this share of its limit (a commute near its cap, rent near the budget) reads as tight.
 TIGHT_SHARE = 0.10
+
+WEEKS_PER_MONTH = 52 / 12
+
+# The cap assumed for someone who set none, and the smallest cap used as a yardstick.
+DEFAULT_CAP = 40.0
+MIN_CAP = 15.0
+
+# "Clearly better" for beaten_by: enough that a person would notice it, not routing noise or a rounding of rent.
+CLEAR_RENT_SHARE = 0.03
+CLEAR_MINUTES = 5.0
+CLEAR_SIZE_SHARE = 0.10
+
+# price_flag: at most this share of the typical rent, this many robust deviations down, among at least this many homes.
+PRICE_FLAG_SHARE = 0.60
+PRICE_FLAG_DEVIATIONS = 2.5
+PRICE_FLAG_SAMPLE = 8
 
 
 def limit_band(value: float | None, limit: float | None) -> str | None:
@@ -70,37 +88,68 @@ def _fmt_money(amount: float, currency: str) -> str:
     return f"{sym}{round(amount):,}"
 
 
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _commute_people(commute_rank: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """One row per person whose trips are all timed: their average, worst leg, cap, days and score out of 100."""
+    if not isinstance(commute_rank, dict):
+        return []
+    rows = []
+    for p in commute_rank.get("people") or []:
+        daily, worst = _number(p.get("daily_minutes")), _number(p.get("worst_leg_minutes"))
+        if p.get("complete") is False or (daily is None and worst is None):
+            continue
+        one_way = daily / 2.0 if daily else worst if worst is not None else 0.0
+        worst = worst if worst is not None else one_way
+        listed = [_number(d.get("days_per_week")) for d in p.get("destinations") or []]
+        days = sum(d for d in listed if d is not None) if any(d is not None for d in listed) else None
+        weekly = _number(p.get("weekly_minutes"))
+        if weekly is None and days is not None:
+            weekly = one_way * 2.0 * days
+        cap = max(MIN_CAP, _number(p.get("max_minutes")) or DEFAULT_CAP)
+        rows.append({
+            "person_id": str(p.get("person_id")),
+            "one_way": round(one_way, 1),
+            "worst_leg": round(worst, 1),
+            "cap": _number(p.get("max_minutes")),
+            "days_per_week": days,
+            "score": round(0.6 * _descending(one_way, cap * 0.25, cap * 1.65) + 0.4 * _descending(worst, cap * 0.35, cap * 1.75), 1),
+            "commute_hours_month": round(weekly * WEEKS_PER_MONTH / 60.0, 1) if weekly is not None else None,
+        })
+    return rows
+
+
 def _commute_stats(commute_rank: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(commute_rank, dict) or not commute_rank.get("complete"):
         return None
-    people = commute_rank.get("people") or []
-    one_way_avgs: list[float] = []
-    worst_legs: list[float] = []
-    caps: list[float] = []
-    for p in people:
-        daily = p.get("daily_minutes")
-        worst = p.get("worst_leg_minutes")
-        if isinstance(daily, (int, float)) and daily > 0:
-            one_way_avgs.append(float(daily) / 2.0)
-        elif isinstance(worst, (int, float)):
-            one_way_avgs.append(float(worst))
-        if isinstance(worst, (int, float)):
-            worst_legs.append(float(worst))
-        if isinstance(p.get("max_minutes"), (int, float)):
-            caps.append(float(p["max_minutes"]))
-    if not one_way_avgs:
+    people = _commute_people(commute_rank)
+    if not people:
         return None
-    avg_one_way = sum(one_way_avgs) / len(one_way_avgs)
-    worst_leg = max(worst_legs) if worst_legs else avg_one_way
-    spread = (max(one_way_avgs) - min(one_way_avgs)) if len(one_way_avgs) > 1 else 0.0
-    reference_cap = min(caps) if caps else 40.0
+    one_ways = [p["one_way"] for p in people]
+    caps = [p["cap"] for p in people if p["cap"] is not None]
+    # Someone who goes in twice a week weighs half as much as someone who goes in four times.
+    weights = [1.0 if p["days_per_week"] is None else p["days_per_week"] for p in people]
+    total = sum(weights)
+    if total <= 0:
+        weights, total = [1.0] * len(people), float(len(people))
+    heaviest = max(weights)
+    average = sum(p["score"] * w for p, w in zip(people, weights)) / total
+    worst_off = 100.0 - max((100.0 - p["score"]) * w / heaviest for p, w in zip(people, weights))
     return {
-        "avg_one_way": round(avg_one_way, 1),
-        "worst_leg": round(worst_leg, 1),
-        "spread": round(spread, 1),
-        "reference_cap": reference_cap,
+        "avg_one_way": round(sum(m * w for m, w in zip(one_ways, weights)) / total, 1),
+        "worst_leg": max(p["worst_leg"] for p in people),
+        "spread": round(max(one_ways) - min(one_ways), 1),
+        "reference_cap": min(caps) if caps else DEFAULT_CAP,
         "over_cap_count": int(commute_rank.get("over_cap_count") or 0),
         "over_cap_people": list(commute_rank.get("over_cap_people") or []),
+        "people": people,
+        # Averaging alone would let two easy trips hide a miserable one, so the worst-off person counts again.
+        # Nothing here falls when somebody's trip gets shorter, which a penalty on the spread did.
+        "household_score": round(0.7 * average + 0.3 * worst_off, 1),
     }
 
 
@@ -157,18 +206,25 @@ def score_listing(
         else:
             rent_score = round(_descending(cost_per_person, 800.0, 2400.0))
 
-    # 2. Commute component (average, worst leg, roommate fairness spread)
+    # 2. Commute component (each person against their own cap, weighted by days per week)
     cstats = _commute_stats(commute_rank)
     commute_score: float | None = None
     if cstats is not None:
-        cap = max(15.0, cstats["reference_cap"])
-        avg_part = _descending(cstats["avg_one_way"], cap * 0.25, cap * 1.65)
-        worst_part = _descending(cstats["worst_leg"], cap * 0.35, cap * 1.75)
-        spread_part = _descending(cstats["spread"], 0.0, max(24.0, cap * 0.75))
-        raw_commute = avg_part * 0.50 + worst_part * 0.35 + spread_part * 0.15
-        if cstats["over_cap_count"] > 0:
-            raw_commute = max(0.0, raw_commute - 20.0 * cstats["over_cap_count"])
-        commute_score = round(_clamp(raw_commute))
+        commute_score = round(_clamp(cstats["household_score"] - 20.0 * cstats["over_cap_count"]))
+
+    timed = cstats["people"] if cstats is not None else _commute_people(commute_rank)
+    hours_by_person = {p["person_id"]: p["commute_hours_month"] for p in timed}
+    household_hours = (
+        round(sum(hours_by_person.values()), 1)
+        if cstats is not None and None not in hours_by_person.values()
+        else None
+    )
+    hour_value = _number(search.get("value_of_time_per_hour"))
+    true_cost = rent_split = None
+    if hour_value is not None and household_hours is not None and eff_cost is not None:
+        true_cost = round(eff_cost + household_hours * hour_value, 2)
+        if len(hours_by_person) == residents:
+            rent_split = fair_rent_split(eff_cost, hours_by_person, hour_value)
 
     # 3. Bathrooms component (privacy per resident)
     baths = listing.get("bathrooms")
@@ -244,8 +300,12 @@ def score_listing(
                 reasons.append(f"Within commute cap ({round(cstats['worst_leg'])} min worst leg)")
         else:
             names = {str(p.get("id")): str(p.get("name") or p.get("id")) for p in people}
-            over = ", ".join(names.get(pid, pid) for pid in cstats["over_cap_people"])
-            warnings.append(f"Over commute cap for {over} ({round(cstats['worst_leg'])} min)")
+            legs = {p["person_id"]: p["worst_leg"] for p in cstats["people"]}
+            over = ", ".join(
+                f"{names.get(str(pid), pid)} ({round(legs.get(str(pid), cstats['worst_leg']))} min)"
+                for pid in cstats["over_cap_people"]
+            )
+            warnings.append(f"Over commute cap for {over}")
 
     if baths is not None and residents >= 2 and float(baths) >= residents:
         reasons.append(f"{baths:g} baths for {residents} people")
@@ -292,9 +352,240 @@ def score_listing(
         "cost_per_person": cost_per_person,
         "components": components,
         "commute_stats": cstats,
+        "commute_hours_month": household_hours,
+        "commute_hours_by_person": hours_by_person,
+        "true_monthly_cost": true_cost,
+        "rent_split": rent_split,
+        # These four need the rest of the search, so score_all fills them in.
+        "beaten_by": None,
+        "price_flag": None,
+        "also_on": [],
+        "group_lead": str(listing.get("id")),
         "reasons": reasons[:3],
         "warnings": warnings[:3],
     }
+
+
+def fair_rent_split(rent: float, hours_by_person: dict[str, float], value_of_time_per_hour: float | None) -> dict[str, float]:
+    """Split a monthly rent so that people with longer commutes pay less.
+
+    Everyone ends up carrying the same total of rent plus their own commute time, with time priced at
+    ``value_of_time_per_hour``:
+
+        share = (rent + value x everyone's hours) / people - value x own hours
+
+    With a rent of 3,000, time at 10 an hour and commutes of 10, 20 and 30 hours a month, the shares are
+    1,100, 1,000 and 900. Nobody is ever paid to live there: a share that would go below zero is held at
+    zero and the others split the rest the same way. With no value of time the split is equal. Shares are
+    in whole cents and sum exactly to the rent; leftover cents go to the shortest commutes.
+
+    It assumes equal bedrooms. It is a starting point for a conversation, not a ruling.
+    """
+    if not hours_by_person:
+        return {}
+    value = _number(value_of_time_per_hour) or 0.0
+    hours = {pid: _number(h) for pid, h in hours_by_person.items()}
+    if _number(rent) is None or rent < 0 or value < 0 or any(h is None or h < 0 for h in hours.values()):
+        raise ValueError("fair_rent_split needs a rent, a value of time and commute hours that are zero or more")
+    cents = round(rent * 100)
+    paying = sorted(hours, key=lambda pid: hours[pid])
+    while True:
+        level = (cents + 100 * value * sum(hours[pid] for pid in paying)) / len(paying)
+        if len(paying) == 1 or level - 100 * value * hours[paying[-1]] >= 0:
+            break
+        paying.pop()
+    shares = dict.fromkeys(hours, 0)
+    for pid in paying:
+        shares[pid] = max(0, math.floor(level - 100 * value * hours[pid]))
+    left = cents - sum(shares.values())
+    for n in range(abs(left)):
+        shares[paying[n % len(paying)]] += 1 if left > 0 else -1
+    return {pid: share / 100 for pid, share in shares.items()}
+
+
+def _short_label(listing: dict[str, Any]) -> str:
+    street = str(listing.get("address") or "").split(",")[0].strip()
+    unit = str(listing.get("unit") or "").strip()
+    if street:
+        return f"{street} {unit}" if unit and unit.lower() not in street.lower().split() else street
+    title = " ".join(str(listing.get("title") or "Another listing").split())
+    return title if len(title) <= 60 else title[:57].rstrip() + "..."
+
+
+def _asking_rent(listing: dict[str, Any]) -> float | None:
+    return _number(listing.get("rent")) or _number(listing.get("total_monthly_cost")) or None
+
+
+def _flag_prices(items: list[dict[str, Any]], rows: dict[str, dict[str, Any]], leads: list[dict[str, Any]], currency: str) -> None:
+    """Note rents far below the other homes with as many bedrooms in this search.
+
+    Uses the median and the median absolute deviation of log rent, so a few fakes or penthouses cannot
+    shift what counts as typical. A search with widely spread rents needs a bigger gap before it says anything.
+    """
+    pools: dict[float, list[float]] = {}
+    for item in leads:
+        row = rows[item["listing_id"]]
+        beds, rent = _number(row.get("bedrooms")), _asking_rent(row)
+        if beds is not None and rent:
+            pools.setdefault(beds, []).append(math.log(rent))
+    typical = {}
+    for beds, logs in pools.items():
+        if len(logs) > PRICE_FLAG_SAMPLE:
+            middle = median(logs)
+            typical[beds] = (middle, max(0.08, 1.4826 * median(abs(x - middle) for x in logs)), len(logs) - 1)
+    for item in items:
+        row = rows[item["listing_id"]]
+        beds, rent = _number(row.get("bedrooms")), _asking_rent(row)
+        if not rent or beds not in typical:
+            continue
+        middle, deviation, others = typical[beds]
+        usual = math.exp(middle)
+        if rent > usual * PRICE_FLAG_SHARE or (middle - math.log(rent)) / deviation < PRICE_FLAG_DEVIATIONS:
+            continue
+        kind = "studios" if beds == 0 else f"{beds:g}-bedroom homes"
+        item["price_flag"] = {
+            "typical_rent": round(usual),
+            "share_of_typical": round(rent / usual, 2),
+            "sample": others,
+            "note": (
+                f"Check this price: {_fmt_money(rent, currency)} is far below the {_fmt_money(usual, currency)} typical of "
+                f"{others} other {kind} in this search. It could be a bargain, one room, an old price or a scam. "
+                "See it in person before you send money or documents."
+            ),
+        }
+        item["warnings"] = ["Check this price: far below similar homes", *item["warnings"]][:3]
+
+
+def _find_beaten(
+    items: list[dict[str, Any]],
+    rows: dict[str, dict[str, Any]],
+    leads: list[dict[str, Any]],
+    people: list[dict[str, Any]],
+    currency: str,
+) -> None:
+    """Point each eligible home at another one that is no worse on anything compared and clearly better on something.
+
+    A comparison needs both numbers, so a home with an unknown rent, commute, bedroom or bathroom count is
+    never called beaten. An unknown size is left out and said so. A home that is flagged, off the market or
+    has more facts left to check than this one is never held up as the better choice.
+    """
+    names = {str(p.get("id")): str(p.get("name") or p.get("id")) for p in people}
+
+    def facts(item: dict[str, Any]) -> dict[str, Any] | None:
+        row = rows[item["listing_id"]]
+        timed = {p["person_id"]: p for p in (item["commute_stats"] or {}).get("people") or []}
+        if any(pid not in timed for pid in names):
+            return None
+        cost, beds, baths = item["effective_monthly_cost"], _number(row.get("bedrooms")), _number(row.get("bathrooms"))
+        if cost is None or beds is None or baths is None or not item["eligible"]:
+            return None
+        trips = [timed[pid][key] for key in ("one_way", "worst_leg") for pid in names]
+        return {
+            "item": item,
+            "lower_is_better": (cost, sum(trips), *trips, -beds, -baths),
+            "sqft": _number(row.get("sqft")),
+            "unknown": frozenset(item["needs_check"]),
+        }
+
+    def no_worse(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        for x, y in zip(a["lower_is_better"], b["lower_is_better"]):
+            if x > y:
+                return False
+        if b["sqft"] is not None and (a["sqft"] is None or a["sqft"] < b["sqft"]):
+            return False
+        return a["unknown"] <= b["unknown"]
+
+    def clear_wins(a: dict[str, Any], b: dict[str, Any]) -> list[tuple[str, str]]:
+        x, y, wins = a["lower_is_better"], b["lower_is_better"], []
+        if y[0] - x[0] >= CLEAR_RENT_SHARE * y[0] and y[0] > x[0]:
+            wins.append(("rent", f"costs {_fmt_money(y[0] - x[0], currency)} less a month"))
+        saved = [(y[2 + i] - x[2 + i], name) for i, name in enumerate(names.values())]
+        saved = [(minutes, name) for minutes, name in saved if minutes >= CLEAR_MINUTES]
+        if saved:
+            wins.append(("commute", "saves " + " and ".join(f"{name} {round(minutes)} min" for minutes, name in saved) + " each way"))
+        if y[-2] - x[-2] >= 1:
+            wins.append(("bedrooms", f"has {-x[-2]:g} bedrooms instead of {-y[-2]:g}"))
+        if y[-1] - x[-1] >= 0.5:
+            wins.append(("bathrooms", f"has {-x[-1]:g} baths instead of {-y[-1]:g}"))
+        if a["sqft"] and b["sqft"] and a["sqft"] >= b["sqft"] * (1 + CLEAR_SIZE_SHARE):
+            wins.append(("sqft", f"has {round(a['sqft'] - b['sqft']):,} more sq ft"))
+        return wins
+
+    rivals = [
+        fact for item in leads
+        if item["tier"] != "ruled_out" and not item["price_flag"] and (fact := facts(item)) is not None
+    ]
+    # Anything that beats a home is itself matched by a member of this front, so only the front needs checking.
+    rivals.sort(key=lambda f: (f["lower_is_better"], -(f["sqft"] or 0), len(f["unknown"])))
+    front: list[dict[str, Any]] = []
+    for rival in rivals:
+        if not any(no_worse(other, rival) for other in front):
+            front.append(rival)
+    order = {id(item): n for n, item in enumerate(items)}
+    front.sort(key=lambda f: order[id(f["item"])])
+
+    for item in items:
+        mine = facts(item)
+        if mine is None:
+            continue
+        for rival in front:
+            if rival["item"]["group_lead"] == item["group_lead"] or not no_worse(rival, mine):
+                continue
+            wins = clear_wins(rival, mine)
+            if not wins:
+                continue
+            said = [text for _, text in wins]
+            compared = ["rent", *(["anyone's commute"] if names else []), "beds", "baths"]
+            if mine["sqft"] is not None:
+                compared.append("size")
+            sentence = (
+                f"{_short_label(rows[rival['item']['listing_id']])} "
+                f"{', '.join(said[:-1]) + ' and ' + said[-1] if len(said) > 1 else said[0]}, "
+                f"and is no worse on {', '.join(compared[:-1])} or {compared[-1]}."
+            )
+            if mine["sqft"] is None:
+                sentence += " This home's size is not listed, so ask before ruling it out."
+            item["beaten_by"] = {
+                "listing_id": rival["item"]["listing_id"],
+                "better_on": [key for key, _ in wins],
+                "sentence": sentence,
+            }
+            break
+
+
+def _group_same_homes(scored: list[dict[str, Any]], rows: dict[str, dict[str, Any]], lead: str) -> None:
+    """Fill also_on and group_lead for listings of one home."""
+    items = {item["listing_id"]: item for item in scored}
+
+    def leads_by(item: dict[str, Any]) -> tuple:
+        row = rows[item["listing_id"]]
+        pipe = row.get("pipeline") or {}
+        # A copy you have already acted on keeps leading, so a home you dropped does not return under another site's name.
+        touched = (pipe.get("stage") or "found") != "found" or (row.get("annotation") or {}).get("status") not in (None, "", "none")
+        cost = item["effective_monthly_cost"] if item["effective_monthly_cost"] is not None else math.inf
+        evidence = -item["components"]["evidence"]
+        return (
+            not touched,
+            pipe.get("live_status") == "unavailable",
+            not item["eligible"],
+            *((cost, evidence) if lead == "cheapest" else (evidence, cost)),
+            item["listing_id"],
+        )
+
+    for ids in duplicate_groups(list(rows.values())):
+        group = sorted((items[str(i)] for i in ids), key=leads_by)
+        for item in group:
+            item["group_lead"] = group[0]["listing_id"]
+            item["also_on"] = [
+                {
+                    "listing_id": other["listing_id"],
+                    "source": rows[other["listing_id"]].get("source"),
+                    "url": rows[other["listing_id"]].get("url"),
+                    "rent": rows[other["listing_id"]].get("rent"),
+                    "effective_monthly_cost": other["effective_monthly_cost"],
+                }
+                for other in group if other is not item
+            ]
 
 
 def score_all(
@@ -303,13 +594,28 @@ def score_all(
     commute_rankings: list[dict[str, Any]] | None = None,
     *,
     weights: dict[str, Any] | str | None = None,
+    one_per_home: bool = False,
+    lead: str = "evidence",
 ) -> list[dict[str, Any]]:
+    """Score, rank and compare every listing in a search.
+
+    Listings of the same home on several sites point at each other through ``also_on`` and share a
+    ``group_lead``. ``one_per_home`` returns only the leading listing of each home, chosen by ``lead``:
+    "evidence" (most facts known and freshest) or "cheapest".
+    """
+    if lead not in ("evidence", "cheapest"):
+        raise ValueError('lead must be "evidence" or "cheapest"')
+    listings = list(listings)
     rank_by_id = {str(r["listing_id"]): r for r in (commute_rankings or []) if isinstance(r, dict)}
     now_ts = datetime.now(timezone.utc).timestamp()
     scored = [
         score_listing(row, config, rank_by_id.get(str(row.get("id"))), weights=weights, now_ts=now_ts)
         for row in listings
     ]
+    rows = {str(row.get("id")): row for row in listings}
+    _group_same_homes(scored, rows, lead)
+    if one_per_home:
+        scored = [item for item in scored if item["group_lead"] == item["listing_id"]]
     tier_order = {"contact_now": 0, "strong_next": 1, "watch": 2, "ruled_out": 3}
     scored.sort(
         key=lambda item: (
@@ -322,7 +628,11 @@ def score_all(
     )
     for idx, item in enumerate(scored, start=1):
         item["rank"] = idx
+    currency = str(config.get("currency") or "USD").upper()
+    leads = [item for item in scored if item["group_lead"] == item["listing_id"]]
+    _flag_prices(scored, rows, leads, currency)
+    _find_beaten(scored, rows, leads, config.get("people") or [], currency)
     return scored
 
 
-__all__ = ["TIGHT_SHARE", "WEIGHT_KEYS", "WEIGHT_PRESETS", "limit_band", "score_all", "score_listing"]
+__all__ = ["TIGHT_SHARE", "WEIGHT_KEYS", "WEIGHT_PRESETS", "fair_rent_split", "limit_band", "score_all", "score_listing"]
