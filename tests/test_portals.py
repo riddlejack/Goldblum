@@ -130,7 +130,8 @@ class PortalParseTests(unittest.TestCase):
             '{"unitType":"3 Bed","price":2100,"unitTitle":"Unit 9","availableNow":false,'
             '"availableWhen":"2027-02-01T00:00:00.000Z","leaseLength":12,"isTotalPrice":true}]}'
         )
-        page = (f'<script>self.__next_f.push({json.dumps([1, flight], separators=(',', ':'))})</script>'
+        packed = json.dumps([1, flight], separators=(",", ":"))
+    page = (f'<script>self.__next_f.push({packed})</script>'
                 '<a href="/tx/sampleton/sample-court">Sample Court</a><address>1 Sample St, Sampleton, TX 70000</address>')
         studio, three = collectors.parse("apartmentlist", page, "https://www.apartmentlist.com/tx/sampleton", "al", SEEN)
         self.assertEqual((studio["bedrooms"], studio["rent"], studio["grain"]), (0, 900, "floorplan"))
