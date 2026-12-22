@@ -40,6 +40,34 @@ def _saved_routes(store) -> dict:
     return json.loads(path.read_text()) if path.exists() else {"results": [], "status": "not_run"}
 
 
+def commute_asked(config) -> bool:
+    """Whether anybody has a workplace they go to."""
+    return any(d.get("days_per_week", 1) for p in config.get("people", []) for d in p.get("destinations") or [])
+
+
+def _write_private(path, value) -> None:
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    if os.name == "posix":
+        temp.chmod(0o600)
+    temp.replace(path)
+
+
+def _commute_problem(store, config, routes) -> str | None:
+    """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it."""
+    from .routing import config_fingerprint
+    try:
+        saved = json.loads((store.workspace / "commute-problem.json").read_text())
+        if saved["config_fingerprint"] == config_fingerprint(config):
+            return str(saved["message"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    failed = len({r["listing_id"] for r in routes.get("results") or [] if r.get("unavailable_reason") == "routing_request_failed"})
+    if failed:
+        return f"The router did not answer for {failed} home{'' if failed == 1 else 's'}. Time commutes again to fill the gaps."
+    return None
+
+
 def current_routes(listings, config, routes) -> dict:
     """Saved commutes that still apply: all of them, or those of homes that have not moved since."""
     from .routing import config_fingerprint, routes_match
@@ -60,10 +88,9 @@ def state(store):
     config = load_config(store.workspace)
     listings = store.review_listings()
     routes = current_routes(listings, config, _saved_routes(store))
-    rankings = []
-    if routes.get("results"):
-        from .routing import rank_listings
-        rankings = rank_listings(listings, config.get("people", []), routes)
+    from .routing import rank_listings
+    # With nothing timed yet every home is listed as not timed, never as one that passes.
+    rankings = rank_listings(listings, config.get("people", []), routes) if routes.get("results") or commute_asked(config) else []
     rank_by_id = {str(r["listing_id"]): r for r in rankings if isinstance(r, dict)}
     for listing in listings:
         listing["search"] = assess(listing, config.get("search", {}), rank_by_id.get(str(listing["id"])))
@@ -77,6 +104,7 @@ def state(store):
         "config": config,
         "routes": routes,
         "rankings": rankings,
+        "commute_problem": _commute_problem(store, config, routes) if rankings else None,
         "scored": scored,
         "weight_presets": WEIGHT_PRESETS,
         "pipeline_stages": list(PIPELINE_STAGES),
@@ -205,27 +233,53 @@ MIN_TIMED = 60
 
 
 def route(store, only_new=False, progress=None):
-    """Time every home, or with ``only_new`` just those without a saved commute that rent and size have not ruled out."""
+    """Time every home, or with ``only_new`` just those without a saved commute that rent and size have not ruled out.
+
+    A home whose request failed counts as not timed, so every later run asks again.
+    """
     from . import routing
     config = load_config(store.workspace)
+    problem = store.workspace / "commute-problem.json"
+    try:
+        payload = _time_homes(store, config, only_new, progress)
+    except Exception as exc:
+        _write_private(problem, {"at": datetime.now(timezone.utc).isoformat(), "config_fingerprint": routing.config_fingerprint(config),
+                                 "message": f"Commutes could not be timed: {exc}"})
+        raise
+    # The app may have changed a workplace while this ran. Then these times answer an old question, so they are not saved.
+    if routing.config_fingerprint(load_config(store.workspace)) != routing.config_fingerprint(config):
+        return {**payload, "saved": False,
+                "warnings": [*(payload.get("warnings") or []), "The search changed while commutes were being timed, so these times were not saved. Run it again."]}
+    _write_private(store.workspace / "routes.json", payload)
+    problem.unlink(missing_ok=True)
+    return payload
+
+
+def _time_homes(store, config, only_new, progress):
+    from . import routing
     listings = store.listings()
     kept, asked = [], listings
     if only_new and not (config.get("routing") or {}).get("listing_ids"):
         saved = _saved_routes(store)
         if saved.get("preference_fingerprint") == routing._preference_fingerprint(config):
             kept = current_routes(listings, config, saved).get("results") or []
-        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept}) if r["complete"]}
-        kept = [r for r in kept if str(r["listing_id"]) in complete]
+        failed = {str(r["listing_id"]) for r in kept if r.get("unavailable_reason") == "routing_request_failed"}
+        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept})
+                    if not r["untimed_people"]} - failed
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
         fits = {str(row["id"]): assess(row, config.get("search", {}))["eligible"] for row in asked}
         asked.sort(key=lambda row: not fits[str(row["id"])])
         asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
+        again = {str(row["id"]) for row in asked}
+        kept = [r for r in kept if str(r["listing_id"]) not in again]
         if kept and not asked:
             payload = {**saved, "results": kept}
         else:
             payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
             payload["results"] = kept + payload["results"]
+            if any(r.get("mode") == "transit" and r.get("available") and not r.get("on_foot") for r in kept):  # The timetable is fine.
+                payload["warnings"] = [w for w in payload.get("warnings") or [] if w != routing.NO_TIMETABLE]
         payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
         valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
         payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
@@ -236,12 +290,6 @@ def route(store, only_new=False, progress=None):
         payload = routing.compute_routes(listings, config, store.workspace / "routing", progress=progress)
     timed = {str(r["listing_id"]) for r in payload["results"]}
     payload["origins"] = {key: value for key, value in _origins(listings).items() if key in timed}
-    path = store.workspace / "routes.json"
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
-    if os.name == "posix":
-        temp.chmod(0o600)
-    temp.replace(path)
     return payload
 
 

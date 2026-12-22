@@ -11,6 +11,8 @@ import pytest
 
 from housing import cli, find, reach, routing
 from housing.config import default_config, load_config, save_config
+from housing.ranking import score_all
+from housing.routing import rank_listings
 from housing.server import Handler
 from housing.store import Store
 
@@ -93,9 +95,9 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     store, lines = Store(tmp_path), []
     result = find.run_find(store, ASK, lambda stage, status, message: lines.append((stage, status, message)))
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
-    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "income_restricted": 0}
+    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "untimed": 0, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
-    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False}]
+    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed"}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
     config = load_config(tmp_path)
     assert config["search"]["residents"] == 3 and config["search"]["max_rent"] == 3300
@@ -161,10 +163,14 @@ def test_saved_commutes_survive_a_new_untimed_home(tmp_path, world):
 
 
 def test_one_person_over_their_limit_fails_a_home_even_if_another_trip_is_unknown():
-    value = {"config": {"people": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]}, "listings": [{"id": "x"}],
-             "scored": [{"listing_id": "x", "eligible": True, "excluded": [], "needs_check": ["commute"], "score": 50}],
-             "rankings": [{"listing_id": "x", "people": [{"person_id": "a", "worst_leg_minutes": 66.0, "max_minutes": 35},
-                                                         {"person_id": "b", "worst_leg_minutes": None}]}]}
+    people = [{"id": i, "name": i.upper(), "modes": ["bike"], "max_minutes": 35, "destinations": [{"id": "w"}]} for i in "ab"]
+    value = {"config": {"people": people}, "listings": [{"id": "x"}],
+             "scored": [], "rankings": rank_listings([{"id": "x"}], people, {"results": [
+                 {"listing_id": "x", "person_id": "a", "destination_id": "w", "mode": "bike", "outbound_minutes": 66.0, "return_minutes": 60.0,
+                  "roundtrip_valid": True},
+                 {"listing_id": "x", "person_id": "b", "destination_id": "w", "mode": "bike", "outbound_minutes": None, "return_minutes": None,
+                  "roundtrip_valid": False, "unavailable_reason": "routing_request_failed"}]})}
+    value["scored"] = score_all(value["listings"], value["config"], value["rankings"])
     row, = find.home_rows(value)
     assert row["passes"] is False and row["over_limits"] == ["commute"] and row["commutes"][0]["over"]
 
@@ -353,3 +359,110 @@ def test_income_limited_homes_come_after_open_ones_unless_asked_for(tmp_path, wo
     assert load_config(tmp_path)["search"]["income_restricted"] == "exclude"
     with pytest.raises(ValueError, match="include, flag or exclude"):
         order(income_restricted="maybe")
+
+
+def _timed(asked, minutes):
+    return {"results": [{"listing_id": row["id"], "person_id": "alex", "destination_id": "work", "mode": mode, "outbound_minutes": value, "return_minutes": value,
+                         "roundtrip_valid": value is not None, "available": value is not None, "unavailable_reason": None if value is not None else "routing_request_failed"}
+                        for row in asked for mode, value in minutes.items()], "warnings": []}
+
+
+@pytest.fixture
+def commuter(tmp_path, monkeypatch):
+    """Three homes, one person with transit or bike and a 35 minute cap, and a router that can be told what to answer."""
+    store = Store(tmp_path)
+    config = default_config("Austin, TX")
+    config["people"] = [{"id": "alex", "name": "Alex", "modes": ["transit", "bike"], "max_minutes": 35,
+                         "destinations": [{"id": "work", "name": "Work", "lat": 30.2, "lon": -97.7, "days_per_week": 5}]}]
+    save_config(tmp_path, config)
+    store.import_rows(rows([{"id": str(n), "address": f"{n} Invented St, Austin, TX", "rent": 1000, "bedrooms": 1, "lat": 30.3 + n / 100, "lon": -97.7} for n in range(3)]))
+    router = {"minutes": {"transit": 22.0, "bike": 55.0}, "asked": []}
+
+    def compute(asked, config, *_, **__):
+        router["asked"].append(len(asked))
+        if router["minutes"] is None:
+            raise routing.RoutingError("commute times are unavailable right now: router.example did not answer (HTTP 503)")
+        return {**_timed(asked, router["minutes"]), "config_fingerprint": routing.config_fingerprint(config),
+                "preference_fingerprint": routing._preference_fingerprint(config)}
+
+    monkeypatch.setattr(routing, "compute_routes", compute)
+    return store, router
+
+
+def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
+    store, router = commuter
+    router["minutes"] = {"transit": None, "bike": 55.0}
+    cli.route(store, only_new=True)
+    value = cli.state(store)
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "untimed": 3}
+    assert "did not answer for 3 homes" in value["commute_problem"]
+    router["minutes"] = {"transit": 22.0, "bike": 55.0}
+    cli.route(store, only_new=True)
+    value = cli.state(store)
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "untimed": 0} and value["commute_problem"] is None
+    cli.route(store, only_new=True)
+    assert router["asked"] == [3, 3]  # Nothing is asked twice once it is known.
+
+
+def test_a_total_outage_passes_nothing_and_is_still_explained_after_a_reload(commuter):
+    store, router = commuter
+    router["minutes"] = None
+    with pytest.raises(routing.RoutingError):
+        cli.route(store, only_new=True)
+    value = cli.state(Store(store.workspace))
+    assert value["search_summary"]["matching"] == 0 and value["search_summary"]["untimed"] == 3
+    assert "HTTP 503" in value["commute_problem"]
+    assert not any(item["passes"] or item["tier"] in ("contact_now", "strong_next") for item in value["scored"])
+    router["minutes"] = {"transit": 22.0, "bike": 55.0}
+    cli.route(store)
+    assert cli.state(store)["commute_problem"] is None
+
+
+def test_a_slow_run_does_not_overwrite_the_commutes_of_a_changed_search(commuter, monkeypatch):
+    store, router = commuter
+    slow = routing.compute_routes
+
+    def changed_meanwhile(asked, config, *a, **k):
+        fresh = load_config(store.workspace)
+        fresh["people"][0]["destinations"][0]["lat"] = 30.25
+        save_config(store.workspace, fresh)
+        monkeypatch.setattr(routing, "compute_routes", slow)
+        cli.route(store)
+        return slow(asked, config, *a, **k)
+
+    monkeypatch.setattr(routing, "compute_routes", changed_meanwhile)
+    result = cli.route(store)
+    assert result["saved"] is False and "changed while" in result["warnings"][-1]
+    assert cli.state(store)["routes"].get("status") != "stale" and find.tally(find.home_rows(cli.state(store)))["passing"] == 3
+
+
+def test_homes_without_a_time_rank_below_timed_ones_and_never_pass(commuter):
+    store, _ = commuter
+    cli.route(store, only_new=True)
+    store.import_rows(rows([{"id": "bargain", "address": "Austin, TX", "title": "Cheap", "rent": 400, "bedrooms": 1, "bathrooms": 2, "sqft": 900}]))
+    ranked = find.home_rows(cli.state(store))
+    assert ranked[-1]["id"] == "fake:bargain" and ranked[-1]["untimed"] and not ranked[-1]["passes"]
+
+
+def test_only_people_whose_workplace_was_found_share_the_rent(tmp_path, world, monkeypatch):
+    store, real = Store(tmp_path), find.locate
+
+    def locate(place, *a):
+        if "Nowhere" in place:
+            raise ValueError("No match for that address")
+        return real(place, *a)
+
+    monkeypatch.setattr(find, "locate", locate)
+    find.run_find(store, {"city": "Austin, TX", "beds": 1, "budget": 1500, "work": ["Alex: 500 W 2nd St, 35 min, transit"]})
+    result = find.run_find(store, {"work": ["Kim: Nowhere Plaza, 30 min, transit"]})
+    assert result["search"]["residents"] == 1 and result["search"]["max_rent"] == 1500 and "not counted" in " ".join(result["problems"])
+    assert find.run_find(store, {})["search"]["max_rent"] == 1500
+
+
+def test_the_first_form_can_set_and_clear_a_move_in_date(tmp_path, world):
+    store = Store(tmp_path)
+    late = {"id": "late", "address": "4 Invented St, Austin, TX", "rent": 2000, "bedrooms": 3, "bathrooms": 2, "available_date": "2027-08-01", "lat": 30.3, "lon": -97.74}
+    world["homes"] = [HOMES[0], late]
+    result = find.run_find(store, {**ASK, "move_in": "2027-01-31"})
+    assert "fake:late" not in {r["id"] for r in result["top"]}
+    assert "move_in_date" not in {k for k, v in find.run_find(store, {"move_in": ""})["search"].items() if v}

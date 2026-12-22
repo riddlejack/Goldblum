@@ -27,16 +27,40 @@
     return Number(value.toFixed(digits));
   }
 
-  /* A home's trips with any edited caps applied: the same rows, with over_cap worked out again. */
+  /* routing.settle: where one person stands. A trip over the cap settles nothing while a faster mode is unanswered. */
+  function settle(person, cap) {
+    const p = { ...person, max_minutes: cap };
+    const part = p.partial;
+    if (part) {
+      const settled = num(part.settled_worst);
+      const pending = num(part.pending_worst);
+      const over = cap !== null && settled !== null && settled > cap;
+      p.complete = !part.no_trip && !part.missing && !(cap !== null && pending !== null && pending > cap);
+      for (const key of ["best_mode", "daily_minutes", "weekly_minutes", "worst_leg_minutes", "bad_day_leg_minutes"]) p[key] = p.complete ? part[key] : null;
+      if (over && !p.complete) p.worst_leg_minutes = settled;
+      p.status = part.no_trip ? "no_trip" : over ? "over" : p.complete ? "timed" : "unknown";
+    } else {
+      const worst = num(p.worst_leg_minutes);
+      p.complete = person.complete !== false;
+      p.status = p.complete ? (cap !== null && worst !== null && worst > cap ? "over" : "timed") : "unknown";
+    }
+    p.over_cap = p.status === "over";
+    return p;
+  }
+
+  /* A home's trips with any edited caps applied: the same rows, with where everyone stands worked out again. */
   function withCaps(ranking, caps) {
     if (!ranking) return null;
     const people = (ranking.people || []).map((p) => {
       const cap = caps && caps[p.person_id] !== undefined ? caps[p.person_id] : num(p.max_minutes);
-      const worst = num(p.worst_leg_minutes);
-      return { ...p, max_minutes: cap, over_cap: Boolean(p.complete && cap !== null && worst !== null && worst > cap) };
+      return settle(p, cap);
     });
-    const over = people.filter((p) => p.over_cap).map((p) => p.person_id);
-    return { ...ranking, people, over_cap_people: over, over_cap_count: over.length };
+    const who = (status) => people.filter((p) => p.status === status).map((p) => p.person_id);
+    const over = who("over");
+    return {
+      ...ranking, people, complete: people.length > 0 && people.every((p) => p.complete),
+      over_cap_people: over, over_cap_count: over.length, no_trip_people: who("no_trip"), untimed_people: who("unknown"),
+    };
   }
 
   /* ranking._commute_people: one row per person whose trips are all timed. */
@@ -105,15 +129,15 @@
     return Object.fromEntries(ids.map((id) => [id, shares[id] / 100]));
   }
 
-  /* search.assess for the commute: a known trip over its cap rules a home out even while another trip is unknown. */
+  /* search.assess for the commute: a trip too long, or none at all, rules a home out even while another is unknown. */
   function assess(base, ranking) {
     const excluded = (base.excluded || []).filter((f) => f !== "commute");
     const needs = (base.needs_check || []).filter((f) => f !== "commute");
     if (ranking) {
-      if (ranking.over_cap_count > 0) excluded.push("commute");
+      if (ranking.over_cap_count > 0 || (ranking.no_trip_people || []).length) excluded.push("commute");
       else if (!ranking.complete) needs.push("commute");
     }
-    return { excluded, needs_check: needs, eligible: !excluded.length };
+    return { excluded, needs_check: needs, eligible: !excluded.length, passes: !excluded.length && !needs.includes("commute") };
   }
 
   function household(config) {
@@ -156,6 +180,7 @@
     let suggested = "watch";
     if (pipeline.stage === "dropped" || (listing.annotation || {}).status === "rejected" || pipeline.live_status === "unavailable") suggested = "ruled_out";
     else if (!verdict.eligible) suggested = score >= 42 ? "watch" : "ruled_out";
+    else if (!verdict.passes) suggested = "watch";
     else if (score >= 76 && (!stats || stats.over_cap_count === 0)) suggested = "contact_now";
     else if (score >= 62) suggested = "strong_next";
     if (base.price_flag && (suggested === "contact_now" || suggested === "strong_next")) suggested = "watch";
@@ -194,9 +219,12 @@
       item.commute = ranking;
       return item;
     });
+    // Homes that pass, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
+    const group = (x) => (x.passes || ((x.listing.pipeline || {}).tier || "auto") !== "auto" ? 0 : x.eligible ? 1 : 2);
     out.sort((a, b) =>
       Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
       || Number(a.held) - Number(b.held)
+      || group(a) - group(b)
       || (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
       || Number(b.eligible) - Number(a.eligible)
       || b.score - a.score
@@ -216,7 +244,7 @@
   function stretch(homes, personId) {
     const gaps = [];
     for (const item of homes) {
-      if (item.excluded.length !== 1 || item.excluded[0] !== "commute") continue;
+      if (item.excluded.length !== 1 || item.excluded[0] !== "commute" || item.commute.complete === false) continue;
       const over = item.commute.people.filter((p) => p.over_cap);
       if (over.length === 1 && String(over[0].person_id) === String(personId)) gaps.push(over[0].worst_leg_minutes - over[0].max_minutes);
     }

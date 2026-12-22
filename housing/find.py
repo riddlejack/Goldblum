@@ -9,6 +9,7 @@ from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from . import cli
+from .adverts import ROOM_TAG
 from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import _fmt_money
@@ -249,6 +250,8 @@ def save_brief(store, ask: dict) -> tuple[dict, list[str]]:
             search[key] = _number(ask[name], label)
     if ask.get("move_in"):
         search["move_in_date"] = str(ask["move_in"])
+    elif ask.get("move_in") == "":  # The form was sent with the date cleared.
+        search.pop("move_in_date", None)
     for key, name in (("pets_required", "pets"), ("parking_required", "parking")):
         if ask.get(name) is not None:
             search[key] = bool(ask[name])
@@ -260,9 +263,8 @@ def save_brief(store, ask: dict) -> tuple[dict, list[str]]:
     if ask.get("people") not in (None, ""):
         search["residents"] = int(_number(ask["people"], "People"))
     else:
-        search["residents"] = min(20, max(int(had or 0), len(named), int(search.get("min_bedrooms") or 1) if not had else 1))
-        if not had and search["residents"] > max(1, len(named)):
-            notes.append(f"Splitting the rent {search['residents']} ways, one person per bedroom. Use --people to change that.")
+        search["residents"], note = _split_between(search, had, len(named))
+        notes += note
     budget, total = _number(ask.get("budget"), "Budget"), _number(ask.get("max_rent"), "Maximum rent")
     if budget is not None:
         search["budget_per_person"], search["max_rent"] = budget, total
@@ -284,6 +286,14 @@ def save_brief(store, ask: dict) -> tuple[dict, list[str]]:
     cli.setup(store, city, search, timezone=ask.get("timezone") or (config["timezone"] if keep else facts["timezone"]),
               currency=ask.get("currency") or (config["currency"] if keep else facts["currency"]))
     return load_config(store.workspace), notes
+
+
+def _split_between(search: dict, had, people: int) -> tuple[int, list[str]]:
+    """How many people share the rent when nobody said: everyone with a workplace, or at first one per bedroom."""
+    count = min(20, max(int(had or 0), people, int(search.get("min_bedrooms") or 1) if not had else 1))
+    if not had and count > max(1, people):
+        return count, [f"Splitting the rent {count} ways, one person per bedroom. Use --people to change that."]
+    return count, []
 
 
 def describe_brief(config: dict) -> str:
@@ -331,10 +341,6 @@ def limits_text(person: dict) -> str:
     return (f"up to {cap:g} min" if cap else "no time limit") + " by " + " or ".join(modes)
 
 
-def _too_long(person: dict) -> bool:
-    return person.get("worst_leg_minutes") is not None and person.get("max_minutes") is not None and person["worst_leg_minutes"] > person["max_minutes"]
-
-
 def home_rows(value: dict) -> list[dict]:
     """Ranked homes in the shape printed by find, sent by watch and returned by --json. No workplace details."""
     config = value["config"]
@@ -348,21 +354,19 @@ def home_rows(value: dict) -> list[dict]:
             continue
         timed = commutes.get(str(scored["listing_id"])) or {}
         over, unknown = list(scored.get("excluded") or []), list(scored.get("needs_check") or [])
-        # One person over their limit settles it, even if somebody else's trip could not be timed.
-        if any(p.get("over_cap") or _too_long(p) for p in timed.get("people", [])):
-            over += [] if "commute" in over else ["commute"]
-            unknown = [x for x in unknown if x != "commute"]
         rows.append({
-            "id": listing["id"], "rank": scored.get("rank"), "score": scored.get("score"), "passes": not over,
+            "id": listing["id"], "rank": scored.get("rank"), "score": scored.get("score"), "passes": bool(scored.get("passes")),
+            "untimed": bool(scored.get("eligible")) and not scored.get("passes"),
             "title": listing.get("title"), "address": listing.get("address"), "url": listing.get("url"), "source": listing.get("source"),
             "currency": config.get("currency", "USD"), "rent_each": scored.get("cost_per_person"),
             "rent_total": scored.get("effective_monthly_cost"),
             "bedrooms": listing.get("bedrooms"), "bathrooms": listing.get("bathrooms"),
             "commutes": [
                 {"name": names.get(p["person_id"], p["person_id"]), "minutes": round(p["worst_leg_minutes"]) if p.get("worst_leg_minutes") is not None else None,
-                 "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")) or _too_long(p)}
+                 "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")),
+                 "status": p.get("status")}
                 for p in timed.get("people", [])
-            ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False} for name in names.values()],
+            ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False, "status": "unknown"} for name in names.values()],
             "over_limits": over, "unknown": unknown, "flags": listing_flags(listing), "income_restricted": income_restricted(listing),
             "reasons": list(scored.get("reasons") or []), "warnings": list(scored.get("warnings") or []),
             "also_on": [{"id": c.get("listing_id"), "source": c.get("source"), "url": c.get("url")} for c in scored.get("also_on") or []],
@@ -372,6 +376,17 @@ def home_rows(value: dict) -> list[dict]:
                          or (listing.get("pipeline") or {}).get("live_status") == "unavailable",
         })
     return rows
+
+
+def tally(rows: list[dict]) -> dict:
+    """The counts that find, watch and the app all report. One home on two sites counts once."""
+    homes = [r for r in rows if not r["copy_of"]]
+    return {"homes": len(homes), "passing": sum(r["passes"] and not r["ruled_out"] for r in homes),
+            "untimed": sum(r["untimed"] and not r["ruled_out"] for r in homes)}
+
+
+def not_timed_yet(count: int) -> str:
+    return f"{count:,} more {'has' if count == 1 else 'have'} no commute time yet"
 
 
 def repost_key(home: dict) -> str | None:
@@ -480,6 +495,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
     ask["work"] = [parse_work(w) for w in work]
     problems = []
     progress("brief", "running", "Saving your search ...")
+    had = ((saved_search(store) or {}).get("search") or {}).get("residents")
     config, notes = save_brief(store, ask)
     progress("brief", "done", describe_brief(config))
     for note in notes:
@@ -492,7 +508,8 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
             spot = locate(item["place"], store, config)
         except ValueError as exc:
             who = item["name"] or "Someone"
-            problems.append(f"{who}'s commute was not saved: {exc}")
+            problems.append(f"{who}'s commute was not saved, and they are not counted in the rent: {exc}" if ask.get("people") in (None, "")
+                            else f"{who}'s commute was not saved: {exc}")
             progress("workplaces", "warning", problems[-1])
             matched.append({"name": item["name"], "place": item["place"], "matched": None, "error": str(exc)})
             continue
@@ -500,6 +517,17 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
         matched.append({"name": person["name"], "place": item["place"], "matched": spot["matched"], "lat": spot["lat"], "lon": spot["lon"],
                         "provider": spot["provider"], "cap": person.get("max_minutes"), "modes": person["modes"]})
         progress("workplaces", "running", f"{person['name']}: {spot['matched']} ({limits_text(person)})")
+    if ask.get("people") in (None, "") and any(m["matched"] is None for m in matched):
+        # The brief counted everyone who was named. Only people whose workplace was found share the rent.
+        search = config["search"]
+        search["residents"], note = _split_between(search, had, len(config["people"]))
+        if ask.get("max_rent") in (None, "") and search.get("budget_per_person"):
+            search["max_rent"] = search["budget_per_person"] * search["residents"]
+        progress("workplaces", "note", describe_brief(config))
+        for text in note:
+            if text not in notes:
+                notes.append(text)
+                progress("brief", "note", text)
     routing = config.setdefault("routing", {"engine": "transitous"})
     if any("drive" in p["modes"] for p in config["people"]):
         routing["drive_enabled"] = True
@@ -519,12 +547,13 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
     rows = home_rows(value)
     homes = [r for r in rows if not r["copy_of"]]  # One home on two sites counts once.
     passing = [r for r in homes if r["passes"] and not r["ruled_out"]]
-    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} pass every known limit")
+    untimed = tally(rows)["untimed"]
+    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} pass every known limit" + (f"; {not_timed_yet(untimed)}" if untimed else ""))
     top, shown = [], set()
     after = config["search"].get("income_restricted") != "include"
-    passing.sort(key=lambda r: ("Room in a shared home" in r["flags"], after and r["income_restricted"],
-                                any(c["minutes"] is None for c in r["commutes"])))  # Whole homes open to everybody, known commutes first.
-    for row in passing or [r for r in homes if not r["ruled_out"]]:
+    passing.sort(key=lambda r: (ROOM_TAG in r["flags"], after and r["income_restricted"]))  # Whole homes open to everybody first.
+    waiting = [r for r in homes if r["untimed"] and not r["ruled_out"]]
+    for row in passing + waiting if passing else [r for r in homes if not r["ruled_out"]]:
         key = repost_key(row)
         if len(top) < 10 and (key is None or key not in shown):
             top.append(row)
@@ -533,7 +562,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
         "workspace": str(store.workspace), "city": config["city"], "currency": config["currency"], "search": config["search"],
         "status": "empty" if not rows else "partial" if problems else "ok",
         "workplaces": matched, "problems": problems, "notes": notes,
-        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing),
+        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing), "untimed": untimed,
                    "income_restricted": sum(r["income_restricted"] for r in passing)},
         "top": top,
     }
@@ -573,7 +602,10 @@ def table(result: dict) -> str:
     letters = {"transit": "t", "bike": "b", "walk": "w", "drive": "d"}
     widths = [max(6, min(10, len(n))) for n in names]
     several = (result["search"].get("residents") or 1) > 1
-    lines = [f"Top {len(rows)} of {result['counts']['passing']} homes that pass every known limit" if result["counts"]["passing"]
+    shown = sum(r["passes"] for r in rows)
+    lines = [f"Top {shown} of {_plural(result['counts']['passing'], 'home')} that pass every known limit"
+             + (f", then {len(rows) - shown} with no commute time yet" if len(rows) > shown else "") if shown
+             else "No home is known to pass every limit. These come closest:" if result["counts"]["untimed"]
              else "No home passes every limit. These come closest:", ""]
     head = f"{'#':>2}  {'score':>5}  {'each' if several else 'rent':>7}  {'bd/ba':<7}" + "".join(f"  {_clip(n, w):>{w}}" for n, w in zip(names, widths)) + "  home"
     lines += [head, "-" * min(96, max(78, len(head) + 18))]
@@ -584,7 +616,7 @@ def table(result: dict) -> str:
         cells = []
         for commute, width in zip(row["commutes"], widths):
             mode = "" if not commute["mode"] else "/".join(letters.get(m, "*") for m in commute["mode"].split("/"))
-            text = "?" if commute["minutes"] is None else f"{commute['minutes']}{mode}" + ("!" if commute["over"] else "")
+            text = ("none" if commute["status"] == "no_trip" else "?") if commute["minutes"] is None else f"{commute['minutes']}{mode}" + ("!" if commute["over"] else "")
             cells.append(f"  {text:>{width}}")
         rent = "?" if row["rent_each"] is None else _fmt_money(row["rent_each"], row["currency"])
         lines.append(f"{number:>2}  {row['score']:>5}  {rent:>7}  {show(row['bedrooms']) + '/' + show(row['bathrooms']):<7}"
@@ -597,11 +629,15 @@ def table(result: dict) -> str:
         silent = [x.replace("_", " ") for x in row["unknown"] if x != "commute"]
         if silent:
             remarks.append("not stated: " + ", ".join(silent))
-        untimed = [c["name"] for c in row["commutes"] if c["minutes"] is None]
-        if untimed:
-            remarks.append("no trip found for " + ", ".join(untimed))
+        for words, status in (("no trip found for ", "no_trip"), ("not timed for ", "unknown")):
+            who = [c["name"] for c in row["commutes"] if c["status"] == status]
+            if who:
+                remarks.append(words + ", ".join(who))
         if remarks:
             lines.append(" " * 11 + "; ".join(remarks))
+    if result["counts"]["untimed"]:
+        lines += ["", f"{not_timed_yet(result['counts']['untimed'])}: the ad gives no street address, or the router did not answer. "
+                      "They are in the app, below the timed ones."]
     held = result["counts"].get("income_restricted", 0) - sum(r["income_restricted"] for r in rows)
     if held > 0:
         lines += ["", f"{_plural(held, 'more home')} within your limits {'has' if held == 1 else 'have'} income limits or a waiting list. "

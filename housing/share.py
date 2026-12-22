@@ -98,6 +98,7 @@ def render_share_html(
 
     source_names = {s.get("id"): s.get("name") for s in config.get("sources") or []}
     cards_html: list[str] = []
+    notes_shown = False
     for item in shown:
         row = by_id.get(item["listing_id"], {})
         pipe = row.get("pipeline") or {}
@@ -131,7 +132,7 @@ def render_share_html(
                     spare = round(cap - worst)
                     note = "at the cap" if spare <= 0 else f"{spare} min spare"
                 else:
-                    note = mode
+                    note = mode if known else "no trip found" if p_res.get("status") == "no_trip" else "not timed"
                 lines.append(
                     f'<div class="leg" data-band="{band or "none"}"><span class="who">{label}</span>'
                     f'{_meter(worst if known else None, cap, scale, band)}'
@@ -159,13 +160,17 @@ def render_share_html(
             else ""
         )
         also_html = ""
-        if item["also_on"]:
+        elsewhere = [copy for copy in item["also_on"] if copy["source"] != row.get("source")]
+        reposts = len(item["also_on"]) - len(elsewhere)
+        if elsewhere:
             copies = []
-            for copy in item["also_on"]:
+            for copy in elsewhere:
                 rent = copy["rent"] if copy["rent"] is not None else copy["effective_monthly_cost"]
                 text = escape(source_names.get(copy["source"]) or str(copy["source"] or "another site")) + (f" {_fmt_money(rent, currency)}" if rent is not None else "")
                 copies.append(f'<a href="{escape(copy["url"])}" target="_blank" rel="noopener noreferrer">{text}</a>' if copy["url"] else text)
             also_html = f'<p class="also">Also on {", ".join(copies)}</p>'
+        if reposts:
+            also_html += f'<p class="also">Posted {reposts + 1} times on {escape(source_names.get(row.get("source")) or str(row.get("source") or "this site"))}</p>'
         flag_html = f'<p class="warn">{escape(item["price_flag"]["note"])}</p>' if item["price_flag"] else ""
         bad_days = [
             f'{escape(person_labels.get(str(p.get("person_id")), "Person"))} {round(p["bad_day_leg_minutes"])}'
@@ -176,6 +181,7 @@ def render_share_html(
             commute_html = commute_html.removesuffix("</div>") + f'<div class="bad">Bad day: {", ".join(bad_days)} min</div></div>'
         note_html = ""
         if include_notes and (row.get("annotation") or {}).get("note"):
+            notes_shown = True
             note_html = f'<p class="note">Note: {escape(str(row["annotation"]["note"]))}</p>'
         tour = pipe.get("tour_time")
         stage = str(pipe.get("stage") or "found")
@@ -205,6 +211,8 @@ def render_share_html(
           <p class="status"><b>{escape(tier_label)}</b>{f" · {stage_words}" if stage_words else ""}</p>
         </article>""")
 
+    left_out = ("Where everyone works is left out. Private notes on these homes are included." if notes_shown
+                else "Where everyone works and any private notes are left out.")
     body = "".join(cards_html) if cards_html else '<p class="empty">No active listings in this shortlist yet.</p>'
     budget_line = f" · {_fmt_money(budget_each, currency)} each" if budget_each else ""
     return f"""<!doctype html>
@@ -291,7 +299,7 @@ def render_share_html(
   <main>
     <header>
       <h1>{escape(city)} shortlist</h1>
-      <p class="sub">{len(shown)} {"apartment" if len(shown) == 1 else "apartments"} still in the running{budget_line}. Where everyone works and any private notes are left out.</p>
+      <p class="sub">{len(shown)} {"apartment" if len(shown) == 1 else "apartments"} still in the running{budget_line}. {left_out}</p>
       <p class="key">Each bar runs to that person’s commute cap, or to the budget each: the dark tick. Amber is within 10% of it, red is past it.</p>
     </header>
     <div class="head-row" aria-hidden="true"><span>Rank</span><span>Apartment</span><span>Worst commute against each cap</span><span>Rent each against budget</span></div>

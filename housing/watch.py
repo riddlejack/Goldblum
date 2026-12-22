@@ -7,12 +7,13 @@ import math
 import os
 import re
 import time
+from http.client import HTTPException
 from urllib import error, request
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from . import __version__, cli
 from .config import load_config
-from .find import _plural, gather, home_rows, repost_key
+from .find import _plural, gather, home_rows, not_timed_yet, repost_key, tally
 from .ranking import _fmt_money
 from .store import now
 
@@ -65,7 +66,14 @@ def describe_home(event: dict) -> str:
 
 def notify_target(url: str) -> tuple[str, str]:
     """Return (service, address), accepting ntfy://host/topic for a self-hosted ntfy server."""
-    parts = urlsplit(url.strip())
+    url = url.strip()
+    if not url.isascii() or not url.isprintable() or " " in url:
+        raise ValueError("The --notify address has a space or an unusual character in it. Copy it again; the address is not repeated here because it is a secret.")
+    try:
+        parts = urlsplit(url)
+        parts.port
+    except ValueError:  # Python's own message would quote the address.
+        raise ValueError("The --notify address is not a valid link") from None
     if parts.scheme in ("ntfy", "ntfys"):
         path = parts.path.strip("/")
         # ntfy://topic means ntfy.sh, ntfy://host/topic any other server.
@@ -117,7 +125,7 @@ def send(url: str, title: str, text: str, events: list[dict] | None = None) -> N
             response.read(64 * 1024)
     except error.HTTPError as exc:
         raise RuntimeError(f"{service} refused the message (HTTP {exc.code})") from None
-    except (error.URLError, TimeoutError, OSError):
+    except (error.URLError, HTTPException, ValueError, OSError):
         raise RuntimeError(f"{service} could not be reached") from None
 
 
@@ -146,7 +154,7 @@ def verdict(home: dict) -> bool | None:
     if home["over_limits"] or home["ruled_out"]:
         return False
     unknown = set(home["unknown"])
-    if home["rent_each"] is None or "commute" in unknown or "bedrooms" in unknown or any(c["minutes"] is None for c in home["commutes"]):
+    if home["rent_each"] is None or not home["passes"] or "bedrooms" in unknown:
         return None
     return True
 
@@ -163,7 +171,9 @@ def compare(memory: dict, homes: list[dict], sources_ok: set[str], configured: s
         saved = memory["homes"].get(home["id"])
         passes, cost, key = verdict(home), home["rent_total"], repost_key(home)
         baseline = first_run or (home["source"] in configured and home["source"] not in known)
-        if saved is None and baseline:
+        if saved is None and baseline and home["untimed"]:  # Not judged yet, so it is not old news either.
+            memory["homes"][home["id"]] = {"low": cost, "state": "waiting"}
+        elif saved is None and baseline:
             memory["homes"][home["id"]] = {"low": cost, "state": "seen"}
             if key:
                 seen_keys.add(key)
@@ -220,12 +230,17 @@ def check(store, notify: str | None, say) -> dict:
     if first and configured and not outcome["sources_ok"]:
         say("No source answered, so there is nothing to compare with yet. The next run starts the watch.")
         return {"homes": len(homes), "events": [], "sent": 0, "baseline": False}
+    if first and value.get("commute_problem") and not any(c["minutes"] is not None for h in homes for c in h["commutes"]):
+        say(f"{value['commute_problem']} There is nothing to compare with yet. The next run starts the watch.")
+        return {"homes": len(homes), "events": [], "sent": 0, "baseline": False}
     events = compare(memory, homes, outcome["sources_ok"], configured)
     if first:
         memory["started_at"] = now()
     _write(path, memory)
-    passing = sum(verdict(h) is True for h in homes)
-    summary = f"{_plural(len(homes), 'home')} known, {passing} passing every limit"
+    counts = tally(homes)
+    summary = f"{counts['passing']:,} of {_plural(counts['homes'], 'home')} pass every limit"
+    if counts["untimed"]:
+        summary += f", {not_timed_yet(counts['untimed'])}"
     if first:
         say(f"Watching from here: {summary}. You will hear about new ones and price drops.")
         return {"homes": len(homes), "events": [], "sent": 0, "baseline": True}

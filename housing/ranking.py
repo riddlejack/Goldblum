@@ -306,6 +306,11 @@ def score_listing(
                 for pid in cstats["over_cap_people"]
             )
             warnings.append(f"Over commute cap for {over}")
+    elif isinstance(commute_rank, dict):
+        names = {str(p.get("id")): str(p.get("name") or p.get("id")) for p in people}
+        for heading, key in (("No trip found for", "no_trip_people"), ("Over commute cap for", "over_cap_people")):
+            if commute_rank.get(key):
+                warnings.append(f"{heading} " + ", ".join(names.get(str(pid), str(pid)) for pid in commute_rank[key]))
 
     if baths is not None and residents >= 2 and float(baths) >= residents:
         reasons.append(f"{baths:g} baths for {residents} people")
@@ -330,6 +335,8 @@ def score_listing(
         suggested_tier = "ruled_out"
     elif not sieve["eligible"]:
         suggested_tier = "watch" if rounded_score >= 42 else "ruled_out"
+    elif not sieve["passes"]:  # Nobody should chase a home before its commute is known.
+        suggested_tier = "watch"
     elif rounded_score >= 76 and (cstats is None or cstats["over_cap_count"] == 0):
         suggested_tier = "contact_now"
     elif rounded_score >= 62:
@@ -348,6 +355,7 @@ def score_listing(
         # Homes not everybody can rent rank after the ones anybody can, unless the search or the person says otherwise.
         "held": income_restricted(listing) and search.get("income_restricted") != "include" and explicit_tier == "auto",
         "eligible": sieve["eligible"],
+        "passes": sieve["passes"],
         "excluded": sieve["excluded"],
         "needs_check": sieve["needs_check"],
         "effective_monthly_cost": eff_cost,
@@ -628,10 +636,13 @@ def score_all(
                 item["tier"] = "watch"
             item["suggested_tier"] = "watch"
     tier_order = {"contact_now": 0, "strong_next": 1, "watch": 2, "ruled_out": 3}
+    chosen = {ident for ident, row in rows.items() if ((row.get("pipeline") or {}).get("tier") or "auto") != "auto"}
     scored.sort(
         key=lambda item: (
             item["tier"] == "ruled_out",
             item["held"],
+            # Homes that pass, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
+            0 if item["passes"] or item["listing_id"] in chosen else 1 if item["eligible"] else 2,
             tier_order.get(item["tier"], 2),
             not item["eligible"],
             -item["score"],

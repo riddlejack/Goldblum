@@ -31,13 +31,17 @@ def cases(store):
     """The demo homes scored by Python after each kind of change a slider makes in the browser."""
     saved = state(store)
 
-    def case(name, *, weights="balanced", caps=None, hour=None, unknown=(), limited=()):
+    def case(name, *, weights="balanced", caps=None, hour=None, unknown=(), limited=(), broken=None):
         start = copy.deepcopy(saved)
         for row in start["listings"]:
             if row["id"] in limited:
                 row["amenities"] = [*(row.get("amenities") or []), "Income-restricted"]
         start["config"]["search"]["value_of_time_per_hour"] = hour
         start["routes"]["results"] = [r for r in start["routes"]["results"] if (r["listing_id"], r["person_id"]) not in unknown]
+        for r in start["routes"]["results"]:
+            reason = (broken or {}).get((r["listing_id"], r["person_id"], r["mode"])) or (broken or {}).get((r["listing_id"], r["person_id"], "*"))
+            if reason:
+                r.update(outbound_minutes=None, return_minutes=None, roundtrip_valid=False, unavailable_reason=reason)
         config = start["config"]
         start["rankings"] = rank_listings(start["listings"], config["people"], start["routes"])
         start["scored"] = score_all(start["listings"], config, start["rankings"])
@@ -47,10 +51,16 @@ def cases(store):
         after = rank_listings(start["listings"], edited["people"], start["routes"])
         weights = WEIGHT_PRESETS[weights] if isinstance(weights, str) else weights
         start.pop("routes")
-        return {"name": name, "state": start, "weights": weights, "caps": caps or {},
+        standing = {r["listing_id"]: [p["status"] for p in r["people"]] for r in after}
+        if broken:
+            assert {"timed", "over", "no_trip", "unknown"} <= {s for row in standing.values() for s in row}, standing
+        return {"name": name, "standing": standing, "state": start, "weights": weights, "caps": caps or {},
                 "expected": score_all(start["listings"], edited, after, weights=weights)}
 
     first, second = saved["listings"][0]["id"], saved["listings"][1]["id"]
+    failed, none = "routing_request_failed", "route_not_found"
+    broken = {(row["id"], person, "transit"): failed for row in saved["listings"][2:9] for person in ("riley", "sam")}
+    broken |= {(first, "riley", "*"): none, (second, "sam", "*"): failed}
     return [
         case("as saved"),
         *(case(f"preset {name}", weights=name) for name in WEIGHT_PRESETS),
@@ -58,6 +68,9 @@ def cases(store):
         case("loose caps and a priced hour", caps={"riley": 60, "sam": 75}, hour=15.5),
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
         case("income limits", limited={first, second}),
+        case("a busy router, one trip that does not exist", broken=broken),
+        case("a busy router and looser caps", caps={"riley": 90, "sam": 12}, broken=broken),
+        case("a busy router and tighter caps", caps={"riley": 15, "morgan": 9, "sam": 9}, broken=broken),
         case("one trip unknown", caps={"riley": 10}, unknown={(first, "sam"), (second, "riley"), (second, "sam")}),
     ]
 
@@ -151,3 +164,20 @@ def test_share_page_shows_one_row_per_home_with_its_other_sites(tmp_path):
     assert "Also on example-portal $3,750, example-craigslist $3,690" in html
     assert "Bad day: Person 1 46" in html
     assert html.count("Check this price") == 1  # Said once, in full
+
+
+def test_a_shared_file_says_what_it_leaves_out(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    store.annotate(state(store)["scored"][0]["listing_id"], "shortlist", "Ask about the boiler")
+    current = state(store)
+    args = current["listings"], current["config"], current["rankings"]
+    without, included = render_share_html(*args), render_share_html(*args, include_notes=True)
+    assert "any private notes are left out" in without and "boiler" not in without
+    assert "Private notes on these homes are included" in included and "notes are left out" not in included and "boiler" in included
+
+
+def test_the_first_form_asks_for_an_optional_move_in_date():
+    html = (ROOT / "housing/web/index.html").read_text(encoding="utf-8")
+    form = html[html.index('id="start-form"'):html.index("</form>", html.index('id="start-form"'))]
+    assert 'id="start-move-in" type="date">' in form and "Move in by (optional)" in form

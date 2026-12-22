@@ -8,9 +8,12 @@ from housing.store import Store
 
 
 def home(ident, rent=1000, source="s", **extra):
-    return {"id": ident, "source": source, "title": "Invented flat", "address": f"{ident} Invented St", "url": f"https://homes.example/{ident}",
+    row = {"id": ident, "source": source, "title": "Invented flat", "address": f"{ident} Invented St", "url": f"https://homes.example/{ident}",
             "currency": "USD", "rent_each": rent, "rent_total": rent * 2, "bedrooms": 2, "bathrooms": 1, "score": 70, "over_limits": [],
             "unknown": [], "ruled_out": False, "also_on": [], "copy_of": None, "commutes": [{"name": "Alex", "minutes": 20, "mode": "bike", "cap": 30, "over": False}], **extra}
+    row["passes"] = not row["over_limits"] and "commute" not in row["unknown"]
+    row["untimed"] = not row["over_limits"] and not row["passes"]
+    return row
 
 
 @pytest.fixture
@@ -135,3 +138,34 @@ def test_intervals_are_polite_and_a_bad_round_does_not_end_the_watch(tmp_path, m
     with pytest.raises(KeyboardInterrupt):
         watch.watch(Store(tmp_path), "30m", None, say=said.append)
     assert len(rounds) == 2 and naps == [1800, 1800] and any("wifi dropped" in line for line in said)
+
+
+def test_a_home_without_a_commute_time_is_not_old_news(round_of):
+    waiting = dict(unknown=["commute"], commutes=[{"name": "Alex", "minutes": None, "mode": None, "cap": 30, "over": False, "status": "unknown"}])
+    assert round_of([home("1"), home("2", **waiting)]) == []  # The first run, with the router half down.
+    assert round_of([home("1"), home("2", **waiting), home("3", **waiting)]) == []
+    (title, text), = round_of([home("1"), home("2"), home("3")])
+    assert title == "2 new homes" and "2 Invented St" in text and "3 Invented St" in text
+    assert round_of([home("1"), home("2"), home("3")]) == []
+
+
+@pytest.mark.parametrize("address", [
+    "https://hooks.slack.example/services/T0/B0/SECRET key", "https://hooks.slack.example/SECRET\u00e9", "https://hooks.slack.example/SECRET\nx", "https://[SECRET/x",
+    "https://hooks.slack.example:SECRET/x",
+])
+def test_a_bad_address_is_refused_without_repeating_it(address):
+    for call in (lambda: watch.notify_target(address), lambda: watch.send(address, "t", "x")):
+        with pytest.raises(ValueError) as caught:
+            call()
+        assert "SECRET" not in str(caught.value) and caught.value.__cause__ is None
+
+
+def test_any_http_failure_stays_generic(monkeypatch):
+    class Broken:
+        def open(self, *a, **k):
+            raise watch.HTTPException("https://x.example/SECRET")
+
+    monkeypatch.setattr(watch.request, "build_opener", lambda *a: Broken())
+    with pytest.raises(RuntimeError) as caught:
+        watch.send("https://x.example/SECRET", "t", "x")
+    assert "SECRET" not in str(caught.value)

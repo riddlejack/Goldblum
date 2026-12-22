@@ -817,3 +817,41 @@ def test_automatic_date_skips_holidays_and_does_not_expire_saved_routes(tmp_path
     assert routing.routes_match(_homes(1), config, payload)
     again = routing.compute_routes(_homes(1), config, tmp_path)
     assert again["cache"]["hit"] is False and again["results"][0]["date"] == "2027-01-12"
+
+
+def _rows(home, **modes):
+    """One person's answers for one home: minutes, or why there are none."""
+    return [{"listing_id": home, "person_id": "a", "destination_id": "w", "mode": mode, "outbound_minutes": value if isinstance(value, (int, float)) else None,
+             "return_minutes": value if isinstance(value, (int, float)) else None, "roundtrip_valid": isinstance(value, (int, float)),
+             "unavailable_reason": value if isinstance(value, str) else None} for mode, value in modes.items()]
+
+
+def _standing(results, modes, cap=35, home="h"):
+    people = [{"id": "a", "modes": list(modes), "max_minutes": cap, "destinations": [{"id": "w"}]}]
+    return routing.rank_listings([{"id": home}], people, {"results": results})[0]["people"][0]
+
+
+@pytest.mark.parametrize("answers,status", [
+    ({"transit": 22, "bike": 55}, "timed"),
+    ({"transit": 50, "bike": 55}, "over"),
+    ({"transit": "routing_request_failed", "bike": 55}, "unknown"),
+    ({"transit": "routing_request_failed", "bike": 20}, "timed"),
+    ({"transit": "route_not_found", "bike": 55}, "over"),
+    ({"transit": "route_not_found", "bike": "route_not_found"}, "no_trip"),
+    ({"transit": "listing_coordinates_missing", "bike": "listing_coordinates_missing"}, "unknown"),
+    ({}, "unknown"),
+])
+def test_where_a_person_stands_when_the_router_knows_the_workplace(answers, status):
+    others = _rows("other", transit=10, bike=10)
+    person = _standing(_rows("h", **answers) + others, ("transit", "bike"))
+    assert person["status"] == status and person["over_cap"] is (status == "over")
+    assert (person["worst_leg_minutes"] is None) is (status in ("unknown", "no_trip"))
+
+
+def test_no_timetable_for_a_workplace_is_not_the_same_as_no_trip():
+    far, near = _rows("h", transit="route_not_found", walk="route_not_found"), _rows("near", walk=12)
+    on_foot = [{**_rows("near", transit=12)[0], "on_foot": True}]
+    assert _standing(far + near, ("walk", "transit"))["status"] == "unknown"
+    assert _standing(far + near + on_foot, ("walk", "transit"))["status"] == "unknown"  # Walking there is no sign of a bus.
+    assert _standing(far + near + _rows("near", transit=12), ("walk", "transit"))["status"] == "unknown"  # Rows saved before on_foot.
+    assert _standing(far + near + _rows("near", transit=9), ("walk", "transit"))["status"] == "no_trip"

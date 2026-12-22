@@ -69,6 +69,9 @@ class RoutingError(RuntimeError):
     """Raised when a real route computation cannot be completed safely."""
 
 
+NO_TIMETABLE = "No public transport was found for any home. The timetable may not cover this place or date."
+
+
 def _json_hash(value: Any) -> str:
     encoded = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -1001,18 +1004,19 @@ def _execute_motis(
                 rows.append({**row, "minutes": None, "failed": True})
                 continue
             minutes = bad_day = found.get(mode)
+            on_foot = False
             if mode == "transit":
                 transit_asked += 1
                 transit_found += minutes is not None
                 walk = found.get("walk")
                 bad_day = found.get("bad_day")
                 if walk is not None and (minutes is None or walk < minutes):
-                    minutes = walk
+                    minutes, on_foot = walk, True
                 if walk is not None and (bad_day is None or walk < bad_day):
                     bad_day = walk
             elif mode == "drive":
                 bad_day = None  # Free-flow speeds say nothing about traffic.
-            rows.append({**row, "minutes": minutes, "bad_day_minutes": bad_day})
+            rows.append({**row, "minutes": minutes, "bad_day_minutes": bad_day, "on_foot": on_foot})
     if failed and failed == len(rows):
         raise RoutingError(
             "commute times are unavailable right now: " + "; ".join(server.errors or ["no answer"])
@@ -1024,9 +1028,7 @@ def _execute_motis(
             "The rest are saved; run it again to fill the gaps."
         )
     if transit_asked and not transit_found:
-        warnings.append(
-            "No public transport was found for any home. The timetable may not cover this place or date."
-        )
+        warnings.append(NO_TIMETABLE)
     return rows, {
         "endpoint": server.base,
         "matrix_revision": matrix.REVISION,
@@ -1188,6 +1190,7 @@ def compute_routes(
     times: dict[tuple[str, str, str, str], float] = {}
     bad_days: dict[tuple[str, str, str, str], float] = {}
     failures: set[tuple[str, str, str, str]] = set()
+    on_foot: set[tuple[str, str, str, str]] = set()
     for row in matrix_rows:
         row_key = (row["job_id"], row["direction"], row["from_id"], row["to_id"])
         if row.get("failed"):
@@ -1196,6 +1199,8 @@ def compute_routes(
         if value is None or value < 0:
             continue
         times[row_key] = value
+        if row.get("on_foot"):
+            on_foot.add(row_key)
         bad_day = _finite_number(row.get("bad_day_minutes"))
         if bad_day is not None:
             bad_days[row_key] = max(value, bad_day)
@@ -1213,6 +1218,7 @@ def compute_routes(
                 bad_outbound: float | None = None
                 bad_return: float | None = None
                 reason: str | None = None
+                walked = False
                 if not listing["coordinate"]:
                     reason = "listing_coordinates_missing"
                 elif not destination["coordinate"]:
@@ -1243,6 +1249,7 @@ def compute_routes(
                             outbound += parking
                         if returned is not None:
                             returned += parking
+                    walked = all(leg in on_foot for leg in (outbound_leg, return_leg) if leg in times)
                     if outbound_leg in failures or return_leg in failures:
                         reason = "routing_request_failed"
                     elif outbound is None and returned is None:
@@ -1280,6 +1287,8 @@ def compute_routes(
                     "available": roundtrip_valid,
                     "roundtrip_valid": roundtrip_valid,
                     "unavailable_reason": reason,
+                    # The fastest way with public transport is to walk, so this row says nothing about the timetable.
+                    "on_foot": bool(walked and (outbound is not None or returned is not None)),
                     "days_per_week": destination["days_per_week"],
                     "daily_minutes": _round_minutes(daily),
                     "weekly_minutes": _round_minutes(weekly),
@@ -1360,6 +1369,76 @@ def compute_routes(
     return payload
 
 
+def _modes_with_answers(results: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+    """The (person, destination, mode) combinations the router found at least one trip for, from any home.
+
+    A home without a trip is only out of reach if the router knows how to get to that workplace at all.
+    A transit row that is really a walk is not a sign of a timetable.
+    """
+    walks = {
+        (str(r.get("listing_id")), str(r.get("person_id")), str(r.get("destination_id"))): (r.get("outbound_minutes"), r.get("return_minutes"))
+        for r in results if isinstance(r, dict) and str(r.get("mode", "")).lower() == "walk"
+    }
+    found = set()
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        times = (r.get("outbound_minutes"), r.get("return_minutes"))
+        if all(_finite_number(value) is None for value in times):
+            continue
+        person, destination, mode = str(r.get("person_id")), str(r.get("destination_id")), str(r.get("mode", "")).lower()
+        if mode == "transit":
+            walked = r.get("on_foot")
+            if walked is None:  # Saved before rows said so.
+                walked = walks.get((str(r.get("listing_id")), person, destination)) == times
+            if walked:
+                continue
+        found.add((person, destination, mode))
+    return found
+
+
+def _unanswered(rows: list[dict[str, Any]], key: tuple[str, str], modes: Iterable[str], answers: set[tuple[str, str, str]]) -> bool:
+    """Whether some allowed mode might still have a trip we do not know about: it failed, was never asked, or has no timetable."""
+    asked = [r for r in rows if str(r.get("mode", "")).lower() in modes and r.get("unavailable_reason") != "drive_requires_explicit_opt_in"]
+    if not asked:
+        return True
+    for r in asked:
+        mode, reason = str(r.get("mode", "")).lower(), str(r.get("unavailable_reason") or "")
+        if reason == "routing_request_failed" or reason.endswith("coordinates_missing"):
+            return True
+        if reason == "route_not_found" and (*key, mode) not in answers and (mode != "walk" or len(asked) == 1):
+            return True
+    return False
+
+
+def settle(person: dict[str, Any]) -> dict[str, Any]:
+    """Decide where one person stands from ``max_minutes`` and what is known. rank.js repeats this for edited caps.
+
+    ``status`` is "timed" (within the cap, or no cap), "over", "no_trip" (the router knows this workplace and found no
+    way there) or "unknown" (a request failed, the home has no location, or there is no timetable for the workplace).
+    ``partial`` is there when some answer is missing. A trip that is over the cap settles nothing while a faster mode
+    is unanswered, so such a person is unknown rather than over.
+    """
+    cap, partial = person["max_minutes"], person.get("partial")
+    if partial:
+        settled, pending = partial["settled_worst"], partial["pending_worst"]
+        over = cap is not None and settled is not None and settled > cap
+        complete = not partial["no_trip"] and not partial["missing"] and not (cap is not None and pending is not None and pending > cap)
+        for key in ("best_mode", "daily_minutes", "weekly_minutes", "worst_leg_minutes", "bad_day_leg_minutes"):
+            person[key] = partial[key] if complete else None
+        if over and not complete:
+            person["worst_leg_minutes"] = settled
+        person["status"] = "no_trip" if partial["no_trip"] else "over" if over else "timed" if complete else "unknown"
+    else:
+        complete = True
+        worst = person["worst_leg_minutes"]
+        person["status"] = "over" if cap is not None and worst is not None and worst > cap else "timed"
+    bad_day = person["bad_day_leg_minutes"]
+    person.update(complete=complete, over_cap=person["status"] == "over",
+                  bad_day_over_cap=bool(complete and cap is not None and bad_day is not None and bad_day > cap))
+    return person
+
+
 def rank_listings(
     listings: Iterable[dict[str, Any]],
     people: Iterable[dict[str, Any]],
@@ -1386,6 +1465,7 @@ def rank_listings(
         )
         route_index.setdefault(key, []).append(result)
 
+    answers = _modes_with_answers(results)
     people_rows = list(people)
     rankings: list[dict[str, Any]] = []
     for listing in listings:
@@ -1402,7 +1482,9 @@ def rank_listings(
             total_days = 0.0
             worst_leg = 0.0
             bad_day_leg: float | None = 0.0
-            complete = True
+            settled_worst: float | None = None
+            pending_worst: float | None = None
+            missing = no_trip = False
             for destination in person.get("destinations") or []:
                 destination_id = str(destination.get("id"))
                 days = _finite_number(destination.get("days_per_week", 1))
@@ -1427,6 +1509,7 @@ def rank_listings(
                     )
                     continue
                 route_rows = route_index.get((listing_id, person_id, destination_id), [])
+                pending = _unanswered(route_rows, (person_id, destination_id), mode_order, answers)
                 candidates: list[dict[str, Any]] = []
                 # A personal bicycle or car must be used in both directions so
                 # it is available for the return. Walk and transit have no such
@@ -1476,12 +1559,13 @@ def rank_listings(
                             }
                         )
                 if not candidates:
-                    complete = False
+                    missing = missing or pending
+                    no_trip = no_trip or not pending
                     missing_routes.append(
                         {
                             "person_id": person_id,
                             "destination_id": destination_id,
-                            "reason": "no_valid_roundtrip_with_allowed_modes",
+                            "reason": "not_answered" if pending else "no_valid_roundtrip_with_allowed_modes",
                         }
                     )
                     destination_summaries.append(
@@ -1518,7 +1602,12 @@ def rank_listings(
                 weekly = selected["_daily"] * days
                 total_weekly += weekly
                 total_days += days
-                worst_leg = max(worst_leg, selected["_outbound"], selected["_return"])
+                longest = max(selected["_outbound"], selected["_return"])
+                worst_leg = max(worst_leg, longest)
+                if pending:
+                    pending_worst = max(pending_worst or 0.0, longest)
+                else:
+                    settled_worst = max(settled_worst or 0.0, longest)
                 bad_days = {
                     str(result.get("mode", "")).lower(): (
                         _finite_number(result.get("outbound_bad_day_minutes")),
@@ -1559,28 +1648,23 @@ def rank_listings(
                 if destination["complete"] and destination["best_mode"] is not None
             }
             best_mode = next(iter(selected_modes)) if len(selected_modes) == 1 else "mixed" if selected_modes else None
-            over_cap = bool(complete and maximum is not None and worst_leg > maximum)
-            person_summaries.append(
-                {
-                    "person_id": person_id,
-                    "complete": complete,
-                    "best_mode": best_mode,
-                    "daily_minutes": _round_minutes(total_weekly / total_days)
-                    if complete and total_days > 0
-                    else 0.0
-                    if complete
-                    else None,
-                    "weekly_minutes": _round_minutes(total_weekly) if complete else None,
-                    "worst_leg_minutes": _round_minutes(worst_leg) if complete else None,
-                    "bad_day_leg_minutes": _round_minutes(bad_day_leg) if complete else None,
-                    "max_minutes": maximum,
-                    "over_cap": over_cap,
-                    "bad_day_over_cap": bool(
-                        complete and maximum is not None and bad_day_leg is not None and bad_day_leg > maximum
-                    ),
-                    "destinations": destination_summaries,
+            summary = {
+                "best_mode": best_mode,
+                "daily_minutes": _round_minutes(total_weekly / total_days) if total_days > 0 else 0.0,
+                "weekly_minutes": _round_minutes(total_weekly),
+                "worst_leg_minutes": _round_minutes(worst_leg),
+                "bad_day_leg_minutes": _round_minutes(bad_day_leg),
+            }
+            person_row = {"person_id": person_id, **summary, "max_minutes": maximum, "destinations": destination_summaries}
+            if missing or no_trip or pending_worst is not None:
+                person_row["partial"] = {
+                    **summary,
+                    "settled_worst": _round_minutes(settled_worst),
+                    "pending_worst": _round_minutes(pending_worst),
+                    "missing": missing,
+                    "no_trip": no_trip,
                 }
-            )
+            person_summaries.append(settle(person_row))
 
         complete = bool(person_summaries) and all(person["complete"] for person in person_summaries)
         weekly_values = [
@@ -1603,6 +1687,8 @@ def rank_listings(
                 else None,
                 "over_cap_people": over_cap_people,
                 "over_cap_count": len(over_cap_people),
+                "no_trip_people": [person["person_id"] for person in person_summaries if person["status"] == "no_trip"],
+                "untimed_people": [person["person_id"] for person in person_summaries if person["status"] == "unknown"],
             }
         )
 

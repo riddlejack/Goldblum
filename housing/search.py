@@ -178,12 +178,13 @@ def assess(row, search, commute_rank: dict | None = None):
     if search.get("income_restricted") == "exclude" and income_restricted(row):
         excluded.append("income_restricted")
     if commute_rank is not None:
-        # One known trip over its cap rules a home out, even while another person's trip is unknown.
-        if commute_rank.get("over_cap_count", 0) > 0:
+        # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
+        if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):
             excluded.append("commute")
         elif not commute_rank.get("complete"):
             unknown.append("commute")
-    return {"eligible": not excluded, "excluded": excluded, "needs_check": unknown}
+    # Eligible means nothing rules it out. It passes only once every commute asked for is timed as well.
+    return {"eligible": not excluded, "passes": not excluded and "commute" not in unknown, "excluded": excluded, "needs_check": unknown}
 
 
 def summarize(rows, search, rankings: list[dict] | None = None):
@@ -199,11 +200,12 @@ def summarize(rows, search, rankings: list[dict] | None = None):
             after_budget += 1
             if not ({"bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date", "income_restricted"} & ex):
                 after_size += 1
-                if "commute" not in ex:
+                if v["passes"]:
                     after_commute += 1
     return {
         "total": len(rows),
-        "matching": sum(v["eligible"] for v in values),
+        "matching": sum(v["passes"] for v in values),
+        "untimed": sum(v["eligible"] and not v["passes"] for v in values),
         "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
         "excluded": sum(not v["eligible"] for v in values),
         "sieve": {

@@ -204,18 +204,21 @@
   function commuteLines(item) {
     const col = el("div", "commute-col");
     const names = personNames();
-    if (!item.commute && names.size) col.append(el("p", "commute-sum", num(item.listing.lat) === null ? "No street address in the ad, so no commute" : "Commutes not timed yet"));
+    const placed = num(item.listing.lat) !== null;
+    if (!placed && names.size) col.append(el("p", "commute-sum", "No street address in the ad, so no commute"));
+    else if (!item.commute && names.size) col.append(el("p", "commute-sum", "Commutes not timed yet"));
     (item.commute && item.commute.people ? item.commute.people : []).forEach((pr) => {
       const name = names.get(String(pr.person_id)) || pr.person_id;
       const worst = num(pr.worst_leg_minutes);
       const cap = num(pr.max_minutes);
       const bad = num(pr.bad_day_leg_minutes);
-      const miss = !pr.complete || worst === null;
+      const miss = worst === null;
+      const why = pr.status === "no_trip" ? "no trip found" : "not timed";
       const band = miss ? null : capBand(worst, cap);
       const line = el("div", `commute-line${miss ? " is-miss" : ""}`);
       if (band) line.dataset.band = band;
       line.title = miss
-        ? `${name}: commute not timed`
+        ? `${name}: ${pr.status === "no_trip" ? "the router found no trip there and back, though it found trips to this workplace from other homes" : "commute not timed"}`
         : `${name}: ${Math.round(worst)} min worst leg by ${pr.best_mode || "best mode"}${cap !== null ? `, cap ${cap} min` : ""}${bad !== null ? `, ${Math.round(bad)} min on a bad day` : ""}`;
       const bar = meter(miss ? null : worst, cap, commuteScaleMax, band, "commute-meter");
       if (bad !== null && !miss && bad > worst) {
@@ -228,7 +231,7 @@
         el("span", "commute-name", name),
         bar,
         el("span", "commute-min", miss ? "—" : `${Math.round(worst)} min`),
-        el("span", "commute-note", miss ? "not timed" : commuteNote(band, worst, cap, pr.best_mode)),
+        el("span", "commute-note", miss ? why : commuteNote(band, worst, cap, pr.best_mode)),
       );
       col.append(line);
     });
@@ -367,6 +370,9 @@
       const names = personNames();
       const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${Math.round(p.worst_leg_minutes)} min)`);
       warnings.push(`Over the cap for ${over.join(", ")}`);
+    } else if (commute && (commute.no_trip_people || []).length) {
+      const names = personNames();
+      warnings.push(`No trip found for ${commute.no_trip_people.map((id) => names.get(String(id)) || id).join(", ")}`);
     } else if (commute && commute.complete) {
       const worst = Math.round(worstLeg(item));
       reasons.push(people.length > 1 ? `All ${people.length} under their caps, worst ${worst} min` : `Under the cap at ${worst} min`);
@@ -387,6 +393,12 @@
     return item.commute && item.commute.complete ? Math.max(...item.commute.people.map((p) => num(p.worst_leg_minutes) || 0)) : null;
   }
 
+  // Taken out by hand, or gone from its site
+  function isDropped(item) {
+    const pipe = item.listing.pipeline || {};
+    return pipe.stage === "dropped" || pipe.live_status === "unavailable" || (item.listing.annotation || {}).status === "rejected";
+  }
+
   const passesSpecs = (item) => !item.excluded.some((k) => k === "rent" || SPECS.includes(k));
 
   // ------------------------------------------------------------------ Load & Render All
@@ -397,6 +409,7 @@
         listings: payload.listings || [],
         config: payload.config || {},
         routes: payload.routes || {},
+        commuteProblem: payload.commute_problem || "",
         rankings: payload.rankings || [],
         scored: payload.scored || [],
         weightPresets: payload.weight_presets || {},
@@ -411,7 +424,7 @@
         liveWeights = { ...liveWeights, ...state.config.weights };
       }
       if (!compareIds.length && state.listings.length) {
-        compareIds = computeHomes().filter((x) => x.eligible && !x.price_flag && !x.held).slice(0, 3).map((x) => x.listing.id);
+        compareIds = computeHomes().filter((x) => x.passes && !x.price_flag && !x.held).slice(0, 3).map((x) => x.listing.id);
       }
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
@@ -631,28 +644,34 @@
   function renderShortlist() {
     const scored = computeHomes();
     // Update sieve numbers live (including cap slider changes!)
-    let afterBudget = 0, afterSpecs = 0, afterCommute = 0;
+    // The same counting as find.tally, so the terminal, watch and this page give one answer.
+    let afterBudget = 0, afterSpecs = 0, noTrip = 0, dropped = 0, untimed = 0, passing = 0;
     scored.forEach((item) => {
       const ex = new Set(item.excluded);
       if (!ex.has("rent")) {
         afterBudget += 1;
         if (!SPECS.some((k) => ex.has(k))) {
           afterSpecs += 1;
-          if (!ex.has("commute")) afterCommute += 1;
+          if (ex.has("commute")) noTrip += item.commute.over_cap_count ? 0 : 1;
+          else if (isDropped(item)) dropped += 1;
+          else if (item.passes) passing += 1;
+          else untimed += 1;
         }
       }
     });
     // The sieve in words: what each limit removed, in order, so the arithmetic adds up to the headline
     const headline = $("#sieve-headline");
     headline.textContent = scored.length
-      ? `${afterCommute.toLocaleString()} of ${scored.length.toLocaleString()} homes ${afterCommute === 1 ? "passes" : "pass"} every limit`
+      ? `${passing.toLocaleString()} of ${scored.length.toLocaleString()} homes ${passing === 1 ? "passes" : "pass"} every limit`
       : "No listings yet";
     const sieve = $("#sieve-line");
     sieve.replaceChildren();
     const cuts = [
       [scored.length - afterBudget, "over budget"],
       [afterBudget - afterSpecs, "short on specs"],
-      [afterSpecs - afterCommute, "over a commute cap"],
+      [afterSpecs - passing - untimed - dropped - noTrip, "over a commute cap"],
+      [noTrip, "with no trip found"],
+      [dropped, "dropped or off the market"],
     ].filter(([n]) => n > 0);
     if (scored.length && cuts.length) {
       cuts.forEach(([n, label], i) => {
@@ -663,7 +682,10 @@
       const ads = state.listings.length - scored.length;
       if (ads > 0) sieve.append(document.createTextNode(` ${ads} more ${ads === 1 ? "ad was a copy" : "ads were copies"} of ${ads === 1 ? "a home" : "homes"} already here.`));
     } else if (scored.length) {
-      sieve.textContent = "Nothing is ruled out by the budget, the specs or a commute cap.";
+      sieve.textContent = untimed ? "Nothing is ruled out by the budget or the specs." : "Nothing is ruled out by the budget, the specs or a commute cap.";
+    }
+    if (untimed) {
+      sieve.prepend(el("b", "", untimed.toLocaleString()), document.createTextNode(` more ${untimed === 1 ? "has" : "have"} no commute time yet. `));
     }
     const budgetPP = budgetEach();
     const presetLabel = { balanced: "Balanced", commute: "Commute first", space: "Space & baths", budget: "Lowest cost", custom: "your weights" }[activePreset] || "Balanced";
@@ -708,7 +730,7 @@
       const pipe = l.pipeline || {};
       const ann = l.annotation || {};
       if (hideRejected && (pipe.stage === "dropped" || ann.status === "rejected")) return false;
-      if (scope === "eligible" && !item.eligible) return false;
+      if (scope === "eligible" && (!item.eligible || isDropped(item))) return false;
       if (scope === "shortlist" && ann.status !== "shortlist" && !ACTIVE_STAGES.includes(pipe.stage)) return false;
       if (!keepUnknown && item.needs_check.length > 0) return false;
       if (src && l.source !== src && !item.also_on.some((c) => c.source === src)) return false;
@@ -718,7 +740,7 @@
       }
       return true;
     };
-    ["eligible", "all", "shortlist"].forEach((scope) => { $(`#scope-n-${scope}`).textContent = String(scored.filter((item) => inScope(item, scope)).length); });
+    ["eligible", "all", "shortlist"].forEach((scope) => { $(`#scope-n-${scope}`).textContent = String(scored.filter((item) => inScope(item, scope) && (scope !== "eligible" || item.passes)).length); });
     let visible = scored.filter((item) => inScope(item, scopeFilter));
 
     if (sortMode === "rent") visible.sort((a, b) => (a.effective_monthly_cost ?? 1e9) - (b.effective_monthly_cost ?? 1e9));
@@ -731,8 +753,15 @@
       visible.sort((a, b) => (pr[(a.listing.change || {}).kind] ?? 2) - (pr[(b.listing.change || {}).kind] ?? 2));
     }
 
+    if (scopeFilter === "eligible") visible = [...visible.filter((x) => x.passes), ...visible.filter((x) => !x.passes)]; // Not timed comes last, however it is sorted
+
     const rc = $("#route-context");
-    if (state.routes && state.routes.status === "stale") {
+    const noTimetable = ((state.routes && state.routes.warnings) || []).find((w) => /^No public transport was found/.test(w));
+    if (state.commuteProblem || (untimed && noTimetable)) {
+      rc.hidden = false;
+      rc.textContent = `${state.commuteProblem || noTimetable} Homes without a commute time are listed last and are not counted as passing.`
+        + (state.commuteProblem ? " Refresh to try again." : "");
+    } else if (state.routes && state.routes.status === "stale") {
       rc.hidden = false;
       rc.textContent = state.routes.message || "Commutes are out of date. Open Brief & sources and compute routes again.";
     } else {
@@ -754,7 +783,13 @@
     const back = held && [held.closest("[data-listing]").dataset.listing, held.dataset.key];
     visibleIds = visible.map((item) => item.listing_id);
     const rows = document.createDocumentFragment();
-    visible.slice(0, rowLimit).forEach((item) => rows.append(buildListingCard(item)));
+    visible.slice(0, rowLimit).forEach((item, i) => {
+      if (scopeFilter === "eligible" && !item.passes && (!i || visible[i - 1].passes)) {
+        const waiting = visible.length - i;
+        rows.append(el("p", "stack-divider", `${waiting.toLocaleString()} ${waiting === 1 ? "home fits" : "homes fit"} your other limits but ${waiting === 1 ? "has" : "have"} no commute time yet`));
+      }
+      rows.append(buildListingCard(item));
+    });
     stack.replaceChildren(rows);
     if (back) {
       const again = stack.querySelector(`[data-listing="${CSS.escape(back[0])}"] [data-key="${back[1]}"]`);
@@ -770,7 +805,7 @@
 
   // The four numbers an apartment hunter asks first, each pointing at the apartment that holds it
   function renderKeyNumbers(scored) {
-    const passing = scored.filter((x) => x.eligible);
+    const passing = scored.filter((x) => x.passes && !isDropped(x));
     const box = $("#keynums");
     box.replaceChildren();
     const pick = (list, value, dir) => list.filter((it) => value(it) !== null).sort((a, b) => (dir === "min" ? value(a) - value(b) : value(b) - value(a)))[0] || null;
@@ -882,11 +917,10 @@
 
   // "Also on Rentable $3,100": the same home on other sites, each with its own rent
   function alsoOn(item) {
-    const line = el("p", "card-also", "Also on ");
-    item.also_on.forEach((copy, i) => {
+    const line = el("p", "card-also");
+    const add = (copies, label) => copies.forEach((copy, i) => {
       if (i) line.append(document.createTextNode(", "));
-      const rent = num(copy.rent) ?? num(copy.effective_monthly_cost);
-      const text = `${sourceName(copy.source)}${rent !== null ? ` ${fmtMoney(rent)}` : ""}`;
+      const text = label(copy, i);
       if (!copy.url) { line.append(document.createTextNode(text)); return; }
       const link = el("a", "", text);
       link.href = copy.url;
@@ -894,6 +928,21 @@
       link.rel = "noopener noreferrer";
       line.append(link);
     });
+    const elsewhere = item.also_on.filter((c) => c.source !== item.listing.source);
+    const reposts = item.also_on.filter((c) => c.source === item.listing.source);
+    if (elsewhere.length) {
+      line.append(document.createTextNode("Also on "));
+      add(elsewhere, (copy) => {
+        const rent = num(copy.rent) ?? num(copy.effective_monthly_cost);
+        return `${sourceName(copy.source)}${rent !== null ? ` ${fmtMoney(rent)}` : ""}`;
+      });
+      if (reposts.length) line.append(document.createTextNode(". "));
+    }
+    if (reposts.length) {
+      line.append(document.createTextNode(`Posted ${reposts.length + 1} times on ${sourceName(item.listing.source)}: `));
+      add(reposts.slice(0, 5), (copy, i) => `ad ${i + 2}`);
+      if (reposts.length > 5) line.append(document.createTextNode(` and ${reposts.length - 5} more`));
+    }
     return line;
   }
 
@@ -1236,7 +1285,7 @@
 
     // the tiers from strongest to weakest: the navy, two lighter steps of it, then an empty ring
     const colors = { contact_now: "#0f2e66", strong_next: "#4a68a0", watch: "#98a3b8", ruled_out: "#ffffff" };
-    const passing = mapped.filter((x) => x.eligible);
+    const passing = mapped.filter((x) => x.passes);
     const bounds = (passing.length > 2 ? passing : mapped).map((x) => [num(x.listing.lat), num(x.listing.lon)]); // open on what passes, not on a stray ad far out
     const sidebar = $("#map-sidebar");
     sidebar.replaceChildren();
@@ -1589,7 +1638,7 @@
       active: scored.filter((x) => ["contacted", "replied"].includes((x.listing.pipeline || {}).stage)),
       ready: scored.filter((x) => {
         const stage = (x.listing.pipeline || {}).stage || "found";
-        return x.tier !== "ruled_out" && (stage === "verified" || (stage === "found" && x.eligible));
+        return x.tier !== "ruled_out" && (stage === "verified" || (stage === "found" && x.passes));
       }),
     };
 
@@ -1845,6 +1894,7 @@
     if (!$("#start-people").children.length || people.length) {
       $("#start-city").value = state.config.city || $("#start-city").value;
       [["#start-beds", search.min_bedrooms], ["#start-baths", search.min_bathrooms], ["#start-budget", search.budget_per_person]].forEach(([id, v]) => { if (num(v) !== null) $(id).value = v; });
+      if (search.move_in_date) $("#start-move-in").value = search.move_in_date;
       $("#start-people").replaceChildren();
       const rows = people.map((p) => {
         const modes = p.modes || [];
@@ -1885,6 +1935,7 @@
       beds: num($("#start-beds").value),
       baths: num($("#start-baths").value),
       budget: num($("#start-budget").value),
+      move_in: $("#start-move-in").value,
       people: rows.length,
       work: rows.filter((p) => p.place).map((p) => `${p.name}: ${p.place}${p.minutes ? `, ${Math.round(p.minutes)} min` : ""}, ${p.how}`),
     };
@@ -1960,7 +2011,7 @@
     } else {
       title.textContent = /^Stopped/.test(status.error || "") ? "Search stopped" : status.error ? "The search did not finish" : "Search finished";
       $("#run-time").textContent = "";
-      line.textContent = status.error || (result ? `${result.counts.homes.toLocaleString()} homes, ${result.counts.new.toLocaleString()} of them new. ${result.counts.passing.toLocaleString()} pass every limit.` : "");
+      line.textContent = status.error || (result ? `${result.counts.homes.toLocaleString()} homes, ${result.counts.new.toLocaleString()} of them new. ${result.counts.passing.toLocaleString()} pass every limit.${result.counts.untimed ? ` ${result.counts.untimed.toLocaleString()} more ${result.counts.untimed === 1 ? "has" : "have"} no commute time yet.` : ""}` : "");
     }
     $("#run-hint").hidden = !status.running;
 
