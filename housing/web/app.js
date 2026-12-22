@@ -51,7 +51,14 @@
   let markerLayer = null;
   let landmarkLayer = null;
   let mapReady = false;
+  let mapFitted = false;
+  let zone = null; // the commute area: {people, grid, fields, overlay}, asked for once and only when switched on
   let draftPeople = [];
+  const PAGE = 40; // rows drawn at a time: a full search holds hundreds of homes
+  let rowLimit = PAGE;
+  let mapLimit = PAGE;
+  let visibleIds = []; // the shortlist's rows in order, drawn or not
+  const demo = window.GoldblumDemo || null; // the hosted demo answers the page's requests itself
 
   function num(v) {
     if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -81,8 +88,8 @@
       return new Intl.NumberFormat(undefined, {
         style: "currency",
         currency: currencyCode(),
-        maximumFractionDigits: Number.isInteger(n) ? 0 : 0,
-      }).format(n);
+        maximumFractionDigits: 0,
+      }).format(window.GoldblumRank.round(n)); // as the shared page and the terminal round it
     } catch (_) {
       return `${currencyCode()} ${Math.round(n).toLocaleString()}`;
     }
@@ -184,9 +191,10 @@
 
 
   function commuteNote(band, worst, cap, mode) {
-    if (band === "over") return `${Math.round(worst - cap)} min over`;
+    // Counted from the whole minutes shown beside it, so "43 min" against a cap of 45 always says 2
+    if (band === "over") return Math.round(worst) > cap ? `${Math.round(Math.round(worst) - cap)} min over` : "just over";
     if (band === "tight") {
-      const spare = Math.round(cap - worst);
+      const spare = Math.round(cap - Math.round(worst));
       return spare <= 0 ? "at the cap" : `${spare} min spare`;
     }
     return mode || "";
@@ -196,26 +204,57 @@
   function commuteLines(item) {
     const col = el("div", "commute-col");
     const names = personNames();
+    if (!item.commute && names.size) col.append(el("p", "commute-sum", num(item.listing.lat) === null ? "No street address in the ad, so no commute" : "Commutes not timed yet"));
     (item.commute && item.commute.people ? item.commute.people : []).forEach((pr) => {
       const name = names.get(String(pr.person_id)) || pr.person_id;
       const worst = num(pr.worst_leg_minutes);
       const cap = num(pr.max_minutes);
+      const bad = num(pr.bad_day_leg_minutes);
       const miss = !pr.complete || worst === null;
       const band = miss ? null : capBand(worst, cap);
       const line = el("div", `commute-line${miss ? " is-miss" : ""}`);
       if (band) line.dataset.band = band;
       line.title = miss
-        ? `${name}: commute not computed`
-        : `${name}: ${Math.round(worst)} min worst leg by ${pr.best_mode || "best mode"}${cap !== null ? `, cap ${cap} min` : ""}`;
+        ? `${name}: commute not timed`
+        : `${name}: ${Math.round(worst)} min worst leg by ${pr.best_mode || "best mode"}${cap !== null ? `, cap ${cap} min` : ""}${bad !== null ? `, ${Math.round(bad)} min on a bad day` : ""}`;
+      const bar = meter(miss ? null : worst, cap, commuteScaleMax, band, "commute-meter");
+      if (bad !== null && !miss && bad > worst) {
+        const slow = el("span", "meter-slow");
+        slow.style.left = pct(worst / commuteScaleMax);
+        slow.style.width = pct(Math.min(bad, commuteScaleMax) / commuteScaleMax - worst / commuteScaleMax);
+        bar.append(slow);
+      }
       line.append(
         el("span", "commute-name", name),
-        meter(miss ? null : worst, cap, commuteScaleMax, band, "commute-meter"),
+        bar,
         el("span", "commute-min", miss ? "—" : `${Math.round(worst)} min`),
-        el("span", "commute-note", miss ? "not computed" : commuteNote(band, worst, cap, pr.best_mode)),
+        el("span", "commute-note", miss ? "not timed" : commuteNote(band, worst, cap, pr.best_mode)),
       );
       col.append(line);
     });
+    const slowest = badDays(item);
+    if (slowest) col.append(slowest);
+    if (item.commute_hours_month !== null) {
+      const several = (state.config.people || []).length > 1;
+      col.append(el("p", "commute-sum", `${Math.round(item.commute_hours_month)} hours a month of commuting${several ? " between you" : ""}`));
+    }
     return col;
+  }
+
+  // "Bad day: Riley 46, Sam 41 min": the same trips when the timing goes wrong, amber where that breaks a cap
+  function badDays(item) {
+    const names = personNames();
+    const slower = ((item.commute && item.commute.people) || []).filter((p) => p.complete && num(p.bad_day_leg_minutes) !== null && Math.round(p.bad_day_leg_minutes) > Math.round(p.worst_leg_minutes));
+    if (!slower.length) return null;
+    const line = el("p", "commute-sum", "Bad day: ");
+    line.title = "The slowest of several departures around the usual time, for the days a bus is missed";
+    slower.forEach((p, i) => {
+      const broke = !p.over_cap && num(p.max_minutes) !== null && p.bad_day_leg_minutes > p.max_minutes;
+      if (i) line.append(document.createTextNode(", "));
+      line.append(el("span", broke ? "is-tight" : "", `${names.get(String(p.person_id)) || p.person_id} ${Math.round(p.bad_day_leg_minutes)}${broke ? " (over)" : ""}`));
+    });
+    line.append(document.createTextNode(" min"));
+    return line;
   }
 
   function budgetEach() {
@@ -246,7 +285,10 @@
       const w = num(pr.worst_leg_minutes);
       if (pr.complete && w !== null) worstSeen = Math.max(worstSeen, w);
     }));
-    return Math.max(60, Math.ceil(worstSeen / 10) * 10);
+    // Past twice the longest cap every trip is simply too long, so the far tail shares the right-hand edge
+    const caps = (state.config.people || []).map((p) => num(p.max_minutes) ?? 40);
+    const useful = Math.max(60, 2 * Math.max(0, ...caps));
+    return Math.max(60, Math.ceil(Math.min(worstSeen, useful) / 20) * 20);
   }
 
   function setNotice(msg, tone) {
@@ -257,7 +299,10 @@
     else delete box.dataset.tone;
   }
 
+  const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
   async function api(path, options) {
+    if (demo) return demo.api(path, options);
     const resp = await fetch(path, options);
     const text = await resp.text();
     let data = null;
@@ -271,168 +316,74 @@
     return data;
   }
 
-  // ------------------------------------------------------------------ Client-side live scoring (supports instant weight & cap what-if sliders!)
-  function effectiveRent(row) {
-    const pre = num(row.effective_monthly_cost);
-    if (pre !== null) return pre;
-    let base = num(row.total_monthly_cost);
-    if (base === null) {
-      const r = num(row.rent);
-      if (r === null) return null;
-      base = r + (num(row.monthly_fees) || 0);
-    }
-    const conc = num(row.concession_months);
-    if (conc && conc > 0) {
-      const lease = num(row.lease_months) && num(row.lease_months) > conc ? num(row.lease_months) : 12;
-      base = (base * (lease - conc)) / lease;
-    }
-    return Math.round(base * 100) / 100;
+  // ------------------------------------------------------------------ Scores that follow the sliders (the sums are in rank.js)
+  const Rank = window.GoldblumRank;
+  const SPECS = Rank.SPEC_FIELDS;
+  let scoreCache = { key: null, state: null, homes: [] };
+
+  const hourValue = () => num(state.config?.search?.value_of_time_per_hour);
+  const nameOf = (item) => splitTitle(item.listing.title || item.listing.address || "Untitled listing")[0];
+
+  function sourceName(id) {
+    const source = (state.config.sources || []).find((s) => s.id === id);
+    return (source && source.name) || id || "another site";
   }
 
-  function commuteForListing(listingId) {
-    const raw = state.rankings.find((r) => String(r.listing_id) === String(listingId));
-    if (!raw) return null;
-    const people = (raw.people || []).map((p) => {
-      const cap = capOverrides[p.person_id] !== undefined ? capOverrides[p.person_id] : num(p.max_minutes);
-      const worst = num(p.worst_leg_minutes);
-      const over = Boolean(p.complete && cap !== null && worst !== null && worst > cap);
-      return { ...p, max_minutes: cap, over_cap: over };
-    });
-    const overPeople = people.filter((p) => p.over_cap).map((p) => p.person_id);
-    return { ...raw, people, over_cap_people: overPeople, over_cap_count: overPeople.length };
+  // One row per home, in rank order. A home listed on several sites appears once and carries its copies in also_on.
+  function computeHomes() {
+    const key = JSON.stringify([liveWeights, capOverrides, hourValue()]);
+    if (scoreCache.state === state && scoreCache.key === key) return scoreCache.homes;
+    const homes = Rank.scoreAll(state, { weights: liveWeights, caps: capOverrides }).filter((x) => x.group_lead === x.listing_id);
+    homes.forEach((item, i) => { item.rank = i + 1; Object.assign(item, explain(item)); });
+    scoreCache = { key, state, homes };
+    return homes;
   }
 
-  function clamp(v, lo = 0, hi = 100) { return Math.max(lo, Math.min(hi, v)); }
-  function desc(v, best, worst) { return worst <= best ? (v <= best ? 100 : 0) : clamp(((worst - v) / (worst - best)) * 100); }
-  function asc(v, worst, best) { return best <= worst ? (v >= best ? 100 : 0) : clamp(((v - worst) / (best - worst)) * 100); }
-
-  function computeClientScores() {
-    const serverById = new Map(state.scored.map((s) => [String(s.listing_id), s]));
+  // Why a home ranks where it does, in words, and what to check. flags holds the warnings a row doesn't already draw.
+  function explain(item) {
+    const row = item.listing;
+    const { commute, excluded, cost_per_person: each } = item;
     const search = state.config.search || {};
-    const peopleCfg = state.config.people || [];
+    const people = state.config.people || [];
     const res = residentsCount();
-    const budgetPP = num(search.budget_per_person) ?? (num(search.max_rent) !== null ? num(search.max_rent) / res : null);
-    const totalW = Object.values(liveWeights).reduce((a, b) => a + b, 0);
-
-    const out = state.listings.map((row) => {
-      const base = serverById.get(String(row.id)) || {};
-      const commute = commuteForListing(row.id);
-      const eff = effectiveRent(row);
-      const cpp = eff !== null ? Math.round((eff / res) * 100) / 100 : null;
-
-      // Re-evaluate excluded list with live cap overrides
-      const excluded = (base.excluded || []).filter((f) => f !== "commute");
-      if (commute && commute.complete && commute.over_cap_count > 0) excluded.push("commute");
-      const eligible = excluded.length === 0;
-
-      // Components
-      let rentScore = null;
-      if (cpp !== null) {
-        rentScore = budgetPP && budgetPP > 0 ? Math.round(desc(cpp, budgetPP * 0.72, budgetPP * 1.35)) : Math.round(desc(cpp, 800, 2400));
-      }
-      let commuteScore = null;
-      if (commute && commute.complete) {
-        const oneWays = commute.people.map((p) => (num(p.daily_minutes) ? num(p.daily_minutes) / 2 : num(p.worst_leg_minutes))).filter((x) => x !== null);
-        const worsts = commute.people.map((p) => num(p.worst_leg_minutes)).filter((x) => x !== null);
-        const caps = commute.people.map((p) => num(p.max_minutes)).filter((x) => x !== null);
-        if (oneWays.length) {
-          const avg = oneWays.reduce((a, b) => a + b, 0) / oneWays.length;
-          const worst = Math.max(...worsts);
-          const spread = oneWays.length > 1 ? Math.max(...oneWays) - Math.min(...oneWays) : 0;
-          const cap = Math.max(15, caps.length ? Math.min(...caps) : 40);
-          let rawC = desc(avg, cap * 0.25, cap * 1.65) * 0.5 + desc(worst, cap * 0.35, cap * 1.75) * 0.35 + desc(spread, 0, Math.max(24, cap * 0.75)) * 0.15;
-          if (commute.over_cap_count > 0) rawC = Math.max(0, rawC - 20 * commute.over_cap_count);
-          commuteScore = Math.round(clamp(rawC));
-        }
-      }
-      const components = {
-        rent: rentScore,
-        commute: commuteScore,
-        bathrooms: base.components ? base.components.bathrooms : null,
-        space: base.components ? base.components.space : null,
-        evidence: base.components ? base.components.evidence : 65,
-      };
-      const knownW = Object.keys(liveWeights).reduce((acc, k) => (components[k] !== null && components[k] !== undefined ? acc + liveWeights[k] : acc), 0);
-      const knownAvg = knownW > 0 ? Object.keys(liveWeights).reduce((acc, k) => (components[k] !== null && components[k] !== undefined ? acc + components[k] * liveWeights[k] : acc), 0) / knownW : 0;
-      const coverage = totalW > 0 ? knownW / totalW : 1;
-      let score = knownAvg * coverage + 45 * (1 - coverage);
-      if (!eligible) score = Math.max(0, score - 22 * excluded.length);
-      if ((row.pipeline || {}).live_status === "unavailable") score = Math.max(0, score - 40);
-      score = Math.round(clamp(score));
-
-      // Live reasons & warnings
-      const reasons = [];
-      const warnings = [];
-      const flags = []; // warnings a row doesn't already draw (its bars draw budget and caps, its facts the unknowns)
-      if (row.concession_months && eff !== null && num(row.rent)) {
-        const months = num(row.concession_months);
-        reasons.push(`${fmtMoney(cpp)} each after ${months} ${months === 1 ? "month" : "months"} free`);
-      } else if (cpp !== null && budgetPP !== null) {
-        const diff = budgetPP - cpp;
-        if (diff >= 50) reasons.push(`${fmtMoney(diff)} each under budget`);
-        else if (diff < 0) warnings.push(`${fmtMoney(-diff)} each over budget`);
-      }
-      if (commute && commute.complete) {
-        const worst = Math.max(...commute.people.map((p) => num(p.worst_leg_minutes) || 0));
-        if (commute.over_cap_count === 0) {
-          reasons.push(peopleCfg.length > 1 ? `All ${peopleCfg.length} under their caps, worst ${Math.round(worst)} min` : `Under the cap at ${Math.round(worst)} min`);
-        } else {
-          const names = new Map(peopleCfg.map((p) => [String(p.id), p.name || p.id]));
-          const over = commute.over_cap_people.map((id) => names.get(String(id)) || id).join(", ");
-          warnings.push(`Over the cap for ${over}, worst ${Math.round(worst)} min`);
-        }
-      }
-      if (num(row.bathrooms) !== null && res >= 2 && num(row.bathrooms) >= res) {
-        reasons.push(`${row.bathrooms} baths for ${res} people`);
-      } else if (excluded.includes("bathrooms")) {
-        warnings.push(`Only ${row.bathrooms} baths, brief asks ${search.min_bathrooms}`);
-        flags.push(warnings[warnings.length - 1]);
-      }
-      if (num(row.sqft) !== null && num(row.sqft) / res >= 420) {
-        reasons.push(`${Math.round(num(row.sqft) / res)} sq ft each`);
-      }
-      if ((row.pipeline || {}).live_status === "unavailable") { warnings.push("Flagged unavailable"); flags.push("Flagged unavailable"); }
-      const needs = base.needs_check || [];
-      if (needs.length) warnings.push(`Verify the ${needs.map((f) => FIELD_LABEL[f] || f.replace(/_/g, " ")).join(", ")}`);
-
-      const pipe = row.pipeline || {};
-      const explicitTier = pipe.tier || "auto";
-      let suggestedTier;
-      if (pipe.stage === "dropped" || (row.annotation || {}).status === "rejected" || pipe.live_status === "unavailable") suggestedTier = "ruled_out";
-      else if (!eligible) suggestedTier = score >= 42 ? "watch" : "ruled_out";
-      else if (score >= 76 && (!commute || commute.over_cap_count === 0)) suggestedTier = "contact_now";
-      else if (score >= 62) suggestedTier = "strong_next";
-      else suggestedTier = "watch";
-
-      const tier = explicitTier === "auto" ? suggestedTier : explicitTier;
-      return {
-        listing: row,
-        commute,
-        score,
-        coverage: Math.round(coverage * 100),
-        tier,
-        eligible,
-        excluded,
-        needs_check: needs,
-        effective_monthly_cost: eff,
-        cost_per_person: cpp,
-        components,
-        reasons: reasons.slice(0, 3),
-        warnings: warnings.slice(0, 3),
-        flags,
-      };
-    });
-
-    const tierOrder = { contact_now: 0, strong_next: 1, watch: 2, ruled_out: 3 };
-    out.sort((a, b) =>
-      (tierOrder[a.tier] ?? 2) - (tierOrder[b.tier] ?? 2) ||
-      (a.eligible === b.eligible ? 0 : a.eligible ? -1 : 1) ||
-      b.score - a.score ||
-      (a.cost_per_person ?? 1e9) - (b.cost_per_person ?? 1e9)
-    );
-    out.forEach((item, i) => { item.rank = i + 1; });
-    return out;
+    const budget = budgetEach();
+    const reasons = [];
+    const warnings = [];
+    const flags = [];
+    if (item.price_flag) warnings.push(item.price_flag.note);
+    if (row.concession_months && each !== null && num(row.rent)) {
+      const months = num(row.concession_months);
+      reasons.push(`${fmtMoney(each)} each after ${months} ${months === 1 ? "month" : "months"} free`);
+    } else if (each !== null && budget !== null) {
+      const diff = budget - each;
+      if (diff >= 50) reasons.push(`${fmtMoney(diff)} each under budget`);
+      else if (diff < 0) warnings.push(`${fmtMoney(-diff)} each over budget`);
+    }
+    if (commute && commute.over_cap_count > 0) {
+      const names = personNames();
+      const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${Math.round(p.worst_leg_minutes)} min)`);
+      warnings.push(`Over the cap for ${over.join(", ")}`);
+    } else if (commute && commute.complete) {
+      const worst = Math.round(worstLeg(item));
+      reasons.push(people.length > 1 ? `All ${people.length} under their caps, worst ${worst} min` : `Under the cap at ${worst} min`);
+    }
+    if (num(row.bathrooms) !== null && res >= 2 && num(row.bathrooms) >= res) reasons.push(`${row.bathrooms} baths for ${res} people`);
+    else if (excluded.includes("bathrooms")) {
+      warnings.push(`Only ${row.bathrooms} baths, brief asks ${search.min_bathrooms}`);
+      flags.push(warnings[warnings.length - 1]);
+    }
+    if (num(row.sqft) !== null && num(row.sqft) / res >= 420) reasons.push(`${Math.round(num(row.sqft) / res)} sq ft each`);
+    if ((row.pipeline || {}).live_status === "unavailable") { warnings.push("Flagged unavailable"); flags.push("Flagged unavailable"); }
+    if (item.needs_check.length) warnings.push(`Verify the ${item.needs_check.map((f) => FIELD_LABEL[f] || f.replace(/_/g, " ")).join(", ")}`);
+    return { reasons: reasons.slice(0, 3), warnings: warnings.slice(0, 4), flags };
   }
+
+  // The longest typical trip anyone makes from this home, or null while somebody's is unknown
+  function worstLeg(item) {
+    return item.commute && item.commute.complete ? Math.max(...item.commute.people.map((p) => num(p.worst_leg_minutes) || 0)) : null;
+  }
+
+  const passesSpecs = (item) => !item.excluded.some((k) => k === "rent" || SPECS.includes(k));
 
   // ------------------------------------------------------------------ Load & Render All
   async function loadState(opts = {}) {
@@ -456,7 +407,7 @@
         liveWeights = { ...liveWeights, ...state.config.weights };
       }
       if (!compareIds.length && state.listings.length) {
-        compareIds = computeClientScores().filter((x) => x.eligible).slice(0, 3).map((x) => x.listing.id);
+        compareIds = computeHomes().filter((x) => x.eligible && !x.price_flag).slice(0, 3).map((x) => x.listing.id);
       }
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
@@ -466,6 +417,8 @@
       renderSourceSelect();
       renderWeightsDrawer();
       renderCapsStrip();
+      renderHourValue();
+      renderZoneSelect();
       renderShortlist();
       renderCompare();
       renderPipeline();
@@ -476,6 +429,7 @@
       renderSourcesPanel();
       if (activeTab === "map") ensureMap();
       else if (mapReady) updateMapMarkers();
+      if (!state.config.city && !state.listings.length && !runActive && !startSkipped) openStart();
     } catch (err) {
       setNotice(`Could not load workspace: ${err.message}`, "error");
     }
@@ -502,7 +456,7 @@
     sel.replaceChildren(el("option", "", "All"));
     sel.firstChild.value = "";
     sources.forEach((s) => {
-      const o = el("option", "", s);
+      const o = el("option", "", sourceName(s));
       o.value = s;
       sel.append(o);
     });
@@ -531,7 +485,7 @@
         setRangeFill(slider);
         activePreset = "custom";
         $$("#preset-bar .choice").forEach((b) => b.setAttribute("aria-checked", "false"));
-        renderShortlist();
+        rerank();
       });
       wrap.append(head, slider);
       grid.append(wrap);
@@ -587,23 +541,56 @@
         box.classList.toggle("is-changed", v !== baseCap);
         place(v);
         $("#reset-caps-btn").hidden = false;
-        renderShortlist();
-        renderCompare();
-        if (mapReady) updateMapMarkers();
+        rerank();
       });
       plot.append(el("span", "cap-axis"), past, dots, line, range);
-      box.append(head, plot);
+      const more = el("button", "cap-stretch");
+      more.type = "button";
+      more.dataset.person = String(p.id);
+      more.hidden = true;
+      more.addEventListener("click", () => {
+        range.value = String(Math.min(max, Number(range.value) + Number(more.dataset.minutes)));
+        range.dispatchEvent(new Event("input"));
+      });
+      box.append(head, plot, more);
       items.append(box);
     });
     const axis = el("div", "cap-ticks");
     axis.setAttribute("aria-hidden", "true");
-    for (let t = 0; t <= max; t += max > 60 ? 20 : 15) {
+    const step = max > 100 ? 40 : max > 60 ? 20 : 15;
+    const marks = [];
+    for (let t = 0; t < max * 0.78; t += step) marks.push(t);
+    for (const t of [...marks, max]) {
       const tick = el("span", "", t === max ? `${t} min` : String(t));
       tick.style.left = pct(t / max);
       axis.append(tick);
     }
     items.append(axis);
     $("#reset-caps-btn").hidden = Object.keys(capOverrides).length === 0;
+  }
+
+  // Redraw at most once a frame while a slider moves
+  let frame = 0;
+  function rerank() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      renderShortlist();
+      if (activeTab === "compare") renderCompare();
+      if (activeTab === "map") updateMapMarkers();
+    });
+  }
+
+  function renderHourValue() {
+    const has = (state.config.people || []).length > 0;
+    $("#hour-sec").hidden = !has;
+    const input = $("#hour-input");
+    if (document.activeElement !== input) input.value = hourValue() ?? "";
+    try {
+      $("#hour-currency").textContent = new Intl.NumberFormat(undefined, { style: "currency", currency: currencyCode() }).formatToParts(0).find((x) => x.type === "currency").value;
+    } catch (_) { $("#hour-currency").textContent = currencyCode(); }
+    $("#sort-true").hidden = hourValue() === null;
+    if (hourValue() === null && $("#sort-select").value === "true") $("#sort-select").value = "score";
   }
 
   // Dots for every apartment that passes budget and specs, at each roommate's worst leg, coloured by their cap
@@ -619,37 +606,33 @@
         if (w !== null) pts.push({ w, cap: num(pr.max_minutes), item });
       });
       pts.sort((a, b) => a.w - b.w);
-      const placed = [];
+      const lanes = [-Infinity, -Infinity, -Infinity]; // the last dot in each of three rows, so close ones stack
       const near = commuteScaleMax / 32;
+      const dots = document.createDocumentFragment();
       pts.forEach((pt) => {
-        let level = 0;
-        while (placed.some((q) => q.level === level && Math.abs(q.w - pt.w) < near)) level += 1;
-        placed.push({ w: pt.w, level });
+        let level = lanes.findIndex((w) => pt.w - w >= near);
+        if (level < 0) level = 2;
+        lanes[level] = pt.w;
         const dot = el("span", "cap-dot");
         dot.dataset.band = capBand(pt.w, pt.cap) || "under";
         dot.style.left = pct(pt.w / commuteScaleMax);
-        dot.style.setProperty("--level", String(Math.min(level, 2)));
-        dot.title = `${splitTitle(pt.item.listing.title || pt.item.listing.address || "")[0]}: ${Math.round(pt.w)} min`;
-        box.append(dot);
+        dot.style.setProperty("--level", String(level));
+        dot.title = `${nameOf(pt.item)}: ${Math.round(pt.w)} min`;
+        dots.append(dot);
       });
+      box.append(dots);
     });
   }
 
-  function duplicateSet() {
-    const s = new Set();
-    (state.duplicateGroups || []).forEach((g) => g.forEach((id) => s.add(id)));
-    return s;
-  }
-
   function renderShortlist() {
-    const scored = computeClientScores();
+    const scored = computeHomes();
     // Update sieve numbers live (including cap slider changes!)
     let afterBudget = 0, afterSpecs = 0, afterCommute = 0;
     scored.forEach((item) => {
       const ex = new Set(item.excluded);
       if (!ex.has("rent")) {
         afterBudget += 1;
-        if (!["bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"].some((k) => ex.has(k))) {
+        if (!SPECS.some((k) => ex.has(k))) {
           afterSpecs += 1;
           if (!ex.has("commute")) afterCommute += 1;
         }
@@ -658,7 +641,7 @@
     // The sieve in words: what each limit removed, in order, so the arithmetic adds up to the headline
     const headline = $("#sieve-headline");
     headline.textContent = scored.length
-      ? `${afterCommute} of ${scored.length} apartments ${afterCommute === 1 ? "passes" : "pass"} every limit`
+      ? `${afterCommute.toLocaleString()} of ${scored.length.toLocaleString()} homes ${afterCommute === 1 ? "passes" : "pass"} every limit`
       : "No listings yet";
     const sieve = $("#sieve-line");
     sieve.replaceChildren();
@@ -673,6 +656,8 @@
         sieve.append(el("b", "", String(n)), document.createTextNode(` ${label}`));
       });
       sieve.append(document.createTextNode("."));
+      const ads = state.listings.length - scored.length;
+      if (ads > 0) sieve.append(document.createTextNode(` ${ads} more ${ads === 1 ? "ad was a copy" : "ads were copies"} of ${ads === 1 ? "a home" : "homes"} already here.`));
     } else if (scored.length) {
       sieve.textContent = "Nothing is ruled out by the budget, the specs or a commute cap.";
     }
@@ -692,8 +677,7 @@
     $$(".cap-hit").forEach((node) => {
       const pid = node.dataset.person;
       const n = scored.filter((item) => {
-        const ex = new Set(item.excluded);
-        if (["rent", "bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date"].some((k) => ex.has(k))) return false;
+        if (!passesSpecs(item)) return false;
         const pr = item.commute && (item.commute.people || []).find((x) => String(x.person_id) === pid);
         return Boolean(pr && pr.over_cap);
       }).length;
@@ -701,6 +685,13 @@
       node.classList.toggle("is-hit", n > 0);
     });
     renderCapDots(scored);
+    $$(".cap-stretch").forEach((node) => {
+      const more = Rank.stretch(scored, node.dataset.person);
+      node.hidden = !more;
+      if (!more) return;
+      node.dataset.minutes = String(more.minutes);
+      node.textContent = `${more.minutes} more minutes adds ${more.homes} ${more.homes === 1 ? "home" : "homes"}`;
+    });
 
     // Filter. Each scope's count honours the same search, source and checkboxes, so the tabs say what they hold.
     const q = $("#search-input").value.trim().toLowerCase();
@@ -716,9 +707,9 @@
       if (scope === "eligible" && !item.eligible) return false;
       if (scope === "shortlist" && ann.status !== "shortlist" && !ACTIVE_STAGES.includes(pipe.stage)) return false;
       if (!keepUnknown && item.needs_check.length > 0) return false;
-      if (src && l.source !== src) return false;
+      if (src && l.source !== src && !item.also_on.some((c) => c.source === src)) return false;
       if (q) {
-        const hay = [l.title, l.address, l.unit, l.source, ...(l.amenities || [])].filter(Boolean).join(" ").toLowerCase();
+        const hay = [l.title, l.address, l.unit, sourceName(l.source), ...item.also_on.map((c) => sourceName(c.source)), ...(l.amenities || [])].filter(Boolean).join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -727,13 +718,10 @@
     let visible = scored.filter((item) => inScope(item, scopeFilter));
 
     if (sortMode === "rent") visible.sort((a, b) => (a.effective_monthly_cost ?? 1e9) - (b.effective_monthly_cost ?? 1e9));
+    else if (sortMode === "true") visible.sort((a, b) => (a.true_monthly_cost ?? 1e9) - (b.true_monthly_cost ?? 1e9));
     else if (sortMode === "sqft") visible.sort((a, b) => (num(b.listing.sqft) ?? -1) - (num(a.listing.sqft) ?? -1));
     else if (sortMode === "commute") {
-      visible.sort((a, b) => {
-        const wa = a.commute && a.commute.complete ? Math.max(...a.commute.people.map((p) => num(p.worst_leg_minutes) || 999)) : 999;
-        const wb = b.commute && b.commute.complete ? Math.max(...b.commute.people.map((p) => num(p.worst_leg_minutes) || 999)) : 999;
-        return wa - wb;
-      });
+      visible.sort((a, b) => (worstLeg(a) ?? 999) - (worstLeg(b) ?? 999));
     } else if (sortMode === "newest") {
       const pr = { new: 0, changed: 1, unchanged: 2 };
       visible.sort((a, b) => (pr[(a.listing.change || {}).kind] ?? 2) - (pr[(b.listing.change || {}).kind] ?? 2));
@@ -748,17 +736,30 @@
     }
     $("#caps-note").textContent = Object.keys(capOverrides).length
       ? "A preview: these caps aren’t saved. Set them for good under Brief & sources."
-      : "Each dot is an apartment that passes budget and specs, at that person’s worst leg. Drag a cap to try it.";
+      : "Each dot is a home that passes budget and specs, at that person’s longest trip. Drag a cap to try it.";
 
     const activeCount = state.listings.filter((l) => ACTIVE_STAGES.includes((l.pipeline || {}).stage)).length;
+    $("#top-refresh-btn").disabled = runActive;
     $("#pipeline-count").textContent = String(activeCount);
     $("#compare-count").textContent = String(compareIds.length);
     $("#ledger").classList.toggle("is-empty", visible.length === 0);
 
+    // Redrawing replaces the button that was just pressed, so put the keyboard back on its successor
     const stack = $("#listing-stack");
-    stack.replaceChildren();
-    const dupIds = duplicateSet();
-    visible.forEach((item) => stack.append(buildListingCard(item, dupIds.has(item.listing.id))));
+    const held = stack.contains(document.activeElement) && document.activeElement.dataset.key ? document.activeElement : null;
+    const back = held && [held.closest("[data-listing]").dataset.listing, held.dataset.key];
+    visibleIds = visible.map((item) => item.listing_id);
+    const rows = document.createDocumentFragment();
+    visible.slice(0, rowLimit).forEach((item) => rows.append(buildListingCard(item)));
+    stack.replaceChildren(rows);
+    if (back) {
+      const again = stack.querySelector(`[data-listing="${CSS.escape(back[0])}"] [data-key="${back[1]}"]`);
+      if (again) again.focus({ preventScroll: true });
+    }
+    const left = visible.length - rowLimit;
+    $("#more-rows").hidden = left <= 0;
+    $("#more-note").textContent = `Showing ${Math.min(rowLimit, visible.length)} of ${visible.length.toLocaleString()}`;
+    $("#more-btn").textContent = `Show ${Math.min(PAGE, Math.max(left, 0))} more`;
     $("#empty-state").hidden = visible.length > 0;
     if (!visible.length) renderEmptyState(scored, inScope);
   }
@@ -768,17 +769,15 @@
     const passing = scored.filter((x) => x.eligible);
     const box = $("#keynums");
     box.replaceChildren();
-    const nameOf = (it) => splitTitle(it.listing.title || it.listing.address || "Untitled")[0];
-    const worstOf = (it) => (it.commute && it.commute.complete ? Math.max(...it.commute.people.map((p) => num(p.worst_leg_minutes) || 0)) : null);
     const pick = (list, value, dir) => list.filter((it) => value(it) !== null).sort((a, b) => (dir === "min" ? value(a) - value(b) : value(b) - value(a)))[0] || null;
     const res = residentsCount();
-    const cheapest = pick(passing, (it) => it.cost_per_person, "min");
-    const quickest = pick(passing, worstOf, "min");
+    const cheapest = pick(passing.filter((it) => !it.price_flag), (it) => it.cost_per_person, "min");
+    const quickest = pick(passing, worstLeg, "min");
     const roomiest = pick(passing, (it) => (num(it.listing.sqft) !== null ? num(it.listing.sqft) / res : null), "max");
     const tours = scored.filter((it) => (it.listing.pipeline || {}).tour_time && (it.listing.pipeline || {}).stage === "tour_booked");
     const cells = [
       ["Lowest passing rent", cheapest ? `${fmtMoney(cheapest.cost_per_person)}` : "—", cheapest ? " each" : "", cheapest],
-      ["Shortest worst commute", quickest ? `${Math.round(worstOf(quickest))}` : "—", quickest ? " min" : "", quickest],
+      ["Shortest worst commute", quickest ? `${Math.round(worstLeg(quickest))}` : "—", quickest ? " min" : "", quickest],
       ["Most room each", roomiest ? `${Math.round(num(roomiest.listing.sqft) / res).toLocaleString()}` : "—", roomiest ? " sq ft" : "", roomiest],
       ["Next tour", tours.length ? tours[0].listing.pipeline.tour_time : "None booked", "", tours[0] || null],
     ];
@@ -792,18 +791,23 @@
       const v = el("span", `keynum-value${it ? "" : " is-none"}`);
       v.append(document.createTextNode(value));
       if (unit) v.append(el("span", "keynum-unit", unit));
-      cell.append(el("span", "keynum-label", label), v, el("span", "keynum-sub", it ? nameOf(it) : "Book one in a row’s details"));
+      cell.append(el("span", "keynum-label", label), v, el("span", "keynum-sub", it ? nameOf(it) : label === "Next tour" ? "Book one in a row’s details" : "Not known yet"));
       box.append(cell);
     });
   }
 
   function focusCard(id) {
-    let card = document.querySelector(`[data-listing="${CSS.escape(id)}"]`);
-    if (!card) {
+    if (!visibleIds.includes(id)) {
+      $("#search-input").value = "";
+      $("#source-select").value = "";
       setScope("all");
       renderShortlist();
-      card = document.querySelector(`[data-listing="${CSS.escape(id)}"]`);
     }
+    if (visibleIds.indexOf(id) >= rowLimit) {
+      rowLimit = visibleIds.indexOf(id) + 1;
+      renderShortlist();
+    }
+    const card = document.querySelector(`[data-listing="${CSS.escape(id)}"]`);
     if (!card) return;
     card.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
     card.classList.remove("is-flash");
@@ -829,8 +833,9 @@
     };
     if (!scored.length) {
       title.textContent = "No listings yet";
-      msg.textContent = "Add a property manager or a rental board under Brief & sources and run a collection, or import a JSON file of listings.";
-      button("Open brief & sources", "btn-ink", () => switchTab("brief"));
+      msg.textContent = "Say what you need and where everyone works, and Goldblum looks through the rental sites for you. You can also add a local property manager or import a file of listings.";
+      button("Start a search", "btn-ink", openStart);
+      button("Open brief & sources", "btn-quiet", () => switchTab("brief"));
       return;
     }
     const names = personNames();
@@ -871,7 +876,24 @@
     if (scopeFilter !== "all") button("Show all listings", "btn-ink", showAll);
   }
 
-  function buildListingCard(item, isDup) {
+  // "Also on Rentable $3,100": the same home on other sites, each with its own rent
+  function alsoOn(item) {
+    const line = el("p", "card-also", "Also on ");
+    item.also_on.forEach((copy, i) => {
+      if (i) line.append(document.createTextNode(", "));
+      const rent = num(copy.rent) ?? num(copy.effective_monthly_cost);
+      const text = `${sourceName(copy.source)}${rent !== null ? ` ${fmtMoney(rent)}` : ""}`;
+      if (!copy.url) { line.append(document.createTextNode(text)); return; }
+      const link = el("a", "", text);
+      link.href = copy.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      line.append(link);
+    });
+    return line;
+  }
+
+  function buildListingCard(item) {
     const l = item.listing;
     const pipe = l.pipeline || {};
     const card = el("article", "listing-card");
@@ -892,12 +914,10 @@
     title.append(el("span", "card-name", name));
     if (hood) title.append(el("span", "hood", hood));
     body.append(title);
-    const addrParts = [l.address, l.unit ? `Unit ${l.unit}` : null, l.source ? `via ${l.source}` : null, isDup ? "also on another source" : null].filter(Boolean);
-    if (addrParts.length) {
-      const addr = el("p", "card-addr", addrParts.join(" · "));
-      if (isDup) addr.title = "The same unit is listed on more than one source. The copies stay separate so you can compare their rent and concessions.";
-      body.append(addr);
-    }
+    const street = String(l.address || "").split(",")[0].trim().toLowerCase();
+    const addrParts = [street && name.toLowerCase().startsWith(street) ? null : l.address, l.unit ? `Unit ${String(l.unit).replace(/^(unit|apt\.?|#)\s*/i, "")}` : null, l.source ? `via ${sourceName(l.source)}` : null].filter(Boolean);
+    if (addrParts.length) body.append(el("p", "card-addr", addrParts.join(" · ")));
+    if (item.also_on.length) body.append(alsoOn(item));
 
     // The facts; one the listing doesn't give is said in amber, so it's checked on the tour
     const needs = new Set(item.needs_check);
@@ -916,6 +936,16 @@
     if (l.parking === true) spec("Parking");
     body.append(specs);
     if (item.flags.length) body.append(el("p", "card-flags", item.flags.join(" · ")));
+    if (item.price_flag) body.append(el("p", "card-flags", item.price_flag.note));
+    if (item.beaten_by) {
+      const line = el("p", "card-beaten", `Better on this list: ${item.beaten_by.sentence} `);
+      const go = el("button", "text-btn", "Show it");
+      go.type = "button";
+      go.dataset.key = "beaten";
+      go.addEventListener("click", () => focusCard(String(item.beaten_by.listing_id)));
+      line.append(go);
+      body.append(line);
+    }
 
     // Rent each against the budget each
     const priceCol = el("div", "price-col");
@@ -934,6 +964,11 @@
       }
     }
     priceCol.append(rentMeter(item.cost_per_person));
+    if (item.true_monthly_cost !== null) {
+      const real = el("div", "price-sub price-true", `${fmtMoney(item.true_monthly_cost)}/mo with commuting`);
+      real.title = `${fmtMoney(item.effective_monthly_cost)} rent plus ${Math.round(item.commute_hours_month)} hours a month at ${fmtMoney(hourValue())} an hour`;
+      priceCol.append(real);
+    }
 
     mainRow.append(rankCol, body, commuteLines(item), priceCol);
     card.append(mainRow);
@@ -947,6 +982,7 @@
     const cmpBox = document.createElement("input");
     cmpBox.type = "checkbox";
     cmpBox.checked = isCompared;
+    cmpBox.dataset.key = "compare";
     cmpBox.setAttribute("aria-label", `Compare ${name}`);
     cmpBox.addEventListener("change", () => {
       if (!cmpBox.checked) compareIds = compareIds.filter((id) => id !== l.id);
@@ -964,6 +1000,8 @@
     const isExpanded = expandedIds.has(l.id);
     const detBtn = el("button", "text-btn", isExpanded ? "Hide details" : "Details");
     detBtn.type = "button";
+    detBtn.dataset.key = "details";
+    detBtn.setAttribute("aria-label", `${isExpanded ? "Hide details of" : "Details of"} ${name}`);
     detBtn.setAttribute("aria-expanded", String(isExpanded));
     detBtn.addEventListener("click", () => {
       if (expandedIds.has(l.id)) expandedIds.delete(l.id);
@@ -1011,7 +1049,7 @@
     if (item.commute && item.commute.people && item.commute.people.length) {
       left.append(el("h4", "", "Commutes both ways"));
       const tbl = el("table", "commute-table");
-      tbl.innerHTML = "<thead><tr><th>Person</th><th>Mode</th><th>Out / back</th><th>A week</th><th>Cap</th></tr></thead>";
+      tbl.innerHTML = "<thead><tr><th>Person</th><th>Mode</th><th>Out / back</th><th>Bad day</th><th>A month</th><th>Cap</th></tr></thead>";
       const tb = el("tbody");
       item.commute.people.forEach((pr) => {
         const cfg = peopleCfg.get(String(pr.person_id)) || {};
@@ -1021,13 +1059,15 @@
           el("td", "", cfg.name || pr.person_id),
           el("td", "", pr.best_mode || "—"),
           el("td", "", d.outbound_minutes != null ? `${Math.round(d.outbound_minutes)} / ${Math.round(d.return_minutes)} min` : "—"),
-          el("td", "", pr.weekly_minutes != null ? `${Math.round(pr.weekly_minutes)} min` : "—"),
+          el("td", pr.bad_day_over_cap && !pr.over_cap ? "is-tight" : "", d.outbound_bad_day_minutes != null && d.return_bad_day_minutes != null ? `${Math.round(d.outbound_bad_day_minutes)} / ${Math.round(d.return_bad_day_minutes)}` : "—"),
+          el("td", "", item.commute_hours_by_person[pr.person_id] != null ? `${Math.round(item.commute_hours_by_person[pr.person_id])} h` : "—"),
           el("td", pr.over_cap ? "is-over" : "", pr.max_minutes != null ? (pr.over_cap ? `Over ${pr.max_minutes} min` : `${pr.max_minutes} min`) : "None"),
         );
         tb.append(tr);
       });
       tbl.append(tb);
       left.append(tbl);
+      left.append(...rentSplitBlock(item));
     }
 
     // Right: the stage, the tour and the next step, then where to look next
@@ -1035,6 +1075,7 @@
     right.append(el("h4", "", "Tour and outreach"));
     const stageRow = el("label", "drawer-stage");
     const stageSel = el("select", "stage-select");
+    stageSel.dataset.key = "stage";
     STAGES.forEach(([val, label]) => {
       const opt = el("option", "", label);
       opt.value = val;
@@ -1069,6 +1110,7 @@
     const st = el("span", "form-status", "");
     const saveBtn = el("button", "btn btn-ink btn-sm", "Save");
     saveBtn.type = "submit";
+    saveBtn.dataset.key = "save";
     saveRow.append(st, saveBtn);
 
     form.append(row1, nextIn, noteIn, saveRow);
@@ -1124,6 +1166,27 @@
     return drawer;
   }
 
+  // Who might pay what: everyone carries the same total of rent plus their own commuting time
+  function rentSplitBlock(item) {
+    if (residentsCount() < 2) return [];
+    const names = personNames();
+    const head = el("h4", "", "A fair way to split the rent");
+    if (!item.rent_split) {
+      if (item.commute_hours_month === null) return [];
+      if (hourValue() === null) return [head, el("p", "drawer-notes-meta", "Fill in what an hour of commuting costs you, beside the list, to see a split where the longer commute pays less.")];
+      return [head, el("p", "drawer-notes-meta", "This needs a workplace for everyone who shares the rent.")];
+    }
+    const list = el("table", "commute-table");
+    const body = el("tbody");
+    Object.entries(item.rent_split).forEach(([id, share]) => {
+      const tr = el("tr");
+      tr.append(el("td", "", names.get(id) || id), el("td", "", `${fmtMoney(share)}/mo`), el("td", "", `${Math.round(item.commute_hours_by_person[id])} hours of commuting`));
+      body.append(tr);
+    });
+    list.append(body);
+    return [head, list, el("p", "drawer-notes-meta", `Counts an hour at ${fmtMoney(hourValue())} and assumes equal bedrooms. A place to start talking, not a ruling.`)];
+  }
+
   // ------------------------------------------------------------------ Map Tab
   function ensureMap() {
     const isDemo = state.listings.length > 0 && state.listings.every((l) => l.synthetic === true);
@@ -1140,11 +1203,15 @@
 
   function initLeaflet() {
     if (mapReady || !window.L) return;
-    leafletMap = window.L.map("listing-map", { zoomControl: true }).setView([41.8781, -87.6298], 12);
-    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap contributors",
-      maxZoom: 19,
-    }).addTo(leafletMap);
+    const center = state.config.center || [41.8781, -87.6298];
+    leafletMap = window.L.map("listing-map", { zoomControl: true, preferCanvas: true }).setView(center, 12);
+    if (!(demo && demo.basemap(leafletMap))) {
+      window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+        maxZoom: 19,
+      }).addTo(leafletMap);
+    }
+    leafletMap.createPane("zone").style.zIndex = 350; // over the map, under the homes
     markerLayer = window.L.layerGroup().addTo(leafletMap);
     landmarkLayer = window.L.layerGroup().addTo(leafletMap);
     mapReady = true;
@@ -1153,24 +1220,28 @@
   function updateMapMarkers() {
     if (!mapReady || !leafletMap) return;
     setTimeout(() => leafletMap.invalidateSize(), 40);
+    drawZone();
     markerLayer.clearLayers();
     landmarkLayer.clearLayers();
 
-    const scored = computeClientScores();
+    const scored = computeHomes();
     const mapped = scored.filter((item) => num(item.listing.lat) !== null && num(item.listing.lon) !== null);
     const missing = scored.length - mapped.length;
-    $("#map-status").textContent = `${mapped.length} of ${scored.length} listings on the map` + (missing ? `. ${missing} need an address lookup.` : ". Pick a pin to see its rent and every roommate’s commute.");
+    $("#locate-listings-btn").hidden = !missing;
+    $("#map-status").textContent = `${mapped.length.toLocaleString()} of ${scored.length.toLocaleString()} homes on the map` + (missing ? `. ${missing} gave no address that could be placed.` : ". Pick one to see its rent and everyone’s commute.");
 
     // the tiers from strongest to weakest: the navy, two lighter steps of it, then an empty ring
     const colors = { contact_now: "#0f2e66", strong_next: "#4a68a0", watch: "#98a3b8", ruled_out: "#ffffff" };
-    const bounds = [];
+    const passing = mapped.filter((x) => x.eligible);
+    const bounds = (passing.length > 2 ? passing : mapped).map((x) => [num(x.listing.lat), num(x.listing.lon)]); // open on what passes, not on a stray ad far out
     const sidebar = $("#map-sidebar");
     sidebar.replaceChildren();
 
-    mapped.forEach((item) => {
+    const ordered = selectedMapId ? [...mapped.filter((x) => x.listing.id === selectedMapId), ...mapped.filter((x) => x.listing.id !== selectedMapId)] : mapped;
+    // Drawn from the bottom of the ranking up, so a good home is never hidden under a ruled-out one
+    [...mapped].reverse().forEach((item) => {
       const l = item.listing;
       const lat = num(l.lat), lon = num(l.lon);
-      bounds.push([lat, lon]);
       const selected = selectedMapId === l.id;
       const marker = window.L.circleMarker([lat, lon], {
         radius: selected ? 10 : item.tier === "contact_now" ? 8 : 7,
@@ -1188,20 +1259,30 @@
       });
       markerLayer.addLayer(marker);
       if (selected) marker.openPopup();
+    });
 
-      // Sidebar card
-      const card = el("div", `map-card${selected ? " is-selected" : ""}`);
+    ordered.slice(0, mapLimit).forEach((item) => {
+      const l = item.listing;
+      const card = el("button", `map-card${selectedMapId === l.id ? " is-selected" : ""}`);
+      card.type = "button";
       const top = el("div", "map-card-top");
       top.append(el("strong", "", `${item.rank}. ${splitTitle(l.title || l.address)[0]}`), el("span", "map-card-price", `${fmtMoney(item.cost_per_person)} each`));
       card.append(top, el("div", "map-card-sub", [splitTitle(l.title || "")[1], `${l.bedrooms ?? "?"} bd · ${l.bathrooms ?? "?"} ba`, TIER_LABEL[item.tier]].filter(Boolean).join(" · ")));
       if (item.commute && item.commute.people) card.append(commuteLines(item));
       card.addEventListener("click", () => {
         selectedMapId = l.id;
-        leafletMap.setView([lat, lon], Math.max(leafletMap.getZoom(), 13));
+        leafletMap.setView([num(l.lat), num(l.lon)], Math.max(leafletMap.getZoom(), 13));
         updateMapMarkers();
+        sidebar.scrollTop = 0;
       });
       sidebar.append(card);
     });
+    if (ordered.length > mapLimit) {
+      const more = el("button", "btn btn-quiet btn-sm map-more", `Show ${Math.min(PAGE, ordered.length - mapLimit)} more`);
+      more.type = "button";
+      more.addEventListener("click", () => { mapLimit += PAGE; const at = sidebar.scrollTop; updateMapMarkers(); sidebar.scrollTop = at; });
+      sidebar.append(more);
+    }
 
     if ($("#map-show-landmarks").checked) {
       (state.config.people || []).forEach((p) => {
@@ -1220,15 +1301,116 @@
       });
     }
 
-    if (bounds.length && !selectedMapId) {
+    if (bounds.length && !selectedMapId && !mapFitted) {
+      mapFitted = true;
       leafletMap.fitBounds(bounds, { padding: [36, 36], maxZoom: 13 });
     }
+  }
+
+  // ------------------------------------------------------------------ The commute area (GET /api/reach, drawn with reach.js)
+  const GRID_SPEED = { walk: 54, bike: 200, drive: 500 }; // metres a minute between two measured points
+
+  // Minutes in every cell for someone whose trips came back as a grid of points instead of transit stops
+  function gridField(person, grid) {
+    const Reach = window.GoldblumReach;
+    const field = new Float32Array(grid.cols * grid.rows).fill(Infinity);
+    const radius = (person.spacing_m || 500) * 0.8;
+    const lonStep = (grid.east - grid.west) / grid.cols;
+    person.stops.forEach(([lat, lon, minutes]) => {
+      const col = Math.round((lon - grid.west) / lonStep);
+      const reach = Math.ceil(radius / grid.cellM) + 1;
+      const row = Math.round(((grid.north - lat) / (grid.north - grid.south)) * grid.rows);
+      for (let y = Math.max(0, row - reach - 2); y <= Math.min(grid.rows - 1, row + reach + 2); y += 1) {
+        for (let x = Math.max(0, col - reach); x <= Math.min(grid.cols - 1, col + reach); x += 1) {
+          const m = Reach.metres(lat, lon, grid.latAt(y), grid.lonAt(x));
+          if (m > radius) continue;
+          const i = y * grid.cols + x;
+          field[i] = Math.min(field[i], minutes + m / GRID_SPEED[person.mode]);
+        }
+      }
+    });
+    return field;
+  }
+
+  async function loadZone() {
+    const note = $("#zone-note");
+    note.textContent = "Reading the timetables. The first time takes 10 to 20 seconds.";
+    const answer = await api("/api/reach");
+    const people = (answer.people || []).map((p) => ({ ...p, work: { lat: p.dest[0], lon: p.dest[1] } }));
+    const usable = people.filter((p) => p.stops.length);
+    if (!usable.length) throw new Error((people[0] && people[0].error) || "No workplaces yet. Add them under Brief & sources.");
+    const grid = window.GoldblumReach.makeGrid(usable, { padKm: 20, maxCells: 800000 });
+    const fields = new Map(usable.map((p) => [String(p.id), p.kind === "grid" ? gridField(p, grid) : window.GoldblumReach.minutesField(p, grid)]));
+    zone = { people, usable, grid, fields, overlay: null };
+  }
+
+  function drawZone() {
+    const who = $("#zone-select").value;
+    const note = $("#zone-note");
+    $("#zone-key").hidden = !who || !zone;
+    if (zone && zone.overlay) { zone.overlay.remove(); zone.overlay = null; }
+    if (!who) { note.textContent = ""; return; }
+    if (!zone || !leafletMap) return;
+    const people = who === "all" ? zone.usable : zone.usable.filter((p) => String(p.id) === who);
+    if (!people.length) { note.textContent = `${personNames().get(who) || who}: ${(zone.people.find((p) => String(p.id) === who) || {}).error || "no trips found"}`; return; }
+    const caps = people.map((p) => capOverrides[p.id] ?? num(p.cap) ?? 45);
+    const { grid } = zone;
+    const mix = window.GoldblumReach.combine(people.map((p) => zone.fields.get(String(p.id))), caps, grid);
+    const canvas = document.createElement("canvas");
+    canvas.width = grid.cols;
+    canvas.height = grid.rows;
+    const image = new ImageData(grid.cols, grid.rows);
+    const inside = (i) => mix.longest[i] !== Infinity;
+    for (let i = 0; i < mix.longest.length; i += 1) {
+      if (!inside(i)) continue;
+      const edge = !inside(i - 1) || !inside(i + 1) || !inside(i - grid.cols) || !inside(i + grid.cols);
+      image.data.set([29, 74, 158, edge ? 190 : 62], i * 4);
+    }
+    canvas.getContext("2d").putImageData(image, 0, 0);
+    zone.overlay = window.L.imageOverlay(canvas.toDataURL(), [[grid.south, grid.west], [grid.north, grid.east]], { pane: "zone", interactive: false }).addTo(leafletMap);
+    const limits = people.map((p, i) => `${p.name} ${caps[i]} min`).join(", ");
+    const lost = who === "all" ? zone.people.filter((p) => !p.stops.length).map((p) => p.name) : [];
+    const cut = people.filter((p, i) => caps[i] > p.max_minutes).map((p) => `${p.name}’s is drawn to ${p.max_minutes} min`);
+    note.textContent = [
+      mix.inside ? `Limits: ${limits}. A close estimate: a home at the edge can pass or miss by a few minutes.` : `Nowhere fits ${people.length > 1 ? "everyone" : "this limit"}: ${limits}. Try a longer cap on the Shortlist tab.`,
+      lost.length ? `Leaves out ${lost.join(", ")}: no answer from the timetables.` : "",
+      cut.length ? `${cut.join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+  }
+
+  function renderZoneSelect() {
+    const select = $("#zone-select");
+    const keep = select.value;
+    const people = state.config.people || [];
+    $("#zone-field").hidden = !people.length;
+    const option = (value, text) => { const o = el("option", "", text); o.value = value; return o; };
+    select.replaceChildren(option("", "Off"), ...(people.length > 1 ? [option("all", "Everyone together")] : []), ...people.map((p) => option(String(p.id), p.name || p.id)));
+    select.value = [...select.options].some((o) => o.value === keep) ? keep : "";
+    const places = JSON.stringify(people.map((p) => [p.id, p.modes, p.max_minutes, (p.destinations || []).map((d) => [d.lat, d.lon, d.days_per_week])]));
+    if (zone && zone.places !== places) { if (zone.overlay) zone.overlay.remove(); zone = null; if (select.value) switchZone(); }
+    zonePlaces = places;
+  }
+  let zonePlaces = "";
+
+  async function switchZone() {
+    if ($("#zone-select").value && !zone) {
+      $("#zone-select").disabled = true;
+      try {
+        await loadZone();
+        zone.places = zonePlaces;
+      } catch (err) {
+        $("#zone-select").value = "";
+        $("#zone-note").textContent = `The commute area could not be drawn: ${err.message}`;
+        return;
+      } finally { $("#zone-select").disabled = false; }
+    }
+    drawZone();
   }
 
   // ------------------------------------------------------------------ Compare Tab
   function renderCompare() {
     const wrap = $("#compare-wrap");
-    const scored = computeClientScores();
+    const scored = computeHomes();
     const byId = new Map(scored.map((s) => [s.listing.id, s]));
     const items = compareIds.map((id) => byId.get(id)).filter(Boolean);
     $("#compare-count").textContent = String(items.length);
@@ -1322,6 +1504,10 @@
       frag.append(rentMeter(i.cost_per_person, "is-compact"));
       return frag;
     }, { best: best(items.map((i) => i.cost_per_person), "min"), note: "Lowest", labelSub: "effective, split evenly" });
+    if (hourValue() !== null) {
+      addRow("With commuting time", (i) => (i.true_monthly_cost === null ? lines("Unknown", null, "cell-quiet") : lines(el("span", "cell-figure", `${fmtMoney(i.true_monthly_cost)}/mo`))),
+        { best: best(items.map((i) => i.true_monthly_cost), "min"), note: "Lowest", labelSub: `an hour at ${fmtMoney(hourValue())}` });
+    }
     addRow("Concessions and fees", (i) => {
       const parts = [];
       if (i.listing.concession_text) parts.push(i.listing.concession_text);
@@ -1342,7 +1528,7 @@
     });
 
     if ((state.config.people || []).length) {
-      addSection("Commutes", "Worst leg against each cap, out and back");
+      addSection("Commutes", "Longest usual trip against each cap, out and back");
       (state.config.people || []).forEach((person) => {
         const cap = capOverrides[person.id] ?? num(person.max_minutes);
         const legs = items.map((it) => {
@@ -1354,7 +1540,7 @@
           if (!pr) return lines("Not computed", null, "cell-quiet");
           const d = (pr.destinations || [])[0] || {};
           const worst = Math.round(num(pr.worst_leg_minutes));
-          const band = capBand(worst, cap);
+          const band = capBand(num(pr.worst_leg_minutes), cap);
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
           main.dataset.band = band || "under";
@@ -1362,11 +1548,16 @@
           if (band === "over" || band === "tight") main.append(el("span", "band-note", commuteNote(band, worst, cap)));
           frag.append(lines(main));
           frag.append(meter(worst, cap, commuteScaleMax, band, "compare-meter"));
-          const sub = [d.outbound_minutes != null ? `${Math.round(d.outbound_minutes)} out, ${Math.round(d.return_minutes)} back` : null, pr.weekly_minutes != null ? `${Math.round(pr.weekly_minutes)} min a week` : null].filter(Boolean).join(" · ");
+          const sub = [d.outbound_minutes != null ? `${Math.round(d.outbound_minutes)} out, ${Math.round(d.return_minutes)} back` : null, num(pr.bad_day_leg_minutes) !== null && Math.round(pr.bad_day_leg_minutes) > worst ? `${Math.round(pr.bad_day_leg_minutes)} on a bad day` : null].filter(Boolean).join(" · ");
           if (sub) frag.append(el("span", "cell-sub", sub));
           return frag;
         }, { best: best(legs.map((pr) => (pr ? num(pr.worst_leg_minutes) : null)), "min"), note: "Shortest", labelSub: cap != null ? `cap ${cap} min` : "no cap" });
       });
+    }
+
+    if (items.some((i) => i.commute_hours_month !== null)) {
+      addRow("All together", (i) => (i.commute_hours_month === null ? lines("Not timed", null, "cell-quiet") : lines(el("span", "cell-figure", `${Math.round(i.commute_hours_month)} hours a month`))),
+        { best: best(items.map((i) => i.commute_hours_month), "min"), note: "Least" });
     }
 
     addSection("Decision");
@@ -1388,16 +1579,21 @@
 
   // ------------------------------------------------------------------ Pipeline Tab
   function renderPipeline() {
-    const scored = computeClientScores();
+    const scored = computeHomes();
     const groups = {
       tours: scored.filter((x) => ["tour_booked", "toured", "applied", "signed"].includes((x.listing.pipeline || {}).stage)),
       active: scored.filter((x) => ["contacted", "replied"].includes((x.listing.pipeline || {}).stage)),
-      ready: scored.filter((x) => ["found", "verified"].includes((x.listing.pipeline || {}).stage || "found") && x.tier !== "ruled_out"),
+      ready: scored.filter((x) => {
+        const stage = (x.listing.pipeline || {}).stage || "found";
+        return x.tier !== "ruled_out" && (stage === "verified" || (stage === "found" && x.eligible));
+      }),
     };
 
     // the columns carry their own counts; the one number they don't is how many were still live at the last check
     const live = state.listings.filter((l) => (l.pipeline || {}).live_status === "active").length;
     $("#pipeline-sub").textContent = `Replies, booked tours and follow-ups in one place. ${live ? `${live} ${live === 1 ? "listing was" : "listings were"} still live at the last recheck. ` : ""}Goldblum never sends an email or an application for you.`;
+
+    groups.ready.sort((a, b) => Number(Boolean(a.price_flag)) - Number(Boolean(b.price_flag)));
 
     const board = $("#pipeline-board");
     board.replaceChildren();
@@ -1411,13 +1607,16 @@
       head.append(el("span", "", title), el("span", "", String(list.length)));
       col.append(head);
       if (!list.length) col.append(el("p", "sub-copy", "Nothing here yet."));
-      list.forEach((it) => {
+      list.forEach((it, index) => {
+        if (index === 12) col.append(el("p", "sub-copy", `${list.length - 12} more on the Shortlist tab.`));
+        if (index >= 12) return;
         const l = it.listing;
         const p = l.pipeline || {};
         const card = el("div", "pipe-card");
         const title = el("div", "pipe-card-title");
         title.append(el("span", "rank", String(it.rank)), document.createTextNode(splitTitle(l.title || l.address)[0]));
         card.append(title, el("div", "pipe-card-meta", `${fmtMoney(it.cost_per_person)} each · ${fmtMoney(it.effective_monthly_cost)}/mo`));
+        if (it.price_flag) card.append(el("div", "pipe-card-next is-tight", "Check this price: far below similar homes. See it before you send money."));
         if (p.tour_time) card.append(el("div", "pipe-card-tour", `Tour ${p.tour_time}`));
         if (p.next_action) card.append(el("div", "pipe-card-next", `Next: ${p.next_action}`));
         const sel = el("select", "stage-select");
@@ -1551,6 +1750,7 @@
               d.lat = Number(res.matches[0].lat.toFixed(5));
               d.lon = Number(res.matches[0].lon.toFixed(5));
               latI.value = String(d.lat); lonI.value = String(d.lon);
+              d.matched_address = res.matches[0].address;
               setNotice(`Located via ${res.provider}: ${res.matches[0].address}`);
             } else {
               setNotice("No address match found. Try adding city/country.", "warning");
@@ -1564,6 +1764,7 @@
 
         dr.append(dn, latF, lonF, daysF, geoBtn);
         box.append(dr);
+        if (d.matched_address) box.append(el("p", "matched-note", `Matched to ${d.matched_address}`));
       });
       list.append(box);
     });
@@ -1578,7 +1779,7 @@
     runs.forEach((r) => { if (r.source && !latest.has(r.source)) latest.set(r.source, r); });
 
     if (!sources.length) {
-      list.append(el("div", "source-item", "No HTTP sources configured yet. Add a local AppFolio, ManageBuilding, ShowMojo, Craigslist, or JSON URL below."));
+      list.append(el("div", "source-item", "No sources yet. Saving a brief for a city adds the ones Goldblum knows, or add your own below."));
     } else {
       sources.forEach((s) => {
         const run = latest.get(s.id);
@@ -1604,6 +1805,184 @@
     });
   }
 
+  // ------------------------------------------------------------------ First search: one form, then live progress
+  let runActive = false;
+  let startSkipped = false;
+  const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
+
+  function addStartPerson(person = {}) {
+    const row = el("div", "start-person");
+    const field = (label, cls, attrs, value) => {
+      const wrap = el("label", `field ${cls}`);
+      const input = document.createElement("input");
+      Object.assign(input, attrs);
+      input.value = value ?? "";
+      wrap.append(el("span", "", label), input);
+      row.append(wrap);
+    };
+    field("Name", "p-name", { placeholder: "Alex", maxLength: 40, autocomplete: "off" }, person.name);
+    field("Workplace or school", "p-place", { placeholder: "500 W 2nd St, or a name such as City College", autocomplete: "off" }, person.place);
+    field("Longest trip, min", "p-min", { type: "number", min: "5", max: "180", inputMode: "numeric", placeholder: "35" }, person.minutes);
+    const wrap = el("label", "field p-how");
+    const select = document.createElement("select");
+    TRAVEL.forEach(([value, label]) => { const o = el("option", "", label); o.value = value; select.append(o); });
+    select.value = person.how || "transit";
+    wrap.append(el("span", "", "Gets there by"), select);
+    const drop = el("button", "text-btn p-drop", "Remove");
+    drop.type = "button";
+    drop.addEventListener("click", () => { row.remove(); if (!$("#start-people").children.length) addStartPerson(); });
+    row.append(wrap, drop);
+    $("#start-people").append(row);
+  }
+
+  function openStart() {
+    const search = state.config.search || {};
+    const people = state.config.people || [];
+    if (!$("#start-people").children.length || people.length) {
+      $("#start-city").value = state.config.city || $("#start-city").value;
+      [["#start-beds", search.min_bedrooms], ["#start-baths", search.min_bathrooms], ["#start-budget", search.budget_per_person]].forEach(([id, v]) => { if (num(v) !== null) $(id).value = v; });
+      $("#start-people").replaceChildren();
+      const rows = people.map((p) => {
+        const modes = p.modes || [];
+        const how = modes.includes("transit") ? (modes.includes("bike") ? "transit or bike" : "transit") : ["bike", "drive", "walk"].find((m) => modes.includes(m));
+        return { name: p.name || p.id, place: ((p.destinations || [])[0] || {}).name, minutes: p.max_minutes, how };
+      });
+      const count = Math.max(1, people.length ? num(search.residents) || 0 : 0, rows.length);
+      while (rows.length < count) rows.push({});
+      rows.forEach(addStartPerson);
+    }
+    $("#start-skip-text").textContent = state.listings.length ? "Nothing to change?" : "Already have listings, or want to set each source by hand?";
+    $("#start-skip").textContent = state.listings.length ? "Back to the shortlist" : "Open the full setup";
+    document.body.classList.add("is-starting");
+    $("#start").hidden = false;
+    window.scrollTo(0, 0);
+  }
+
+  function closeStart() {
+    document.body.classList.remove("is-starting");
+    $("#start").hidden = true;
+  }
+
+  async function submitStart(e) {
+    e.preventDefault();
+    const st = $("#start-status");
+    const rows = [...$("#start-people").children].map((row) => {
+      const value = (cls) => row.querySelector(`.${cls} input, .${cls} select`).value.trim();
+      return { name: value("p-name").replace(/[:,]/g, " ").trim(), place: value("p-place").replace(/[,\s]+$/, ""), minutes: num(value("p-min")), how: value("p-how") };
+    });
+    rows.forEach((p, i) => { p.name = p.name || `Person ${i + 1}`; });
+    if (new Set(rows.map((p) => p.name.toLowerCase())).size < rows.length) {
+      st.textContent = "Two people have the same name. Tell them apart, for example Sam and Sam B.";
+      st.dataset.tone = "error";
+      return;
+    }
+    const ask = {
+      city: $("#start-city").value.trim(),
+      beds: num($("#start-beds").value),
+      baths: num($("#start-baths").value),
+      budget: num($("#start-budget").value),
+      people: rows.length,
+      work: rows.filter((p) => p.place).map((p) => `${p.name}: ${p.place}${p.minutes ? `, ${Math.round(p.minutes)} min` : ""}, ${p.how}`),
+    };
+    st.textContent = "";
+    // Someone taken off the form is taken out of the search too; find only ever adds.
+    const names = new Set(rows.filter((p) => p.place).map((p) => p.name.toLowerCase()));
+    const kept = (state.config.people || []).filter((p) => names.has(String(p.name || p.id).toLowerCase()));
+    try {
+      if (kept.length < (state.config.people || []).length) await post("/api/config", { ...state.config, people: kept });
+      await startRun(ask);
+    } catch (err) { st.textContent = err.message; st.dataset.tone = "error"; }
+  }
+
+  async function startRun(ask) {
+    setNotice("");
+    try {
+      const status = await post("/api/find", ask);
+      closeStart();
+      watchRun(status, !state.listings.length);
+      window.scrollTo(0, 0);
+    } catch (err) {
+      if ($("#start").hidden) setNotice(err.message, "error"); else throw err;
+    }
+  }
+
+  const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+  function watchRun(status, first) {
+    runActive = true;
+    document.body.classList.toggle("is-first-run", first);
+    $("#run").hidden = false;
+    $("#run-steps").open = first;
+    $("#run-stop").hidden = false;
+    $("#run-change").hidden = true;
+    $("#run-stop").disabled = false;
+    $("#run-stop").textContent = "Stop";
+    $("#run-close").hidden = true;
+    $("#top-refresh-btn").disabled = true;
+    renderRun(status);
+    const poll = async () => {
+      try { status = await api("/api/find/status"); } catch (_) { setTimeout(poll, 3000); return; } // the program may be busy or restarting
+      renderRun(status);
+      if (status.running) setTimeout(poll, 1000);
+      else await endRun(status, first);
+    };
+    setTimeout(poll, 700);
+  }
+
+  async function endRun(status, first) {
+    runActive = false;
+    document.body.classList.remove("is-first-run");
+    $("#run-stop").hidden = true;
+    $("#run-change").hidden = Boolean(status.error && !state.listings.length);
+    $("#run-close").hidden = false;
+    $("#top-refresh-btn").disabled = false;
+    await loadState({ keepWeights: !first });
+    if (status.error && !state.listings.length) openStart();
+    else if (first) switchTab("shortlist");
+    $("#run-steps").open = Boolean(status.error);
+  }
+
+  function renderRun(status) {
+    const now = status.stages.find((x) => x.id === status.stage);
+    const result = status.result;
+    const title = $("#run-title");
+    const line = $("#run-line");
+    line.classList.toggle("is-warn", Boolean(status.error));
+    if (status.running) {
+      const seconds = Math.max(0, (Date.now() - Date.parse(status.started_at)) / 1000);
+      title.textContent = state.listings.length ? "Looking for new homes" : "Finding your homes";
+      $("#run-time").textContent = clock(seconds);
+      line.textContent = `${now ? `${now.label}. ${now.message}` : "Starting"}`;
+    } else {
+      title.textContent = /^Stopped/.test(status.error || "") ? "Search stopped" : status.error ? "The search did not finish" : "Search finished";
+      $("#run-time").textContent = "";
+      line.textContent = status.error || (result ? `${result.counts.homes.toLocaleString()} homes, ${result.counts.new.toLocaleString()} of them new. ${result.counts.passing.toLocaleString()} pass every limit.` : "");
+    }
+    $("#run-hint").hidden = !status.running;
+
+    const stages = $("#run-stages");
+    stages.replaceChildren(...status.stages.map((stage) => {
+      const li = el("li", "run-stage");
+      li.dataset.status = stage.status;
+      const word = { waiting: "", running: "now", done: "done", skipped: "skipped", warning: stage.id === status.stage ? "now" : "done, with a note" }[stage.status] ?? stage.status;
+      li.append(el("span", "run-stage-name", stage.label), el("span", "run-stage-note", stage.status === "waiting" ? "" : stage.message || ""), el("span", "run-stage-state", word));
+      [...stage.warnings, ...stage.notes].slice(0, 6).forEach((text, i) => li.append(el("p", i < stage.warnings.length ? "run-warn" : "run-note", text)));
+      return li;
+    }));
+
+    const places = $("#run-places");
+    const matched = status.workplaces || [];
+    const lost = (status.stages.find((x) => x.id === "workplaces") || { warnings: [] }).warnings;
+    places.hidden = !matched.length && !lost.length;
+    $("#run-places-list").replaceChildren(...lost.map((text) => el("li", "run-warn", text)), ...matched.map((w) => {
+      const li = el("li");
+      const how = (w.modes || []).filter((m) => m !== "walk" || w.modes.length === 1).join(" or ");
+      li.append(el("b", "", w.name), document.createTextNode(` ${w.matched || w.place || "not found"}${w.cap ? `, up to ${w.cap} min` : ""}${how ? ` by ${how}` : ""}`));
+      return li;
+    }));
+    $("#run-places-note").textContent = `Is one of these ${lost.length ? "missing or " : ""}the wrong place? Press ${status.running ? "Stop" : "Change the search"} and give a fuller address.`;
+  }
+
   // ------------------------------------------------------------------ Event Bindings
   function bindEvents() {
     $$(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
@@ -1611,6 +1990,7 @@
 
     $$("[data-scope]").forEach((b) => b.addEventListener("click", () => {
       setScope(b.dataset.scope);
+      rowLimit = PAGE;
       renderShortlist();
     }));
 
@@ -1647,8 +2027,23 @@
     });
 
     ["#search-input", "#source-select", "#sort-select", "#unknown-input", "#hide-rejected-input"].forEach((s) => {
-      $(s).addEventListener("input", renderShortlist);
-      $(s).addEventListener("change", renderShortlist);
+      $(s).addEventListener("input", () => { rowLimit = PAGE; renderShortlist(); });
+    });
+    $("#more-btn").addEventListener("click", () => {
+      const next = visibleIds[rowLimit];
+      rowLimit += PAGE;
+      renderShortlist();
+      const first = next && document.querySelector(`[data-listing="${CSS.escape(next)}"] [data-key="details"]`);
+      if (first) first.focus({ preventScroll: true });
+    });
+    $("#hour-input").addEventListener("input", () => {
+      const v = num($("#hour-input").value);
+      state.config.search = { ...state.config.search, value_of_time_per_hour: v !== null && v >= 0 ? v : null };
+      renderHourValue();
+      rerank();
+    });
+    $("#hour-input").addEventListener("change", async () => {
+      try { await post("/api/config", state.config); } catch (err) { setNotice(err.message, "error"); }
     });
 
     $("#show-all-btn").addEventListener("click", () => {
@@ -1663,6 +2058,7 @@
       updateMapMarkers();
     });
     $("#map-show-landmarks").addEventListener("change", updateMapMarkers);
+    $("#zone-select").addEventListener("change", switchZone);
     $("#locate-listings-btn").addEventListener("click", async () => {
       const btn = $("#locate-listings-btn");
       btn.disabled = true; btn.textContent = "Locating…";
@@ -1675,7 +2071,7 @@
     });
 
     $("#compare-top3-btn").addEventListener("click", () => {
-      compareIds = computeClientScores().slice(0, 3).map((x) => x.listing.id);
+      compareIds = computeHomes().filter((x) => !x.price_flag).slice(0, 3).map((x) => x.listing.id);
       renderShortlist();
       renderCompare();
     });
@@ -1696,19 +2092,27 @@
       finally { btn.disabled = false; btn.textContent = "Recheck live URLs"; }
     });
 
-    const triggerCollect = async () => {
-      const btns = [$("#top-refresh-btn"), $("#run-collect-btn")];
-      btns.forEach((b) => { b.disabled = true; });
-      setNotice("Running bounded source collection…");
-      try {
-        const res = await api("/api/collect", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-        setNotice(res.message, res.status === "no_sources" ? "warning" : res.status === "error" ? "error" : undefined);
-        await loadState({ preserveForms: true, keepWeights: true });
-      } catch (err) { setNotice(err.message, "error"); }
-      finally { btns.forEach((b) => { b.disabled = false; }); }
+    const refresh = () => {
+      if (demo || (state.listings.length && state.listings.every((l) => l.synthetic === true))) {
+        setNotice(demo ? demo.message : "These are the demo’s invented homes, so there is nothing to refresh. For your own search, run: goldblum --workspace my-search start", "warning");
+        window.scrollTo(0, 0);
+      } else if (!state.config.city) openStart();
+      else startRun({});
     };
-    $("#top-refresh-btn").addEventListener("click", triggerCollect);
-    $("#run-collect-btn").addEventListener("click", triggerCollect);
+    $("#top-refresh-btn").addEventListener("click", refresh);
+    $("#run-collect-btn").addEventListener("click", refresh);
+
+    $("#start-add").addEventListener("click", () => { addStartPerson(); $("#start-people").lastElementChild.querySelector("input").focus(); });
+    $("#start-skip").addEventListener("click", () => { startSkipped = true; closeStart(); switchTab(state.listings.length ? "shortlist" : "brief"); });
+    $("#edit-search-btn").addEventListener("click", openStart);
+    $("#run-change").addEventListener("click", () => { $("#run").hidden = true; openStart(); });
+    $("#start-form").addEventListener("submit", submitStart);
+    $("#run-stop").addEventListener("click", async () => {
+      $("#run-stop").disabled = true;
+      $("#run-stop").textContent = "Stopping…";
+      try { await post("/api/find/stop", {}); } catch (err) { setNotice(err.message, "error"); }
+    });
+    $("#run-close").addEventListener("click", () => { $("#run").hidden = true; });
 
     $("#setup-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -1738,7 +2142,7 @@
             },
           }),
         });
-        st.textContent = `Saved (${res.config.timezone}, ${res.config.currency}).`;
+        st.textContent = `Saved (${res.config.timezone}, ${res.config.currency}). Press Refresh to look for homes with it.`;
         st.dataset.tone = "success";
         await loadState({ keepWeights: true });
       } catch (err) { st.textContent = err.message; st.dataset.tone = "error"; }
@@ -1843,5 +2247,11 @@
     switchTab(initialTab);
     requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove("is-booting")));
   }
-  loadState();
+  loadState().then(async () => {
+    if (demo) return;
+    try {
+      const status = await api("/api/find/status");
+      if (status.running) { closeStart(); watchRun(status, !state.listings.length); }
+    } catch (_) { /* the shortlist works without it */ }
+  });
 })();

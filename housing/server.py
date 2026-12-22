@@ -28,19 +28,30 @@ _FAVICON_SVG = (
 )
 
 
+class _Stopped(BaseException):
+    """Ends a running search at its next report. Not an Exception, so no stage mistakes it for a source that failed."""
+
+
 class FindJob:
     """One search at a time, run in the background and polled by the interface."""
 
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "started_at": None, "finished_at": None}
+                        "workplaces": [], "started_at": None, "finished_at": None}
+        self._stop = threading.Event()
 
     def status(self) -> dict:
         with self._guard:
             return json.loads(json.dumps(self._status))
 
+    def stop(self) -> dict:
+        self._stop.set()
+        return self.status()
+
     def _progress(self, stage, status, message):
+        if self._stop.is_set():
+            raise _Stopped
         with self._guard:
             self._status["stage"] = stage
             for row in self._status["stages"]:
@@ -58,15 +69,28 @@ class FindJob:
     def start(self, store, ask, release) -> dict:
         """Start in a thread; ``release`` is called once when it ends."""
         from .find import STAGES, run_find
+        self._stop.clear()
+
+        def report(stage, status, message):
+            self._progress(stage, status, message)
+            if stage == "workplaces" and status in ("done", "warning"):  # Shown while the rest runs, so a wrong match is caught early.
+                people = load_config(store.workspace)["people"]
+                places = [{"name": p.get("name") or p["id"], "place": d.get("name"), "matched": d.get("matched_address"),
+                           "cap": p.get("max_minutes"), "modes": p["modes"]} for p in people for d in p["destinations"][:1]]
+                with self._guard:
+                    self._status["workplaces"] = places
+
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None,
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [],
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 
         def work():
             result = failure = None
             try:
-                result = run_find(store, ask, self._progress)
+                result = run_find(store, ask, report)
+            except _Stopped:
+                failure = "Stopped. Homes found so far are saved."
             except (ValueError, OSError, RuntimeError) as exc:
                 failure = str(exc)
             except Exception as exc:  # Never leave the interface waiting for a job that has died.
@@ -136,7 +160,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = urlparse(self.path).path
             if path == "/api/state":
-                self.send(200, state(self.store))
+                current = state(self.store)
+                # The page needs the commutes ranked per home, not the raw trip rows: megabytes in a full search.
+                current["routes"] = {k: v for k, v in current["routes"].items() if k != "results"}
+                self.send(200, current)
             elif path == "/api/export.csv":
                 self.send(200, export_csv(self.store.listings()), "text/csv")
             elif path == "/api/share.html":
@@ -161,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/": ("index.html", "text/html"),
                     "/index.html": ("index.html", "text/html"),
                     "/app.js": ("app.js", "text/javascript"),
+                    "/rank.js": ("rank.js", "text/javascript"),
+                    "/reach.js": ("reach.js", "text/javascript"),
                     "/style.css": ("style.css", "text/css"),
                 }
                 for name in ("SchibstedGrotesk.woff2",):
@@ -195,6 +224,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 10 * 1024 * 1024:
                 raise ValueError("JSON body must be 1 byte to 10 MB")
             body = json.loads(self.rfile.read(length))
+            if self.path == "/api/find/stop":
+                self.send(200, self.job().stop())
+                return
             # Shortlisting and tour notes are single database writes, so they stay available during a long search.
             if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline"):
                 if not isinstance(body, dict):

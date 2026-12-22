@@ -10,7 +10,7 @@
     "min_bedrooms": 3,
     "min_bathrooms": 2,
     "min_sqft": 1200,
-    "move_in_date": "2026-10-01",
+    "move_in_date": "2027-02-01",
     "pets_required": false,
     "parking_required": false
   },
@@ -43,7 +43,7 @@
         "walk",
         "transit"
       ],
-      "max_minutes": 32,
+      "max_minutes": 45,
       "destinations": [
         {
           "id": "conservatory",
@@ -62,7 +62,7 @@
         "bike",
         "transit"
       ],
-      "max_minutes": 35,
+      "max_minutes": 30,
       "destinations": [
         {
           "id": "art-institute",
@@ -80,7 +80,7 @@
         "walk",
         "transit"
       ],
-      "max_minutes": 38,
+      "max_minutes": 50,
       "destinations": [
         {
           "id": "msi",
@@ -94,7 +94,7 @@
   ],
   "routing": {
     "engine": "transitous",
-    "date": "2026-09-22",
+    "date": "2027-01-05",
     "outbound_time": "08:00",
     "return_time": "17:30",
     "time_window_minutes": 10,

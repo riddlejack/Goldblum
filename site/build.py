@@ -2,13 +2,18 @@
 
 import functools
 import http.server
+import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 SITE = Path(__file__).parent
 WEB = SITE.parent / "housing" / "web"
 SHARED = ["reach.js", "fonts", "vendor/leaflet"]  # the app's own copies, so there is one of each in the repo
+REPO = "https://github.com/riddlejack/Goldblum"
+DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>Demo.</b> Every home here is invented, and nothing you change is saved.
+      <a href="{REPO}#readme">Install Goldblum</a> to search real listings, or <a href="../index.html">see where your commutes fit</a> on the map.</p></aside>"""
 SKIP = shutil.ignore_patterns("build.py", "make-examples.mjs", "__pycache__", ".*")
 
 
@@ -20,7 +25,46 @@ def build(out: Path) -> Path:
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target)
+    build_demo(out / "demo")
     return out
+
+
+def build_demo(out: Path) -> None:
+    """The app itself on the bundled invented homes, with its server's answers saved to a file."""
+    sys.path.insert(0, str(SITE.parent))
+    from housing.cli import seed_demo, state
+    from housing.share import render_share_html
+    from housing.store import Store, export_csv
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        store = Store(Path(folder) / "demo")
+        seed_demo(store)
+        current = state(store)
+        table = export_csv(store.listings())
+    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    current["routes"].pop("results")
+    (out / "state.json").write_text(json.dumps(current, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    (out / "shortlist.html").write_text(page, encoding="utf-8")
+    (out / "apartments.csv").write_text(table, encoding="utf-8")
+
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    for old, new in (
+        ('"/vendor/', '"../vendor/'), ('"/fonts/', '"../fonts/'), ('"/reach.js"', '"../reach.js"'), ('"/favicon.ico"', '"../icon.svg"'),
+        ('"/style.css">', '"style.css">\n    <link rel="stylesheet" href="demo.css">'), ('"/rank.js"', '"rank.js"'),
+        ('<script src="/app.js"', '<script src="demo.js" defer></script>\n    <script src="app.js"'),
+        ('"/api/share.html"', '"shortlist.html"'), ('"/api/export.csv"', '"apartments.csv"'),
+        ("<title>Goldblum</title>", "<title>Goldblum demo: rank homes by everyone's commute</title>"),
+        ("    </header>\n\n    <main", f"    </header>\n    {DEMO_BAR}\n\n    <main"),
+        ("Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.",
+         f'<a href="{REPO}">Goldblum</a> is free and open source, and runs on your own computer.'),
+    ):
+        if old not in html:
+            raise SystemExit(f"housing/web/index.html no longer contains {old!r}, which the demo page replaces")
+        html = html.replace(old, new)
+    (out / "index.html").write_text(html, encoding="utf-8")
+    (out / "style.css").write_text((WEB / "style.css").read_text(encoding="utf-8").replace('url("/fonts/', 'url("../fonts/'), encoding="utf-8")
+    for name in ("app.js", "rank.js"):
+        shutil.copy2(WEB / name, out / name)
 
 
 if __name__ == "__main__":

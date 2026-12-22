@@ -59,3 +59,27 @@ def test_saved_examples_match_their_cities():
             assert len(flat) % 4 == 0 and len(flat) > 4000
             assert max(flat[3::4]) // 2 < len(saved["names"]) and max(flat[2::4]) <= 75
             assert abs(sum(flat[0::4]) / 1e4 - person["lat"]) < 1.5  # the steps add up to the last stop's latitude
+
+
+def test_hosted_demo_is_the_app_on_invented_homes(tmp_path):
+    out = build(tmp_path / "page") / "demo"
+    html = (out / "index.html").read_text(encoding="utf-8")
+    for ref in re.findall(r'(?:src|href)="([^"#]+)"', html):
+        if "://" not in ref:
+            assert not ref.startswith("/") and (out / ref).resolve().is_file(), ref
+    assert html.index("demo.js") < html.index('src="app.js"') and "Every home here is invented" in html
+    assert '"/api/' not in html and 'url("/' not in (out / "style.css").read_text(encoding="utf-8")
+    assert (out / "app.js").read_bytes() == (ROOT / "housing/web/app.js").read_bytes()
+    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    assert all(row["synthetic"] for row in state["listings"]) and "results" not in state["routes"]
+    assert str(tmp_path) not in json.dumps(state)
+    homes = [row for row in state["scored"] if row["group_lead"] == row["listing_id"]]
+    # every feature the demo is there to show
+    assert any(len(row["also_on"]) == 2 for row in homes) and sum(bool(row["price_flag"]) for row in homes) == 1
+    assert any(row["beaten_by"] for row in homes) and any(row["eligible"] for row in homes)
+    assert any(p["bad_day_over_cap"] and not p["over_cap"] for r in state["rankings"] for p in r["people"])
+    assert any(row.get("concession_months") for row in state["listings"])
+    area = json.loads((out / "reach.json").read_text(encoding="utf-8"))["people"]
+    assert [(p["id"], p["cap"], p["dest"]) for p in area] == [
+        (p["id"], p["max_minutes"], [p["destinations"][0]["lat"], p["destinations"][0]["lon"]]) for p in state["config"]["people"]]
+    assert 'href="demo/index.html"' in (ROOT / "site/index.html").read_text(encoding="utf-8")

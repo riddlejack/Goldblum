@@ -4,56 +4,62 @@
     "stage": "tour_booked",
     "tier": "contact_now",
     "tour_time": "Sat 2:00 PM",
-    "next_action": "Confirm 2-month-free concession applies on 12-mo lease & inspect closet sizes",
-    "follow_up_due": "2026-09-20",
+    "next_action": "Confirm the two free months apply to a 12-month lease, and measure the closets",
+    "follow_up_due": "2026-12-28",
     "contact_name": "Leasing Office (Demo)",
     "contact_channel": "Email",
     "live_status": "active",
-    "note": "Top pick so far — effective rent drops to $1,167 each and everyone is under 25 min."
+    "note": "Top pick so far: the free months bring it to $1,167 each and everyone is under their limit."
   },
   {
-    "id": "example-manager:bridgeport-2f",
+    "id": "example-managebuilding:chinatown-4n",
     "stage": "replied",
-    "tier": "contact_now",
-    "next_action": "Reply with Sunday morning tour times for all three roommates",
-    "follow_up_due": "2026-09-19",
+    "tier": "auto",
+    "next_action": "Send Sunday morning tour times for all three of us",
+    "follow_up_due": "2026-12-27",
     "contact_name": "Property Manager (Demo)",
     "contact_channel": "Email",
     "live_status": "active",
-    "note": "Manager confirmed garage spot is included and back deck faces west."
+    "note": "Manager says the garage spot is included."
   },
   {
-    "id": "example-showmojo:near-west-302",
+    "id": "example-showmojo:river-west-2b",
     "stage": "contacted",
-    "tier": "strong_next",
+    "tier": "auto",
     "next_action": "Follow up if no reply by Friday afternoon",
-    "follow_up_due": "2026-09-21",
+    "follow_up_due": "2026-12-29",
     "live_status": "active",
-    "note": "Sent inquiry asking about third bedroom dimensions and utility estimate."
+    "note": "Asked about the third bedroom's size and a utility estimate."
   },
   {
-    "id": "example-appfolio:west-loop-5c",
+    "id": "example-manager:printers-row-9c",
     "stage": "contacted",
-    "tier": "strong_next",
-    "next_action": "Check whether timber loft bedrooms have full-height walls",
-    "follow_up_due": "2026-09-21",
+    "tier": "auto",
+    "next_action": "Ask what the $45 monthly fee covers",
+    "follow_up_due": "2026-12-29",
     "live_status": "active",
-    "note": "Great commutes for Morgan & Riley; verify bedroom privacy on tour."
+    "note": "Listed on three sites. The manager's own page has the most facts."
   },
   {
-    "id": "example-craigslist:pilsen-2r",
+    "id": "example-craigslist:chinatown-2s",
     "stage": "verified",
-    "tier": "strong_next",
-    "next_action": "Ask landlord for square footage and street/garage parking options",
+    "tier": "auto",
+    "next_action": "Ask the landlord about pets",
     "live_status": "active",
-    "note": "Lowest rent among all-under-cap options; sq ft is still unknown."
+    "note": "Lowest rent that everyone can commute from, apart from the one that looks wrong."
   },
   {
     "id": "example-managebuilding:bronzeville-1a",
     "stage": "verified",
     "tier": "watch",
-    "next_action": "Ask Riley if 34 min transit (2 min over cap) is acceptable for 4BR/3BA",
+    "next_action": "Ask Riley whether 51 minutes is worth a fourth bedroom",
     "live_status": "active",
-    "note": "Best space per person and extra bedroom for office; 2 min over Riley's cap."
+    "note": "Most space per person, but 6 minutes over Riley's limit."
+  },
+  {
+    "id": "example-craigslist:uptown-3f",
+    "stage": "dropped",
+    "live_status": "active",
+    "note": "Too far for Sam and only one and a half baths."
   }
 ]
