@@ -158,6 +158,7 @@
     else if (!verdict.eligible) suggested = score >= 42 ? "watch" : "ruled_out";
     else if (score >= 76 && (!stats || stats.over_cap_count === 0)) suggested = "contact_now";
     else if (score >= 62) suggested = "strong_next";
+    if (base.price_flag && (suggested === "contact_now" || suggested === "strong_next")) suggested = "watch";
     return {
       listing_id: String(listing.id),
       score,

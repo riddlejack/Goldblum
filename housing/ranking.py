@@ -618,6 +618,15 @@ def score_all(
     _group_same_homes(scored, rows, lead)
     if one_per_home:
         scored = [item for item in scored if item["group_lead"] == item["listing_id"]]
+    currency = str(config.get("currency") or "USD").upper()
+    # An income-limited rent is neither a fair comparison nor an option for everybody.
+    open_leads = [item for item in scored if item["group_lead"] == item["listing_id"] and not item["held"]]
+    _flag_prices([item for item in scored if not item["held"]], rows, open_leads, currency)
+    for item in scored:  # A rent that needs checking is not yet a home to chase, unless the person has said so.
+        if item["price_flag"] and item["suggested_tier"] in ("contact_now", "strong_next"):
+            if ((rows[item["listing_id"]].get("pipeline") or {}).get("tier") or "auto") == "auto":
+                item["tier"] = "watch"
+            item["suggested_tier"] = "watch"
     tier_order = {"contact_now": 0, "strong_next": 1, "watch": 2, "ruled_out": 3}
     scored.sort(
         key=lambda item: (
@@ -632,11 +641,7 @@ def score_all(
     )
     for idx, item in enumerate(scored, start=1):
         item["rank"] = idx
-    currency = str(config.get("currency") or "USD").upper()
-    leads = [item for item in scored if item["group_lead"] == item["listing_id"]]
-    # An income-limited rent is neither a fair comparison nor an option for everybody.
-    open_leads = [item for item in leads if not item["held"]]
-    _flag_prices([item for item in scored if not item["held"]], rows, open_leads, currency)
+    open_leads = [item for item in scored if item["group_lead"] == item["listing_id"] and not item["held"]]
     _find_beaten(scored, rows, open_leads, config.get("people") or [], currency)
     return scored
 
