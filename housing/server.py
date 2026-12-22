@@ -6,15 +6,18 @@ import errno
 import json
 import os
 import socket
+import sys
 import threading
 from urllib.parse import urlparse
+import weakref
+import webbrowser
 
 from .cli import collect, geocode_listings, route, setup, state
 from .config import load_config, save_config
 from .ranking import WEIGHT_KEYS, WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
 from .share import render_share_html
-from .store import export_csv
+from .store import export_csv, now
 
 _FAVICON_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -25,7 +28,61 @@ _FAVICON_SVG = (
 )
 
 
+class FindJob:
+    """One search at a time, run in the background and polled by the interface."""
+
+    def __init__(self):
+        self._guard = threading.Lock()
+        self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
+                        "started_at": None, "finished_at": None}
+
+    def status(self) -> dict:
+        with self._guard:
+            return json.loads(json.dumps(self._status))
+
+    def _progress(self, stage, status, message):
+        with self._guard:
+            self._status["stage"] = stage
+            for row in self._status["stages"]:
+                if row["id"] == stage:
+                    if status in ("running", "done", "skipped") and not (row["status"] == "warning" and status == "running"):
+                        row["status"] = "warning" if status == "done" and row["warnings"] else status
+                    if status == "note":
+                        row["notes"].append(message)
+                    elif status == "warning":
+                        row["status"], row["warnings"] = "warning", row["warnings"] + [message]
+                    else:
+                        row["message"] = message
+            self._status["log"] = (self._status["log"] + [message])[-200:]
+
+    def start(self, store, ask, release) -> dict:
+        """Start in a thread; ``release`` is called once when it ends."""
+        from .find import STAGES, run_find
+        with self._guard:
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None,
+                            "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
+                            "started_at": now(), "finished_at": None}
+
+        def work():
+            result = failure = None
+            try:
+                result = run_find(store, ask, self._progress)
+            except (ValueError, OSError, RuntimeError) as exc:
+                failure = str(exc)
+            except Exception as exc:  # Never leave the interface waiting for a job that has died.
+                failure = f"{type(exc).__name__}: {exc}"
+            finally:
+                release()
+                with self._guard:
+                    self._status.update(running=False, stage=None, error=failure, result=result, finished_at=now())
+
+        threading.Thread(target=work, daemon=True).start()
+        return self.status()
+
+
 class Handler(BaseHTTPRequestHandler):
+    _jobs = weakref.WeakKeyDictionary()
+
     def __init__(self, *args, store, lock, **kwargs):
         self.store, self.lock = store, lock
         super().__init__(*args, **kwargs)
@@ -69,6 +126,9 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return not origin or origin in {f"http://{host}" for host in allowed}
 
+    def job(self) -> FindJob:
+        return self._jobs.setdefault(self.server, FindJob())
+
     def do_GET(self):
         if not self.local_request():
             self.send(403, {"error": "Local requests only"})
@@ -83,6 +143,14 @@ class Handler(BaseHTTPRequestHandler):
                 current = state(self.store)
                 html = render_share_html(current["listings"], current["config"], current["rankings"])
                 self.send(200, html, "text/html")
+            elif path == "/api/find/status":
+                self.send(200, self.job().status())
+            elif path == "/api/reach":
+                if self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):  # Another page must not spend requests.
+                    self.send(403, {"error": "Local requests only"})
+                    return
+                from .reach import reach
+                self.send(200, reach(self.store.workspace, load_config(self.store.workspace)))
             elif path == "/api/collection-plan":
                 from .assisted import plan
                 self.send(200, plan(self.store))
@@ -127,9 +195,19 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 10 * 1024 * 1024:
                 raise ValueError("JSON body must be 1 byte to 10 MB")
             body = json.loads(self.rfile.read(length))
+            # Shortlisting and tour notes are single database writes, so they stay available during a long search.
+            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline"):
+                if not isinstance(body, dict):
+                    raise ValueError("Expected an object with a listing id")
+                if self.path == "/api/annotation":
+                    self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
+                else:
+                    self.send(200, self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"}))
+                return
             if not self.lock.acquire(blocking=False):
                 self.send(409, {"error": "Another write or route calculation is running"})
                 return
+            handed_over = False
             try:
                 if self.path == "/api/config":
                     save_config(self.store.workspace, body)
@@ -146,6 +224,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/collect":
                     only = body.get("source") if isinstance(body, dict) else None
                     self.send(200, collect(self.store, only=only))
+                elif self.path == "/api/find":
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected a search such as {city, beds, budget, work: [...]}")
+                    status = self.job().start(self.store, body, self.lock.release)
+                    handed_over = True  # The search holds the write lock until it ends.
+                    self.send(202, status)
                 elif self.path == "/api/setup":
                     if not isinstance(body, dict):
                         raise ValueError("Expected search setup")
@@ -228,7 +312,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send(404, {"error": "Not found"})
             finally:
-                self.lock.release()
+                if not handed_over:
+                    self.lock.release()
         except (ValueError, OSError, RuntimeError) as exc:
             self.send(400, {"error": str(exc)})
 
@@ -258,10 +343,21 @@ def _bind_server(store, port):
     raise OSError(f"Ports {port}..{port + 19} are all in use") from last_error
 
 
-def serve(store, port):
+def can_open_browser() -> bool:
+    """False over SSH or without a display, where opening a browser would fail or take over the terminal."""
+    if os.environ.get("GOLDBLUM_NO_OPEN") or os.environ.get("SSH_CONNECTION"):
+        return False
+    return sys.platform in ("darwin", "win32") or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def serve(store, port, open_browser=False):
     server = _bind_server(store, port)
     note = f" (port {port} was busy)" if port and server.server_port != port else ""
-    print(f"Goldblum: http://127.0.0.1:{server.server_port}{note} (Ctrl-C to stop)", flush=True)
+    url = f"http://127.0.0.1:{server.server_port}"
+    print(f"Goldblum: {url}{note} (Ctrl-C to stop)", flush=True)
+    if open_browser and can_open_browser():
+        # The port is already listening, so the page simply waits for the loop below to start.
+        threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
