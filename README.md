@@ -18,7 +18,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh                                 
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"      # Windows
 ```
 
-Then install Goldblum and tell it who's moving in:
+Open a new terminal window, so it can find `uv`. Then install Goldblum and tell it who's moving in:
 
 ```sh
 uv tool install git+https://github.com/riddlejack/Goldblum
@@ -31,7 +31,7 @@ goldblum find "Austin, TX" --beds 3 --baths 2 --budget 1100 \
 
 `--budget` is per person. The first run takes a few minutes, then opens a ranked shortlist in your browser. If you'd rather fill in a form, run `goldblum` on its own.
 
-That exact search, on December 22, 2026, found 710 homes and took 3 minutes 35 seconds. 86 passed every limit we could check.
+That exact search, on December 22, 2026, took 3 minutes 35 seconds and saved 710 listings. With copies and reposts merged, that day's listings come to 635 homes. 28 pass every limit we could check. 50 more have no commute time, because Goldblum could not place them on the map.
 
 ![The shortlist: apartments ranked for three roommates, with each person's commute drawn against their limit and the rent each against the budget.](docs/assets/demo-shortlist.png)
 
@@ -47,7 +47,7 @@ So I collected everything I could find: 32,242 listing captures, which came down
 
 **What it really costs.** Rent is worked out after free months and monthly fees. Tell it what an hour of commuting is worth to you and it adds that too, so a cheap place an hour away stops looking cheap. It can also suggest a rent split where the person with the longest trip pays less.
 
-**Fewer bad leads.** The same home on several sites becomes one row. You're told when another home beats this one on everything known, and when a rent is low enough to check for a scam. Missing facts stay visible as things to ask about; they never quietly rule a place out.
+**Fewer bad leads.** The same home on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another home beats this one on everything known, and when a rent is low enough to check for a scam. Missing facts stay visible as things to ask about; they never quietly rule a place out, and a home with no commute time is listed but not counted as passing.
 
 **It keeps looking.** Get a message when a new home passes everyone's limits or a price drops:
 
@@ -61,7 +61,7 @@ ntfy, Discord, Slack, Telegram and plain webhooks are supported.
 
 ## Does it work in my city?
 
-These are real first runs from December 22, 2026, with no setup beyond the city and the brief. Counts are listings before merging duplicates.
+These are real first runs from December 22, 2026, with no setup beyond the city and the brief. Counts are listings before merging duplicates. They come from separate runs that only collected, so Austin's differs by two from the search above.
 
 | City | 3-bed search | 1-bed search | Sources |
 |---|---:|---:|---|
@@ -94,7 +94,7 @@ Then ask it to *use setup-search to find us a 3-bedroom in Austin*. Agents draft
 
 Asking a router for one trip at a time means homes × people × directions. For 300 homes and three people that is 1,800 requests, more than twice the daily amount Transitous asks projects to stay under.
 
-Goldblum asks the reverse question instead: from this workplace, how long to each of these 100-odd homes? That took 96 requests for the same 300 homes, including several departure times. Answers are cached, so new listings only cost what's new. Against individual trip plans, typical times were off by 1.2 minutes on average in Chicago (25 trips) and 1.3 in London (15 trips), and 3.5 at worst.
+Goldblum asks the reverse question instead: from this workplace, how long to each of these 100-odd homes? That took 96 requests for the same 300 homes, including several departure times. Answers are cached, so new listings only cost what's new. Against individual trip plans, typical times were off by 1.3 minutes on average, both on 45 random points in Chicago and on 15 in London. The worst was 6.5 minutes, and about one trip in twelve in Chicago was off by more than 3.
 
 The map uses one request per workplace, which returns the travel time to every stop in reach. The overlap is worked out in your browser, so dragging a limit needs no server. [Routing details](docs/routing.md), including how to run your own router.
 
@@ -104,7 +104,7 @@ These are timetable estimates. Driving times ignore traffic. Check your finalist
 
 Your search lives in a `.goldblum/` folder on your computer. Rounded coordinates go to the routing service and addresses to the geocoder; nothing goes to me. The map keeps workplaces in the part of the link after `#`, which browsers don't send to the site, but anyone you share the link with can see them.
 
-By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Some sites' terms don't allow automated reading. Which sources you run, and how, is your decision: every source can be switched on or off, and [the settings are documented](docs/collection.md).
+By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms don't allow automated reading. Which sources you run, and how, is your decision: every source can be switched on or off, and [the settings are documented](docs/collection.md).
 
 ## Commands
 

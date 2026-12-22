@@ -34,7 +34,9 @@ Apartment List, Rentable and AffordableHousing.com give street addresses without
 
 ## Prices that are not open to everybody
 - **Income limits and waiting lists.** Homes marked Income Restricted or Waiting List on AffordableHousing.com are tagged, and so is any US home whose street address is in [HUD's low-income housing tax credit list](https://www.huduser.gov/portal/datasets/lihtc/property.html), since many ads never say so. HUD is asked for the area around the city, never for an address. The list is a guide: ask the building for its limit. `goldblum find --income-restricted include|flag|exclude` (saved as `search.income_restricted`) ranks these homes with the rest, after the rest with a warning (the default), or leaves them out.
-- **Room ads.** When an ad's title offers one room ("room for rent", "roommate wanted", "per room"), the rent of the home is left unknown and the room's price goes in the notes.
+- **Room ads.** When an ad's title offers one room ("room for rent", "roommate wanted", "share expenses", "individual bedroom"), the rent of the home is left unknown and the room's price goes in the notes. Reposts of that ad at the same pin and price are marked too. Only titles are read, so a vague one can slip through; the warning about unusually low rents is the backstop.
+- **Reposts.** Ads on one site with the same pin, bedrooms and rent become one row that links to the others, unless a unit, floor, house number, size or bath count differs. Slightly different rents need similar titles as well. Craigslist puts ads without an address on one pin for the whole area, so two different homes there can share a row.
+- **Prices that are not rents.** A price under 100 a month is treated as unknown, for every source.
 
 ## Browser-assisted portals (`adapter: "assisted"`)
 Read-only DOM extraction recipes (`goldblum assisted script --recipe ...`) cover **Zillow, Redfin, Apartments.com, RentCafe, Compass, Domu, Apartment List, and generic custom selectors**. `goldblum assisted plan` lists the first five for any US city, each with a search address for your brief. Pair with the bundled `collect-browser` skill (`goldblum skills install`) so your AI agent captures pages in batches and saves resumable pagination progress.
@@ -45,7 +47,8 @@ Add local property managers using AppFolio, ManageBuilding, ShowMojo, or JSON fe
 City names, coordinates and time zones come from a bundled [GeoNames](https://www.geonames.org) extract (CC BY 4.0), so setup works offline. Redfin's city numbers come from page addresses in the public Common Crawl index. `housing/cities/build_data.py` rebuilds both.
 
 ## Operational boundaries (use at your own risk)
-- Collectors check `robots.txt`, respect `Crawl-delay` (up to 10 s), wait at least a second between pages, stay on one site, enforce strict page/listing/request caps, and stop immediately on HTTP 401/403/429 or human-verification pages. Redirects are followed only within the same site, after checking the new host's `robots.txt`.
+- Collectors check `robots.txt`, respect `Crawl-delay` (up to 10 s), wait at least a second between pages, stay on one site, enforce strict page/listing/request caps, and stop immediately on HTTP 401/403/429 or human-verification pages. Redirects are followed only within the same site, after checking the new host's `robots.txt`. Wildcards in `robots.txt` count, and the longest matching rule wins. Rechecking saved ads follows the same rules.
+- The optional HomeHarvest source sends its own requests and does not check `robots.txt`.
 - `respect_robots` (default `true`) and `user_agent` can be set on any source, or for the whole workspace under `collection` in `config.json`.
 - Goldblum never logs in, solves CAPTCHAs, or routes through proxies.
 - Website terms of service vary by operator and change over time; scraping is provided strictly use-at-your-own-risk for personal apartment hunting.

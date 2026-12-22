@@ -8,6 +8,10 @@ workplace; ``--homes 300`` adds the full 300 homes x 3 people run. Every answer
 is kept in --cache, so a second run costs no requests. A cold run asks the
 volunteer-run Transitous service for about 75 (Chicago), 55 (London) or, with
 --homes 300 --city chicago, 160 requests: do not loop it.
+
+    uv run python scripts/bench_commutes.py --cache /tmp/fresh --city chicago --seed 5 --points 20 --max-requests 50
+
+checks 20 points nobody has tuned anything on. --points also skips the comparison with 0.6.1.
 """
 
 from __future__ import annotations
@@ -36,9 +40,9 @@ ARRIVE, LEAVE, OLD_DEPART = "09:00", "17:30", "08:00"
 WINDOW = 20
 
 
-def homes_for(city, count):
+def homes_for(city, count, seed=11):
     _, lats, lons, _, _ = CITIES[city]
-    rng = random.Random(11)
+    rng = random.Random(seed)
     return [(round(rng.uniform(*lats), 4), round(rng.uniform(*lons), 4)) for _ in range(count)]
 
 
@@ -48,6 +52,8 @@ def plan(cache, **query):
     url = matrix.TRANSITOUS_URL + "?" + parse.urlencode(query, safe=",;:")
     path = cache / (hashlib.sha256((url + "null").encode()).hexdigest()[:20] + ".json")
     if not path.is_file():
+        if plan.requests >= plan.limit:
+            raise BudgetSpent
         time.sleep(0.5)
         started = time.monotonic()
         with request.urlopen(request.Request(url, headers={"User-Agent": matrix.USER_AGENT}), timeout=60) as response:
@@ -58,7 +64,11 @@ def plan(cache, **query):
     return saved["d"], saved["s"]
 
 
-plan.requests = 0
+class BudgetSpent(Exception):
+    pass
+
+
+plan.requests, plan.limit = 0, 10_000
 
 
 def at(day, clock, tz):
@@ -118,7 +128,7 @@ def describe(label, pairs):
     differ = sum((ours is None) != (true is None) for ours, true in pairs)
     if errors:
         print(f"  {label:<34} n={len(both):<3} mean error {statistics.mean(map(abs, errors)):4.1f} min   "
-              f"worst {max(map(abs, errors)):4.1f}   bias {statistics.mean(errors):+.1f}   found by only one side: {differ}")
+              f"worst {max(map(abs, errors)):4.1f}   over 3 min: {sum(abs(e) > 3 for e in errors)}   bias {statistics.mean(errors):+.1f}   found by only one side: {differ}")
 
 
 def main():
@@ -127,6 +137,9 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--homes", type=int, default=0, help="also time this many homes x 3 people")
     parser.add_argument("--date", default=None)
+    parser.add_argument("--seed", type=int, default=11, help="which random points; the waiting correction was chosen on 11")
+    parser.add_argument("--points", type=int, default=0, help="check this many points against /plan and nothing else")
+    parser.add_argument("--max-requests", type=int, default=0, help="stop once this many requests have been sent")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
     seconds, batch_requests = [], 0
@@ -134,7 +147,8 @@ def main():
         works, _, _, tz, checked = CITIES[city]
         day = args.date or routing._next_tuesday(tz)
         everyone = [["walk", "transit"], ["walk", "transit"], ["walk", "bike", "transit"]]
-        homes = homes_for(city, max(checked, args.homes))
+        checked = args.points or checked
+        homes = homes_for(city, max(checked, args.homes), args.seed)
         started = time.monotonic()
         payload = new_method(args.cache, city, homes, day, everyone if args.homes else everyone[:1], arrive_by=ARRIVE)
         elapsed = time.monotonic() - started
@@ -146,16 +160,27 @@ def main():
         else:
             print(f"  from cache; when first run: {meta['seconds']} s, {meta['requests_made']} requests")
         rows = {(row["listing_id"], row["mode"]): row for row in payload["results"] if row["person_id"] == "person0"}
-        typical, bad = [], []
-        for index, home in enumerate(homes[:checked]):
-            row = rows[(str(index), "transit")]
-            for outbound, name, clock in ((True, "outbound", ARRIVE), (False, "return", LEAVE)):
-                true, true_bad, took = reference(args.cache, home, works[0], at(day, clock, tz), outbound)
-                seconds.append(took)
-                typical.append((row[f"{name}_minutes"], true))
-                bad.append((row[f"{name}_bad_day_minutes"], true_bad))
+        if args.max_requests:
+            plan.limit = max(0, args.max_requests - batch_requests)
+        typical, bad, bias = [], [], {"outbound": [], "return": []}
+        try:
+            for index, home in enumerate(homes[:checked]):
+                row = rows[(str(index), "transit")]
+                for outbound, name, clock in ((True, "outbound", ARRIVE), (False, "return", LEAVE)):
+                    true, true_bad, took = reference(args.cache, home, works[0], at(day, clock, tz), outbound)
+                    seconds.append(took)
+                    typical.append((row[f"{name}_minutes"], true))
+                    bad.append((row[f"{name}_bad_day_minutes"], true_bad))
+                    bias[name].append(typical[-1])
+        except BudgetSpent:
+            print(f"  stopped at {args.max_requests} requests")
         describe("typical trip vs /plan", typical)
+        for name, pairs in bias.items():
+            describe(f"  {name} only", pairs)
         describe("bad day vs /plan", bad)
+        if args.points:
+            (args.cache / f"pairs-{city}-{args.seed}.json").write_text(json.dumps({"homes": homes[:checked], "typical": typical, "bad_day": bad}))
+            continue
         # The previous method, and the new one asked the same "leave at 8:00" question.
         sample = homes[:10]
         depart = new_method(args.cache, city, sample, day, everyone[:1], outbound_time=OLD_DEPART)

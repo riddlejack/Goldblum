@@ -28,11 +28,24 @@ Goldblum compares outbound and return commutes separately for every person in th
 - `routing.time_samples` and `routing.time_sample_minutes` change the sampling. Fewer samples mean fewer requests and rougher numbers.
 - Without a `routing.date`, commutes use the coming Tuesday, skipping December 22 to January 3 when timetables are thin.
 
-Checked against full `/plan` itineraries on 25 random points in Chicago and 15 in London, both directions: typical trips were off by 1.2 and 1.3 minutes on average, 3.5 at worst. The waiting correction was chosen using these same points. Repeat it with `scripts/bench_commutes.py`.
+Checked against full `/plan` itineraries for typical trips, both directions:
+
+| Points | Trips | Average error | Worst | Off by more than 3 min | Bias |
+|---|---:|---:|---:|---:|---:|
+| Chicago, 25 points the waiting correction was chosen on | 46 | 1.2 min | 3.5 | 2 | -0.1 |
+| Chicago, 20 fresh points | 40 | 1.3 min | 6.5 | 5 | 0.0 |
+| Chicago, both together | 86 | 1.3 min | 6.5 | 7 | 0.0 |
+
+15 points in London, also used to choose the correction, were off by 1.3 minutes on average. The fresh points show no lean towards short or long trips, so nothing was adjusted after seeing them. The large misses were mostly morning trips that came out too long. Repeat it with `scripts/bench_commutes.py`; `--seed` picks new points.
 
 ## Household ranking rules
 - **Walk & transit** legs can mix freely outbound vs return (e.g., walk in the morning, bus home).
 - **Bike & drive** require a valid round trip in the same mode so your bike or car comes home with you.
 - **Driving** requires `routing.drive_enabled: true`, uses uncongested OSM speeds (no rush-hour traffic), and adds `drive_parking_minutes` per leg.
-- **Missing routes** remain `null` and are never treated as zero minutes.
+- **Missing routes** remain `null` and are never treated as zero minutes. Each person stands in one of four places, the same in the app, the terminal and `watch`:
+  - *timed*, within their cap;
+  - *over* their cap;
+  - *no trip found*: the router found trips to this workplace from other homes but none from this one, which rules the home out;
+  - *not timed*: the request failed, the home could not be placed on the map, or there is no timetable for the workplace at all. These homes are listed after the timed ones and never count as passing.
+- **Half an answer:** if one way of travelling failed and the others are over the cap, the person is not timed rather than over. The next `find`, `watch` or refresh asks again.
 - Editing caps (`max_minutes`) or `days_per_week` re-ranks immediately from cached geometry without re-querying any routing engine.
