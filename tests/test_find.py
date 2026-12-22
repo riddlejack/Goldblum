@@ -53,7 +53,6 @@ def world(monkeypatch):
     monkeypatch.setattr("housing.collectors.collect_source", collect_source)
     monkeypatch.setattr("housing.geocode.geocode_any", geocode_any)
     monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
-    monkeypatch.setattr(routing, "_sleep", lambda s: None)
 
     def compute(listings, config, output):
         listings = list(listings)
@@ -131,6 +130,23 @@ def test_a_failed_router_or_unknown_workplace_leaves_a_usable_shortlist(tmp_path
     assert "far from Austin" in result["workplaces"][2]["error"]
 
 
+@pytest.mark.parametrize("address,known", [
+    ("Austin, TX", False), ("Austin, TX 78704", False), ("Hyde Park, Austin", False), ("London E8", False), (None, False),
+    ("500 W 2nd St, Austin, TX", True), ("12000 Metric Blvd, Austin", True), ("Duval St, Austin", True), ("E 38th & Duval", True),
+    ("London E8 3PN", True), ("Examplestrasse 12, 10115 Berlin", True), ("Oranienstraße, Berlin", True),
+])
+def test_an_area_is_not_an_address(address, known):
+    assert cli.names_a_street(address) is known
+
+
+def test_ads_naming_only_a_town_get_no_invented_commute(tmp_path, world):
+    world["homes"] = [{"id": "vague", "title": "Bright three bed", "address": "Austin, TX", "rent": 900, "bedrooms": 3, "bathrooms": 2}, HOMES[0]]
+    result = find.run_find(Store(tmp_path), ASK)
+    assert "Austin, TX" not in world["looked_up"]
+    assert [r["id"] for r in result["top"]] == ["fake:near", "fake:vague"] and result["top"][1]["commutes"][0]["minutes"] is None
+    assert "Bright three bed" in find.table(result)
+
+
 def test_saved_commutes_survive_a_new_untimed_home(tmp_path, world):
     store = Store(tmp_path)
     find.run_find(store, ASK)
@@ -162,6 +178,7 @@ def test_a_second_city_does_not_overwrite_the_first(tmp_path, world):
 
 
 def test_an_unlisted_city_gets_its_own_timezone_and_currency(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(find, "resolve_city_meta", lambda city: {"timezone": "UTC", "currency": "USD", "matched": False})
     monkeypatch.setattr("housing.geocode.geocode_nominatim", lambda *a: {"matches": [{"address": "Gdynia, Polska", "lat": 54.5, "lon": 18.5}]})
     monkeypatch.setattr(find, "_transitous", lambda path, **k: [{"tz": "Europe/Warsaw", "country": "PL"}] if path == "reverse-geocode" else [])
     find.run_find(Store(tmp_path), {"city": "Gdynia"})

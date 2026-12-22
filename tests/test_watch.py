@@ -10,7 +10,7 @@ from housing.store import Store
 def home(ident, rent=1000, source="s", **extra):
     return {"id": ident, "source": source, "title": "Invented flat", "address": f"{ident} Invented St", "url": f"https://homes.example/{ident}",
             "currency": "USD", "rent_each": rent, "rent_total": rent * 2, "bedrooms": 2, "bathrooms": 1, "score": 70, "over_limits": [],
-            "unknown": [], "ruled_out": False, "commutes": [{"name": "Alex", "minutes": 20, "mode": "bike", "cap": 30, "over": False}], **extra}
+            "unknown": [], "ruled_out": False, "also_on": [], "copy_of": None, "commutes": [{"name": "Alex", "minutes": 20, "mode": "bike", "cap": 30, "over": False}], **extra}
 
 
 @pytest.fixture
@@ -67,6 +67,15 @@ def test_a_source_that_was_down_at_the_start_does_not_flood(round_of):
     assert round_of([home("1")]) == []
     assert round_of([home("1"), home("2", source="late"), home("3", source="late")], ok=("s", "late")) == []
     assert len(round_of([home("1"), home("2", source="late"), home("4", source="late")], ok=("s", "late"))) == 1
+
+
+def test_a_known_home_listed_on_a_second_site_is_not_new(round_of):
+    round_of([home("1")])
+    second = home("2", 950, also_on=[{"id": "1"}])
+    assert round_of([second, home("1", copy_of="2")]) == []
+    pair = [home("3", also_on=[{"id": "4"}]), home("4", copy_of="3")]
+    assert round_of(pair, fail=True) == []
+    assert len(round_of(pair)) == 1 and round_of(pair) == []
 
 
 def test_rent_split_changes_are_not_price_drops(round_of):

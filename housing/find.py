@@ -362,6 +362,8 @@ def home_rows(value: dict) -> list[dict]:
             ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False} for name in names.values()],
             "over_limits": over, "unknown": unknown,
             "reasons": list(scored.get("reasons") or []), "warnings": list(scored.get("warnings") or []),
+            "also_on": [{"id": c.get("listing_id"), "source": c.get("source"), "url": c.get("url")} for c in scored.get("also_on") or []],
+            "copy_of": scored["group_lead"] if scored.get("group_lead") not in (None, scored["listing_id"]) else None,
             "ruled_out": (listing.get("annotation") or {}).get("status") == "rejected"
                          or (listing.get("pipeline") or {}).get("stage") == "dropped"
                          or (listing.get("pipeline") or {}).get("live_status") == "unavailable",
@@ -372,7 +374,7 @@ def home_rows(value: dict) -> list[dict]:
 def repost_key(home: dict) -> str | None:
     """The same home advertised twice, or again under a new listing number."""
     where = str(home["address"] or "")
-    if not re.search(r"\d", where):  # Only a neighbourhood; the title has to match as well.
+    if not cli.names_a_street(where):  # Only a neighbourhood; the title has to match as well.
         where += str(home["title"] or home["id"])
     return f"{re.sub(r'[^a-z0-9]+', '', where.lower())}|{home['rent_total']:g}|{home['bedrooms']}" if home["rent_total"] is not None else None
 
@@ -414,19 +416,22 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
         problem("collect", f"Collecting stopped: {exc}")
 
     listings = store.listings()
-    missing = [r for r in listings if r.get("lat") is None and r.get("address")]
+    unplaced = [r for r in listings if r.get("lat") is None]
+    missing = [r for r in unplaced if cli.names_a_street(r.get("address"))]
     if missing:
-        progress("locate", "running", f"Looking up {_plural(len(missing), 'address', 'addresses')} (about one a second) ...")
+        progress("locate", "running", f"Looking up addresses for {_plural(len(missing), 'home')}, about one a second ...")
         try:
             result = cli.geocode_listings(store, geocode_limit)
-            text = f"{result['listings_updated']} of {len(missing)} placed"
+            text = f"{result['listings_updated']} of {_plural(len(missing), 'home')} placed"
             if result["over_limit"]:
                 text += f"; {result['over_limit']} left for next time ({geocode_limit} lookups per run)"
             progress("locate", "done", text)
         except (ValueError, OSError, RuntimeError) as exc:
             problem("locate", f"Address lookup stopped: {exc}")
     else:
-        progress("locate", "done", "Every home with an address already has a location" if listings else "Nothing to place")
+        progress("locate", "done", "Every home with a street address already has a location" if listings else "Nothing to place")
+    if len(unplaced) > len(missing):
+        progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'ad')} without a street address, so no commute for those")
 
     located = sum(r.get("lat") is not None for r in store.listings())
     people = config.get("people", [])
@@ -444,6 +449,8 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
                 from .routing import rank_listings
                 ranked = rank_listings([r for r in store.listings() if r.get("lat") is not None], people, payload)
                 timed = sum(r["complete"] for r in ranked)
+                for warning in payload.get("warnings") or []:
+                    problem("commute", str(warning))
                 progress("commute", "done", f"{timed} of {_plural(located, 'home')} timed for everyone")
         except Exception as exc:  # The shortlist is still useful without commutes.
             problem("commute", f"Commutes could not be timed: {exc}. Homes are ranked without them; run find again to retry.")
@@ -499,10 +506,12 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
     progress("rank", "running", "Ranking ...")
     value = cli.state(store)
     rows = home_rows(value)
-    passing = [r for r in rows if r["passes"] and not r["ruled_out"]]
-    progress("rank", "done", f"{len(passing)} of {_plural(len(rows), 'home')} pass every known limit")
+    homes = [r for r in rows if not r["copy_of"]]  # One home on two sites counts once.
+    passing = [r for r in homes if r["passes"] and not r["ruled_out"]]
+    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} pass every known limit")
     top, shown = [], set()
-    for row in passing or [r for r in rows if not r["ruled_out"]]:
+    passing.sort(key=lambda r: any(c["minutes"] is None for c in r["commutes"]))  # Homes with a known commute first.
+    for row in passing or [r for r in homes if not r["ruled_out"]]:
         key = repost_key(row)
         if len(top) < 10 and (key is None or key not in shown):
             top.append(row)
@@ -511,7 +520,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
         "workspace": str(store.workspace), "city": config["city"], "currency": config["currency"], "search": config["search"],
         "status": "empty" if not rows else "partial" if problems else "ok",
         "workplaces": matched, "problems": problems, "notes": notes,
-        "counts": {"homes": len(rows), "new": len([r for r in rows if r["id"] not in before]), "passing": len(passing)},
+        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing)},
         "top": top,
     }
 
@@ -565,7 +574,7 @@ def table(result: dict) -> str:
             cells.append(f"  {text:>{width}}")
         rent = "?" if row["rent_each"] is None else _fmt_money(row["rent_each"], row["currency"])
         lines.append(f"{number:>2}  {row['score']:>5}  {rent:>7}  {show(row['bedrooms']) + '/' + show(row['bathrooms']):<7}"
-                     + "".join(cells) + "  " + _clip(row["address"] or row["title"] or row["id"], room))
+                     + "".join(cells) + "  " + _clip(row["address"] if cli.names_a_street(row["address"]) else row["title"] or row["address"] or row["id"], room))
         if row["url"]:
             lines.append(" " * 11 + row["url"])
         remarks = []
@@ -579,7 +588,7 @@ def table(result: dict) -> str:
             remarks.append("no trip found for " + ", ".join(untimed))
         if remarks:
             lines.append(" " * 11 + "; ".join(remarks))
-    if names:
+    if names and any(c["minutes"] is not None for r in rows for c in r["commutes"]):
         lines += ["", "Minutes are each person's slower direction: t transit, b bike, w walk, d drive, * a mix, ! over their limit."]
     return "\n".join(lines)
 

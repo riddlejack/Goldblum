@@ -159,7 +159,8 @@ def reach(workspace: Path, config: dict) -> dict:
         cap = person.get("max_minutes")
         # A little past the cap, so the map can follow a cap slider without another request.
         limit = min(120, math.ceil((cap or 45) + 15))
-        clock = destination.get("outbound_time") or routing.get("outbound_time") or "08:00"
+        clock = (destination.get("arrive_by") or destination.get("outbound_time")
+                 or routing.get("arrive_by") or routing.get("outbound_time") or "08:00")
         local = datetime.fromisoformat(f"{day}T{clock}:00").replace(tzinfo=zone)
         arrive = local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         row = {

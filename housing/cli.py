@@ -7,6 +7,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -124,6 +125,23 @@ def _km_apart(a, b) -> float:
     return 111.32 * math.hypot(a[0] - b[0], (a[1] - b[1]) * math.cos(lat))
 
 
+_STREET_WORD = re.compile(
+    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
+    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
+
+
+def names_a_street(address) -> bool:
+    """Whether an address says where the home is, rather than only its town, area or postcode district.
+
+    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
+    """
+    text = str(address or "")
+    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
+        return True
+    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
+    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
+
+
 def geocode_listings(store, limit=25, provider="auto"):
     from .geocode import geocode_any
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -135,7 +153,9 @@ def geocode_listings(store, limit=25, provider="auto"):
     updated, unresolved, lookups = [], [], {}
     providers_used = set()
     new_lookups = skipped = 0
-    waiting = [row for row in store.listings() if row.get("lat") is None and row.get("address")]
+    unplaced = [row for row in store.listings() if row.get("lat") is None and row.get("address")]
+    waiting = [row for row in unplaced if names_a_street(row["address"])]
+    unresolved += [{"id": row["id"], "reason": "The ad names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
     # Homes that fit the brief are looked up first, in case the limit is reached.
     waiting.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
     for row in waiting:

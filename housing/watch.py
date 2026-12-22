@@ -51,7 +51,7 @@ def describe_home(event: dict) -> str:
         facts[0] += f" (was {_fmt_money(event['previous_rent_each'], home['currency'])})"
     if home["bedrooms"] is not None:
         facts.append(f"{figure(home['bedrooms'])} bed" + (f" / {figure(home['bathrooms'])} bath" if home["bathrooms"] is not None else ""))
-    lines = [("Price drop: " if event["kind"] == "price_drop" else "New: ") + " ".join(str(home["address"] or home["title"] or "Apartment").split())[:160],
+    lines = [("Price drop: " if event["kind"] == "price_drop" else "New: ") + " ".join(str((home["address"] if cli.names_a_street(home["address"]) else home["title"] or home["address"]) or "Apartment").split())[:160],
              ", ".join(facts)]
     trips = [f"{c['name']} {c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
     if trips:
@@ -167,8 +167,11 @@ def compare(memory: dict, homes: list[dict], sources_ok: set[str], configured: s
             memory["homes"][home["id"]] = {"low": cost, "state": "seen"}
             if key:
                 seen_keys.add(key)
+        elif home["copy_of"]:
+            continue  # The same home on another site; its leading listing speaks for it.
         elif saved is None or saved["state"] == "waiting":
-            if passes and (key is None or key not in seen_keys):
+            known_elsewhere = any(memory["homes"].get(c["id"], {}).get("state") == "seen" for c in home["also_on"])
+            if passes and not known_elsewhere and (key is None or key not in seen_keys):
                 fresh.append({"kind": "new", "home": home, "key": key})
                 if key:
                     seen_keys.add(key)
