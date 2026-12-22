@@ -61,7 +61,11 @@
     add("link", { rel: "stylesheet", href: `${base}maplibre-gl.css` })
       .then(() => add("script", { src: `${base}maplibre-gl.js` }))
       .then(() => add("script", { src: `${base}leaflet-maplibre-gl.js` }))
-      .then(() => window.L.maplibreGL({ style: "https://tiles.openfreemap.org/styles/positron" }).addTo(map))
+      .then(() => {
+        window.L.maplibreGL({ style: "https://tiles.openfreemap.org/styles/positron", fadeDuration: 0, padding: 0.12 }).addTo(map);
+        map.invalidateSize({ pan: false });
+        map.fire("moveend"); // the map may have moved while this was loading
+      })
       .catch(() => {});
     return true;
   }

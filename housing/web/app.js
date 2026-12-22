@@ -88,8 +88,8 @@
       return new Intl.NumberFormat(undefined, {
         style: "currency",
         currency: currencyCode(),
-        maximumFractionDigits: Number.isInteger(n) ? 0 : 0,
-      }).format(n);
+        maximumFractionDigits: 0,
+      }).format(window.GoldblumRank.round(n)); // as the shared page and the terminal round it
     } catch (_) {
       return `${currencyCode()} ${Math.round(n).toLocaleString()}`;
     }
@@ -559,7 +559,7 @@
     axis.setAttribute("aria-hidden", "true");
     const step = max > 100 ? 40 : max > 60 ? 20 : 15;
     const marks = [];
-    for (let t = 0; t < max * 0.85; t += step) marks.push(t);
+    for (let t = 0; t < max * 0.78; t += step) marks.push(t);
     for (const t of [...marks, max]) {
       const tick = el("span", "", t === max ? `${t} min` : String(t));
       tick.style.left = pct(t / max);
@@ -965,7 +965,7 @@
     }
     priceCol.append(rentMeter(item.cost_per_person));
     if (item.true_monthly_cost !== null) {
-      const real = el("div", "price-sub price-true", `${fmtMoney(item.true_monthly_cost)}/mo with commuting time`);
+      const real = el("div", "price-sub price-true", `${fmtMoney(item.true_monthly_cost)}/mo with commuting`);
       real.title = `${fmtMoney(item.effective_monthly_cost)} rent plus ${Math.round(item.commute_hours_month)} hours a month at ${fmtMoney(hourValue())} an hour`;
       priceCol.append(real);
     }
@@ -1075,6 +1075,7 @@
     right.append(el("h4", "", "Tour and outreach"));
     const stageRow = el("label", "drawer-stage");
     const stageSel = el("select", "stage-select");
+    stageSel.dataset.key = "stage";
     STAGES.forEach(([val, label]) => {
       const opt = el("option", "", label);
       opt.value = val;
@@ -1109,6 +1110,7 @@
     const st = el("span", "form-status", "");
     const saveBtn = el("button", "btn btn-ink btn-sm", "Save");
     saveBtn.type = "submit";
+    saveBtn.dataset.key = "save";
     saveRow.append(st, saveBtn);
 
     form.append(row1, nextIn, noteIn, saveRow);
