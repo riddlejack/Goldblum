@@ -147,6 +147,15 @@ test("the command is ready to paste, and nothing in a shared link can escape its
   assert.doesNotMatch(nasty.replace(/ \\\n  /g, " "), /[$`\\!;~\n]/);
 });
 
+test("the command follows what is typed, and never pairs a new workplace with the old city", () => {
+  const maya = { name: "Maya", place: "Example Tower", asked: "Example Tower", city: "Springfield", cap: 35, mode: "transit" };
+  const state = { city: "Springfield", region: "Illinois", beds: 1, budget: 900, people: [maya] };
+  assert.match(L.commandFor(state), /find "Springfield, Illinois"[^]*"Maya: Example Tower, Springfield, 35 min/);
+  const moved = { ...state, people: [{ ...maya, place: "Example University, Shelbyville" }, { ...maya, name: "Sam" }] };
+  assert.match(L.commandFor(moved), /find "Your city"[^]*"Maya: Example University, Shelbyville, 35 min[^]*"Sam: Example Tower, Springfield/);
+  assert.doesNotMatch(L.commandFor({ ...state, people: [{ ...maya, place: "" }] }), /Example Tower/);
+});
+
 test("a shared link brings back the same page, and a broken one does no harm", () => {
   const state = { city: "Springfield", region: "OR", country: "US", beds: 2, budget: 950, spot: { lat: 45.1, lon: 10.2 },
     people: [{ name: "Ana ~ B", place: "Café & Co, 5 Main St", lat: 45, lon: 10, cap: 35, mode: "bike" }, { name: "", place: "", cap: 40, mode: "transit" }] };

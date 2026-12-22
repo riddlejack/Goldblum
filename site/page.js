@@ -381,8 +381,7 @@
   }
 
   function renderCommand() {
-    const people = state.people.map((p) => ({ ...p, place: p.asked && p.city && !p.asked.toLowerCase().includes(p.city.toLowerCase()) ? `${p.asked}, ${p.city}` : p.asked || p.place }));
-    $("command").textContent = `uv tool install git+https://github.com/riddlejack/goldblum\n${Links.findCommand([state.city, state.region].filter(Boolean).join(", "), people, { beds: state.beds, budget: state.budget })}`;
+    $("command").textContent = `uv tool install git+https://github.com/riddlejack/goldblum\n${Links.commandFor(state)}`;
   }
 
   /* ------------------------------------------------------------ looking things up, only on the button */
@@ -514,7 +513,7 @@
       for (const p of waiting) if (/…$/.test(p.note)) tell(p, "");
     }
     busy = false;
-    const first = state.people.find((p) => p.city);
+    const first = state.people.find((p) => p.city && p.place === p.asked);
     if (first) {
       state.city = first.city;
       state.country = first.country;

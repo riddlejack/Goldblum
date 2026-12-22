@@ -76,6 +76,20 @@
     return parts.join(" \\\n  ");
   }
 
+  /* The command for what is typed right now. The city is only known once every workplace has been looked up: until then
+   * it may be the city of a workplace that has since been typed over, so the command asks for it instead. */
+  function commandFor(state) {
+    const typed = (p) => String(p.place || "").trim();
+    const settled = (p) => !typed(p) || typed(p) === String(p.asked || "").trim();
+    const people = state.people.map((p) => {
+      const place = typed(p);
+      const city = settled(p) && p.city && !place.toLowerCase().includes(p.city.toLowerCase()) ? p.city : "";
+      return { ...p, place: place && city ? `${place}, ${city}` : place };
+    });
+    const city = state.people.every(settled) ? [state.city, state.region].filter(Boolean).join(", ") : "";
+    return findCommand(city, people, { beds: state.beds, budget: state.budget });
+  }
+
   /* The whole page state after the # of its own address. Browsers never send that part to a server. */
   function toFragment(state) {
     const q = new URLSearchParams();
@@ -165,7 +179,7 @@
     return hours ? `Etc/GMT${hours > 0 ? "-" : "+"}${Math.abs(hours)}` : "Etc/GMT"; // the Etc names run backwards
   }
 
-  const api = { rentalLinks, shellSafe, findCommand, toFragment, fromFragment, zoneFor };
+  const api = { rentalLinks, shellSafe, findCommand, commandFor, toFragment, fromFragment, zoneFor };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.GoldblumLinks = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
