@@ -3,7 +3,7 @@ import json
 import threading
 import time
 from functools import partial
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -466,3 +466,50 @@ def test_the_first_form_can_set_and_clear_a_move_in_date(tmp_path, world):
     result = find.run_find(store, {**ASK, "move_in": "2027-01-31"})
     assert "fake:late" not in {r["id"] for r in result["top"]}
     assert "move_in_date" not in {k for k, v in find.run_find(store, {"move_in": ""})["search"].items() if v}
+
+
+def test_a_real_router_that_goes_down_and_comes_back(tmp_path, monkeypatch):
+    """The whole path against a local MOTIS stand-in: bike times are cached without a date, so only transit fails."""
+    router = {"down": False, "requests": 0}
+
+    class Motis(BaseHTTPRequestHandler):
+        def do_POST(self):
+            router["requests"] += 1
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            answer = ({"street_durations": [None] * len(body["many"]), "transit_durations": [[{"duration": 1320}]] * len(body["many"])}
+                      if "intermodal" in self.path else [{"duration": 3300}] * len(body["many"]))
+            self.send_response(503 if router["down"] else 200)
+            self.end_headers()
+            self.wfile.write(json.dumps(answer).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Motis)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr("housing.matrix._sleep", lambda seconds: None)
+    store, config = Store(tmp_path), default_config("Austin, TX")
+    config["people"] = [{"id": "alex", "name": "Alex", "modes": ["transit", "bike"], "max_minutes": 35,
+                         "destinations": [{"id": "work", "name": "Work", "lat": 30.2, "lon": -97.7, "days_per_week": 5}]}]
+    config["routing"] = {"engine": "motis", "motis_url": f"http://127.0.0.1:{server.server_port}/api/v1/plan", "date": "2027-01-05"}
+    save_config(tmp_path, config)
+    store.import_rows(rows([{"id": "a", "rent": 1000, "bedrooms": 1, "lat": 30.3, "lon": -97.7}]))
+
+    def standing():
+        cli.route(store, only_new=True)
+        person = cli.state(store)["rankings"][0]["people"][0]
+        return person["status"], person["best_mode"]
+
+    try:
+        assert standing() == ("timed", "transit")
+        config["routing"]["date"] = "2027-01-12"
+        save_config(tmp_path, config)
+        router["down"] = True
+        assert standing() == ("unknown", None) and standing() == ("unknown", None)
+        router["down"] = False
+        assert standing() == ("timed", "transit")
+        asked = router["requests"]
+        assert standing() == ("timed", "transit") and router["requests"] == asked
+    finally:
+        server.shutdown()
+        server.server_close()

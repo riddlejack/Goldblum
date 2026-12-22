@@ -64,7 +64,7 @@ def _commute_problem(store, config, routes) -> str | None:
         pass
     failed = len({r["listing_id"] for r in routes.get("results") or [] if r.get("unavailable_reason") == "routing_request_failed"})
     if failed:
-        return f"The router did not answer for {failed} home{'' if failed == 1 else 's'}. Time commutes again to fill the gaps."
+        return f"The router did not answer for {failed} home{'' if failed == 1 else 's'}."
     return None
 
 

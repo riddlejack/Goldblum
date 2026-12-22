@@ -636,7 +636,7 @@ def table(result: dict) -> str:
         if remarks:
             lines.append(" " * 11 + "; ".join(remarks))
     if result["counts"]["untimed"]:
-        lines += ["", f"{not_timed_yet(result['counts']['untimed'])}: the ad gives no street address, or the router did not answer. "
+        lines += ["", f"{not_timed_yet(result['counts']['untimed'])}: the home could not be placed on the map, or the router did not answer. "
                       "They are in the app, below the timed ones."]
     held = result["counts"].get("income_restricted", 0) - sum(r["income_restricted"] for r in rows)
     if held > 0:

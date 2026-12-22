@@ -205,7 +205,7 @@
     const col = el("div", "commute-col");
     const names = personNames();
     const placed = num(item.listing.lat) !== null;
-    if (!placed && names.size) col.append(el("p", "commute-sum", "No street address in the ad, so no commute"));
+    if (!placed && names.size) col.append(el("p", "commute-sum", "Not placed on the map, so no commute"));
     else if (!item.commute && names.size) col.append(el("p", "commute-sum", "Commutes not timed yet"));
     (item.commute && item.commute.people ? item.commute.people : []).forEach((pr) => {
       const name = names.get(String(pr.person_id)) || pr.person_id;
