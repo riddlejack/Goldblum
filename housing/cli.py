@@ -4,11 +4,18 @@ from __future__ import annotations
 import argparse
 import importlib.resources
 import json
+import math
 import os
+import queue
+import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import __version__
 from .cities_meta import resolve_city_meta
@@ -17,25 +24,46 @@ from .ranking import WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
 from .search import assess, effective_monthly_cost, summarize, validate_search
 from .share import render_share_html
-from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings
+from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
 
 
 def print_json(value, *, file=None):
     print(json.dumps(value, indent=2, allow_nan=False), file=file or sys.stdout)
 
 
+def _origins(listings) -> dict:
+    return {str(row["id"]): [row["lat"], row["lon"]] for row in listings if row.get("lat") is not None}
+
+
+def _saved_routes(store) -> dict:
+    path = store.workspace / "routes.json"
+    return json.loads(path.read_text()) if path.exists() else {"results": [], "status": "not_run"}
+
+
+def current_routes(listings, config, routes) -> dict:
+    """Saved commutes that still apply: all of them, or those of homes that have not moved since."""
+    from .routing import config_fingerprint, routes_match
+    if not routes.get("results") or routes_match(listings, config, routes):
+        return routes
+    timed = routes.get("origins")
+    if isinstance(timed, dict) and routes.get("config_fingerprint") == config_fingerprint(config):
+        here = _origins(listings)
+        kept = [r for r in routes["results"] if timed.get(str(r["listing_id"])) == here.get(str(r["listing_id"]), "moved")]
+        if kept:
+            waiting = len(here) - len({str(r["listing_id"]) for r in kept})
+            return {**routes, "results": kept, "status": "partial",
+                    "message": f"{waiting} home{'' if waiting == 1 else 's'} not timed yet. Run goldblum route to add them."}
+    return {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
+
+
 def state(store):
     config = load_config(store.workspace)
     listings = store.review_listings()
-    path = store.workspace / "routes.json"
-    routes = json.loads(path.read_text()) if path.exists() else {"results": [], "status": "not_run"}
+    routes = current_routes(listings, config, _saved_routes(store))
     rankings = []
     if routes.get("results"):
-        from .routing import rank_listings, routes_match
-        if routes_match(listings, config, routes):
-            rankings = rank_listings(listings, config.get("people", []), routes)
-        else:
-            routes = {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
+        from .routing import rank_listings
+        rankings = rank_listings(listings, config.get("people", []), routes)
     rank_by_id = {str(r["listing_id"]): r for r in rankings if isinstance(r, dict)}
     for listing in listings:
         listing["search"] = assess(listing, config.get("search", {}), rank_by_id.get(str(listing["id"])))
@@ -81,10 +109,37 @@ def setup(store, city, search, include_sources=True, *, timezone=None, currency=
     if include_sources and clean_city:
         defaults = default_sources(clean_city, config["search"])
         generated = {s["id"] for s in defaults}
-        custom = [s for s in config.get("sources", []) if s["id"] not in generated and not s.get("catalog_source")]
+        same_city = clean_city.lower() == prev_city.lower()
+        if same_city:  # Saving the same search again keeps sources the household switched on or off.
+            switched_off = {s["id"] for s in config.get("sources", []) if s.get("enabled") is False}
+            for source in defaults:
+                source["enabled"] = source["id"] not in switched_off
+        custom = [s for s in config.get("sources", []) if s["id"] not in generated and (same_city or not s.get("catalog_source"))]
         config["sources"] = defaults + custom
     save_config(store.workspace, config)
     return {"saved": True, "city_meta": meta, "config": config}
+
+
+def _km_apart(a, b) -> float:
+    lat = math.radians((a[0] + b[0]) / 2)
+    return 111.32 * math.hypot(a[0] - b[0], (a[1] - b[1]) * math.cos(lat))
+
+
+_STREET_WORD = re.compile(
+    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
+    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
+
+
+def names_a_street(address) -> bool:
+    """Whether an address says where the home is, rather than only its town, area or postcode district.
+
+    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
+    """
+    text = str(address or "")
+    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
+        return True
+    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
+    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
 
 
 def geocode_listings(store, limit=25, provider="auto"):
@@ -94,25 +149,37 @@ def geocode_listings(store, limit=25, provider="auto"):
     config = load_config(store.workspace)
     city = config.get("city", "")
     currency = config.get("currency", "USD")
+    center = config.get("center")
     updated, unresolved, lookups = [], [], {}
     providers_used = set()
-    for row in store.listings():
-        if row.get("lat") is not None or not row.get("address"):
-            continue
+    new_lookups = skipped = 0
+    unplaced = [row for row in store.listings() if row.get("lat") is None and row.get("address")]
+    waiting = [row for row in unplaced if names_a_street(row["address"])]
+    unresolved += [{"id": row["id"], "reason": "The ad names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
+    # Homes that fit the brief are looked up first, in case the limit is reached.
+    waiting.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
+    for row in waiting:
         address = row["address"]
         if city and city.split(",")[0].strip().lower() not in address.lower():
             address += ", " + city
         if address not in lookups:
-            if len(lookups) >= limit:
-                break
+            if new_lookups >= limit:
+                skipped += 1
+                continue
             try:
                 res = geocode_any(address, store.workspace / "geocodes", city=city, currency=currency, provider=provider)
-                lookups[address] = res.get("matches", [])
+                new_lookups += not res.get("cached")
+                matches = res.get("matches", [])
+                if isinstance(center, list) and len(center) == 2:  # A same-named street in another state is not a match.
+                    matches = [m for m in matches if _km_apart(center, (m["lat"], m["lon"])) <= 150]
+                lookups[address] = matches
                 if res.get("provider"):
                     providers_used.add(res["provider"])
             except (ValueError, RuntimeError, OSError) as exc:
+                new_lookups += 1
                 lookups[address] = []
                 unresolved.append({"id": row["id"], "reason": str(exc)})
+                continue
         matches = lookups[address]
         if matches:
             row.update(lat=matches[0]["lat"], lon=matches[0]["lon"])
@@ -125,14 +192,42 @@ def geocode_listings(store, limit=25, provider="auto"):
         "provider": ", ".join(sorted(providers_used)) or ("US Census" if provider == "census" else "US Census / Nominatim"),
         "addresses_checked": len(lookups),
         "listings_updated": len(updated),
+        "over_limit": skipped,
         "unresolved": unresolved,
         "note": "Estimated address locations; review map before routing.",
     }
 
 
-def route(store):
-    from .routing import compute_routes
-    payload = compute_routes(store.listings(), load_config(store.workspace), store.workspace / "routing")
+def route(store, only_new=False):
+    """Time every home, or with ``only_new`` just those without a saved commute."""
+    from . import routing
+    config = load_config(store.workspace)
+    listings = store.listings()
+    kept, asked = [], listings
+    if only_new and not (config.get("routing") or {}).get("listing_ids"):
+        saved = _saved_routes(store)
+        if saved.get("preference_fingerprint") == routing._preference_fingerprint(config):
+            kept = current_routes(listings, config, saved).get("results") or []
+        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept}) if r["complete"]}
+        kept = [r for r in kept if str(r["listing_id"]) in complete]
+        asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
+        asked.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
+        asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
+        if kept and not asked:
+            payload = {**saved, "results": kept}
+        else:
+            payload = routing.compute_routes(asked, config, store.workspace / "routing")
+            payload["results"] = kept + payload["results"]
+        payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
+        valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
+        payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
+                              "unavailable_roundtrips": len(payload["results"]) - valid,
+                              "origin_count": len({r["listing_id"] for r in payload["results"]})}
+        payload["status"] = "success" if valid == len(payload["results"]) else "partial"
+    else:
+        payload = routing.compute_routes(listings, config, store.workspace / "routing")
+    timed = {str(r["listing_id"]) for r in payload["results"]}
+    payload["origins"] = {key: value for key, value in _origins(listings).items() if key in timed}
     path = store.workspace / "routes.json"
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
@@ -142,27 +237,86 @@ def route(store):
     return payload
 
 
-def collect(store, only=None):
+def _worth_storing(rows, latest: dict) -> list[dict]:
+    """Drop rows seen unchanged in the last 12 hours, and keep a location already looked up for the same address.
+
+    A search checked every half hour would otherwise store every home 48 times a day and hide each price change
+    behind the next identical sighting.
+    """
+    ignored = {"observed_at", "source_content_sha256", "parser_version"}
+    kept = []
+    for raw in rows:
+        row = validate_listing(raw)
+        old = latest.get(row["id"])
+        if old:
+            if row["lat"] is None and old["lat"] is not None and row["address"] == old["address"]:
+                row.update(lat=old["lat"], lon=old["lon"])
+            age = datetime.fromisoformat(row["observed_at"]) - datetime.fromisoformat(old["observed_at"])
+            if age.total_seconds() < 12 * 3600 and all(row[k] == old.get(k) for k in row if k not in ignored):
+                continue
+        kept.append(row)
+    return kept
+
+
+def _collect_one(source) -> dict:
     from .collectors import collect_source
+    try:
+        return collect_source(source)
+    except Exception as exc:  # One broken source must not lose the others.
+        return {"status": "error", "message": f"{type(exc).__name__}: {exc}", "requests": 0, "listings": []}
+
+
+def collect(store, only=None, progress=None):
+    """Collect enabled sources, several sites at once but never two requests at once to the same site."""
     config = load_config(store.workspace)
     sources = config.get("sources", [])
     if only and not any(s["id"] == only for s in sources):
         raise ValueError(f"Unknown source: {only}")
-    summaries = []
-    for source in sources:
-        if (only and source["id"] != only) or not source.get("enabled", False):
-            continue
-        source = {**source, "search": {**source.get("search", {}), **config.get("search", {})}}
-        result = collect_source(source)
+    chosen = [
+        {**source, "search": {**source.get("search", {}), **config.get("search", {})}}
+        for source in sources
+        if source.get("enabled", False) and (not only or source["id"] == only)
+    ]
+    by_site: dict[str, list[dict]] = {}
+    for source in chosen:
+        site = ".".join((urlsplit(str(source.get("url") or "")).hostname or source["adapter"]).split(".")[-2:])
+        by_site.setdefault(site, []).append(source)
+    done = {}
+    latest = {row["id"]: row for row in store.listings()} if chosen else {}
+
+    def record(source, result):
         rows = result.get("listings", [])
         # Import transaction validates all rows before writing any observation.
         try:
+            rows = _worth_storing(rows, latest)
             imported = store.import_rows(rows) if rows else {"observations_added": 0}
         except ValueError as exc:
             result = {"status": "error", "message": f"Invalid adapter output: {exc}", "requests": result.get("requests", 0), "listings": []}
             imported = {"observations_added": 0}
         store.record_run(source["id"], result)
-        summaries.append({"source": source["id"], **{k: v for k, v in result.items() if k != "listings"}, **imported})
+        done[source["id"]] = {"source": source["id"], **{k: v for k, v in result.items() if k != "listings"}, **imported}
+        if progress:
+            progress(source, {**done[source["id"]], "homes": len(result.get("listings", []))})
+
+    if len(by_site) == 1:
+        for source in chosen:
+            record(source, _collect_one(source))
+    elif by_site:
+        results: queue.SimpleQueue = queue.SimpleQueue()
+
+        def one_site(group):
+            for source in group:
+                results.put((source, _collect_one(source)))
+
+        pool = ThreadPoolExecutor(max_workers=6)
+        try:
+            for group in by_site.values():
+                pool.submit(one_site, group)
+            for _ in chosen:
+                record(*results.get())
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    summaries = [done[source["id"]] for source in chosen]
     if not summaries:
         return {
             "status": "no_sources",
@@ -240,11 +394,169 @@ def default_workspace():
     return current
 
 
+def _ago(timestamp: str) -> str:
+    try:
+        minutes = (datetime.now(timezone.utc) - datetime.fromisoformat(timestamp)).total_seconds() / 60
+    except (TypeError, ValueError):
+        return "at an unknown time"
+    if minutes < 90:
+        return f"{max(0, round(minutes))} min ago"
+    return f"{round(minutes / 60)} hours ago" if minutes < 2880 else f"{round(minutes / 1440)} days ago"
+
+
+def doctor(workspace: Path) -> dict:
+    """Facts about the install and the saved search. Makes no network request and creates nothing."""
+    skills_root = importlib.resources.files("housing").joinpath("skills")
+    report = {
+        "version": __version__,
+        "python": sys.version.split()[0],
+        "workspace": str(workspace.resolve()),
+        "initialized": (workspace / "config.json").exists(),
+        "bundled_skills": sorted(p.name for p in skills_root.iterdir() if p.joinpath("SKILL.md").is_file()) if skills_root.is_dir() else [],
+        "routing": {
+            "transitous": "ready (zero-key worldwide OSM/GTFS transit, walk, bike, drive)",
+            "motis_local": "supported via routing.engine='motis' and routing.motis_url",
+            "Rscript": bool(shutil.which("Rscript")),
+            "java": _java_working(),
+            "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous works in any city out of the box.",
+        },
+        "core": "No Node, Java, R, paid API key, or LLM needed for demo, import, ranking, Transitous commutes, or export.",
+        "search": None,
+        "problems": [],
+        "next": 'goldblum find "Austin, TX"',
+    }
+    if not report["initialized"]:
+        return report
+    try:
+        value = state(Store(workspace))
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+        report["problems"].append(f"The saved search cannot be read: {exc}")
+        return report
+    config, runs = value["config"], {}
+    for run in value["status"]["runs"]:
+        runs.setdefault(run["source"], run)
+    enabled = [s for s in config.get("sources", []) if s.get("enabled")]
+    report["search"] = {
+        "city": config.get("city", ""),
+        "homes": len(value["listings"]),
+        "passing": sum(bool(row.get("eligible")) for row in value["scored"]),
+        "without_location": sum(row.get("lat") is None for row in value["listings"]),
+        "people": [str(p.get("name") or p["id"]) for p in config.get("people", [])],
+        "commutes": value["routes"].get("status"),
+        "engine": (config.get("routing") or {}).get("engine", "transitous"),
+        "sources": [{"id": s["id"], "name": s.get("name") or s["id"], "last_status": runs.get(s["id"], {}).get("status"),
+                     "last_run": runs.get(s["id"], {}).get("captured_at"), "homes": runs.get(s["id"], {}).get("count")} for s in enabled],
+    }
+    for source in enabled:
+        run = runs.get(source["id"])
+        if run and run["status"] in ("error", "blocked", "unimplemented"):
+            report["problems"].append(f"{source.get('name') or source['id']} failed {_ago(run['captured_at'])}: {run['message']}")
+    if not enabled:
+        report["problems"].append("No sources are switched on. Add one in the app under Brief & sources.")
+    if value["routes"].get("status") == "stale":
+        report["problems"].append("Saved commutes no longer match the workplaces or homes. Run goldblum find to time them again.")
+    if not config.get("people"):
+        report["problems"].append('Nobody has a workplace yet: goldblum find --work "Alex: 500 W 2nd St, 35 min, transit"')
+    if not value["listings"]:
+        report["next"] = "goldblum find" if config.get("city") else report["next"]
+    else:
+        report["next"] = "goldblum"
+    return report
+
+
+def doctor_text(report: dict) -> str:
+    lines = [f"Goldblum {report['version']} is installed and working (Python {report['python']}). It needs no keys or accounts."]
+    search = report["search"]
+    if search:
+        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} homes saved, {search['passing']} within every known limit.")
+        lines.append(f"Kept in {report['workspace']}, on this computer only.")
+        lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
+            "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",
+        }.get(search["commutes"], "."))
+        for source in search["sources"]:
+            seen = f"{source['last_status']}, {source['homes']} homes {_ago(source['last_run'])}" if source["last_run"] else "not checked yet"
+            lines.append(f"Source: {source['name']} ({seen})")
+    elif not report["initialized"]:
+        lines.append(f"No search in this folder yet ({report['workspace']}).")
+    if report["problems"]:
+        lines += ["", "Worth fixing:"] + [f"  - {problem}" for problem in report["problems"]]
+    return "\n".join([*lines, "", f"Next: {report['next']}"])
+
+
+def find_command(args) -> int:
+    from .find import ask_missing, run_find, saved_search, table, terminal_progress
+    if args.json and args.quiet:
+        progress = {}
+    else:  # With --json, stdout carries only the result.
+        progress = {"progress": terminal_progress(sys.stderr if args.json else sys.stdout)}
+    ask = {key: getattr(args, key) for key in ("city", "beds", "baths", "sqft", "budget", "max_rent", "people", "move_in", "pets", "parking",
+                                               "timezone", "currency", "work")}
+    workspace = args.workspace.expanduser().resolve()
+    saved = saved_search(Store(workspace)) if (workspace / "config.json").exists() else None
+    if not saved and sys.stdin.isatty() and not args.json:
+        ask = ask_missing(ask, saved)
+    elif not saved and not ask["city"]:
+        raise ValueError('Name a city, for example: goldblum find "Austin, TX" --beds 2 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"')
+    from .find import parse_work
+    for line in ask.get("work") or []:
+        parse_work(line)  # Catch a typing mistake before anything is saved or fetched.
+    store = Store(workspace)
+    result = run_find(store, ask, **progress)
+    if args.json:
+        print_json(result)
+        return 0 if result["counts"]["homes"] else 1
+    print("\n" + table(result) + "\n")
+    flag = "" if args.workspace == default_workspace() else f" --workspace {args.workspace}"
+    again = "goldblum" if args.workspace == default_workspace() else f"goldblum --workspace {args.workspace}"
+    print(f"Saved in {store.workspace}\n  Open it:          {again}\n  Refresh it:       {again} find\n"
+          f"  Hear about news:  {again} watch --notify https://ntfy.sh/your-secret-topic\n")
+    if args.no_open:
+        return 0 if result["counts"]["homes"] else 1
+    from .server import serve
+    serve(store, args.port, open_browser=True)
+    return 0
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Goldblum: find apartments in any city and compare multi-roommate commutes")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
+            stream.reconfigure(errors="replace")
+    parser = argparse.ArgumentParser(
+        description="Goldblum: find apartments in any city and compare multi-roommate commutes. Run it alone to open your search.",
+        epilog='Start here: goldblum find "Austin, TX" --beds 3 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"',
+    )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--workspace", type=Path, default=default_workspace(), help="private data directory (default .goldblum; existing .housing reused)")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
+    p = sub.add_parser("find", help="one command: collect homes, time everyone's commute, rank them and open the shortlist",
+                       description="Collect homes, time everyone's commute, rank them and open the shortlist. "
+                                   "Run it again without options to refresh the saved search.")
+    p.add_argument("city", nargs="?", help='for example "Austin, TX" or "Leeds, UK"')
+    p.add_argument("--beds", "--bedrooms", help="fewest bedrooms")
+    p.add_argument("--baths", "--bathrooms", help="fewest bathrooms")
+    p.add_argument("--budget", help="most each person can pay a month")
+    p.add_argument("--max-rent", help="most the whole home can cost a month")
+    p.add_argument("--people", "--residents", type=int, help="how many people split the rent (default: one per bedroom)")
+    p.add_argument("--work", action="append", metavar='"NAME: PLACE, 35 min, transit"',
+                   help="where someone needs to get to; repeat for each person. PLACE is an address, a name or lat,lon")
+    p.add_argument("--sqft", help="smallest floor area")
+    p.add_argument("--move-in", metavar="YYYY-MM-DD")
+    p.add_argument("--pets", action=argparse.BooleanOptionalAction, default=None, help="must allow pets")
+    p.add_argument("--parking", action=argparse.BooleanOptionalAction, default=None, help="must have parking")
+    p.add_argument("--timezone")
+    p.add_argument("--currency")
+    p.add_argument("--no-open", action="store_true", help="print the shortlist and stop instead of opening the app")
+    p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
+    p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")
+    p.add_argument("--port", type=int, default=8765)
+    p = sub.add_parser("watch", help="keep checking the saved search and message you about new homes and price drops",
+                       description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
+                                   "that pass every limit and price drops on homes that pass.")
+    p.add_argument("--every", default="30m", help="how often to check: 30m, 2h, 1d (default 30m, at least 10m)")
+    p.add_argument("--notify", default=os.environ.get("GOLDBLUM_NOTIFY"), metavar="URL",
+                   help="ntfy topic, Discord or Slack webhook, Telegram sendMessage link, or any address that accepts JSON (or set GOLDBLUM_NOTIFY)")
+    p.add_argument("--once", action="store_true", help="check once and stop, for cron")
+    p.add_argument("--test", action="store_true", help="send a test message and stop")
     p = sub.add_parser("init", help="create an empty private workspace")
     p.add_argument("--city", default="")
     p = sub.add_parser("demo", help="initialize synthetic multi-roommate demo (use --serve to open immediately)")
@@ -264,7 +576,8 @@ def main(argv=None):
     p.add_argument("--bathrooms", type=float)
     p.add_argument("--sqft", type=float)
     p.add_argument("--move-in")
-    sub.add_parser("doctor", help="inspect installation, bundled skills, and routing options")
+    p = sub.add_parser("doctor", help="say in plain words whether everything works and what to do next")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("skills", help="install bundled agent skills for Claude Code, Codex, and other agents")
     p.add_argument("action", nargs="?", choices=["install"], default="install")
     p.add_argument("--target", type=Path, default=Path("."))
@@ -326,24 +639,37 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     try:
+        if args.command is None:
+            if not sys.stdout.isatty():  # An agent or a script wants the help, not a server that never returns.
+                parser.print_help()
+                return 0
+            store = Store(args.workspace)
+            if not (store.workspace / "config.json").exists():
+                save_config(store.workspace, default_config())
+            load_config(store.workspace)
+            from .server import serve
+            serve(store, 8765, open_browser=True)
+            return 0
+        if args.command == "find":
+            return find_command(args)
+        if args.command == "watch":
+            from .watch import test_message, watch
+            workspace = args.workspace.expanduser().resolve()
+            if not (workspace / "config.json").exists():
+                raise ValueError('There is no saved search here yet. Start with: goldblum find "Austin, TX"')
+            if args.test:
+                if not args.notify:
+                    raise ValueError("Add --notify with the address to test")
+                test_message(Store(workspace), args.notify)
+                print("Sent. If nothing arrives, check the address.")
+                return 0
+            return watch(Store(workspace), args.every, args.notify, args.once, lambda line: print(line, flush=True))
         if args.command == "doctor":
-            skills_root = importlib.resources.files("housing").joinpath("skills")
-            bundled_skills = sorted(p.name for p in skills_root.iterdir() if p.joinpath("SKILL.md").is_file()) if skills_root.is_dir() else []
-            print_json({
-                "version": __version__,
-                "python": sys.version.split()[0],
-                "workspace": str(args.workspace.resolve()),
-                "initialized": (args.workspace / "config.json").exists(),
-                "bundled_skills": bundled_skills,
-                "routing": {
-                    "transitous": "ready (zero-key worldwide OSM/GTFS transit, walk, bike, drive)",
-                    "motis_local": "supported via routing.engine='motis' and routing.motis_url",
-                    "Rscript": bool(shutil.which("Rscript")),
-                    "java": _java_working(),
-                    "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous works in any city out of the box.",
-                },
-                "core": "No Node, Java, R, paid API key, or LLM needed for demo, import, ranking, Transitous commutes, or export.",
-            })
+            report = doctor(args.workspace.expanduser())
+            if args.json:
+                print_json(report)
+            else:
+                print(doctor_text(report))
             return 0
         if args.command == "skills":
             print_json(install_skills(args.target))
@@ -482,8 +808,14 @@ def main(argv=None):
             serve(store, args.port)
         return 0
     except (ValueError, OSError, RuntimeError) as exc:
-        print_json({"error": str(exc)}, file=sys.stderr)
+        if args.command in (None, "find", "watch") and not getattr(args, "json", False):
+            print(f"goldblum: {exc}", file=sys.stderr)
+        else:
+            print_json({"error": str(exc)}, file=sys.stderr)
         return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nStopped. Everything found so far is saved.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

@@ -1,0 +1,322 @@
+import io
+import json
+import threading
+import time
+from functools import partial
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
+
+from housing import cli, find, reach, routing
+from housing.config import default_config, load_config, save_config
+from housing.server import Handler
+from housing.store import Store
+
+HOMES = [
+    {"id": "near", "address": "1 Invented St, Austin, TX", "rent": 3000, "bedrooms": 3, "bathrooms": 2, "lat": 30.30, "lon": -97.74},
+    {"id": "far", "address": "2 Invented St, Austin, TX", "rent": 2400, "bedrooms": 3, "bathrooms": 2, "lat": 30.45, "lon": -97.74},
+    {"id": "lost", "address": "3 Invented St, Austin, TX", "rent": 2700, "bedrooms": 3, "bathrooms": 2},
+]
+
+
+def rows(items):
+    return [{"source": "fake", "source_id": r["id"], **r} for r in items]
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """A city with one working source, one broken source, an address book and a router that all stay offline."""
+    told = {"homes": list(HOMES), "timed": [], "looked_up": []}
+    sources = [{"id": n, "name": n.title(), "adapter": "json", "url": f"https://{n}.example/x", "enabled": True, "catalog_source": True,
+                "permission_note": "test", "max_pages": 1, "max_listings": 50, "search": {}} for n in ("fake", "broken")]
+    monkeypatch.setattr("housing.sources.default_sources", lambda city, search=None: json.loads(json.dumps(sources)))
+
+    def collect_source(source):
+        if source["id"] == "broken":
+            raise KeyError("layout changed")
+        return {"status": "success", "message": "", "requests": 2, "listings": rows(told["homes"])}
+
+    def geocode_any(address, cache, **kwargs):
+        told["looked_up"].append(address)
+        places = {"500 W 2nd St, Austin, TX": (30.2657, -97.7488), "3 Invented St, Austin, TX": (30.31, -97.74)}
+        matches = [{"address": address.upper(), "lat": places[address][0], "lon": places[address][1]}] if address in places else []
+        if address.startswith("Springfield"):
+            matches = [{"address": "SPRINGFIELD, IL", "lat": 39.8, "lon": -89.6}]
+        return {"matches": matches, "provider": "test", "cached": False}
+
+    def query(endpoint, a, b, c, d, mode, when, **kwargs):
+        told["timed"].append((a, c, mode))
+        return 60.0 if max(a, c) > 30.4 else 20.0
+
+    monkeypatch.setattr("housing.collectors.collect_source", collect_source)
+    monkeypatch.setattr("housing.geocode.geocode_any", geocode_any)
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
+
+    def compute(listings, config, output):
+        listings = list(listings)
+        told["computed"] = [r["id"] for r in listings]
+        results = []
+        for row in listings:
+            for person in config["people"]:
+                for mode in person["modes"]:
+                    minutes = query("", row["lat"], 0, 30.26, 0, mode, "")
+                    results.append({"listing_id": row["id"], "person_id": person["id"], "destination_id": "work", "mode": mode,
+                                    "outbound_minutes": minutes, "return_minutes": minutes, "roundtrip_valid": True})
+        return {"schema_version": routing.SCHEMA_VERSION, "status": "success", "results": results,
+                "config_fingerprint": routing.config_fingerprint(config), "preference_fingerprint": routing._preference_fingerprint(config),
+                "request_fingerprint": routing.request_fingerprint(listings, config)}
+
+    monkeypatch.setattr(routing, "compute_routes", compute)
+    return told
+
+
+ASK = {"city": "Austin, TX", "beds": "3", "baths": 2, "budget": "$1,100", "work": ["Alex: 500 W 2nd St, 35 min, transit"]}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Alex: 500 W 2nd St, 35 min, transit", ("Alex", "500 W 2nd St", 35, ["transit", "walk"])),
+    ("Sam: UT Austin, 25 min, bike", ("Sam", "UT Austin", 25, ["bike"])),
+    ("Sam: 30.2672, -97.7431, 25, bike or bus", ("Sam", "30.2672, -97.7431", 25, ["bike", "transit", "walk"])),
+    ("30.2672,-97", (None, "30.2672, -97", None, None)),
+    ("500 W 2nd St, Austin, TX 78701", (None, "500 W 2nd St, Austin, TX 78701", None, None)),
+    ("Jo: Kings Cross, London, 40 min by tube", ("Jo", "Kings Cross, London", 40, ["transit", "walk"])),
+    ("Jo: Depot, driving, 20 minutes", ("Jo", "Depot", 20, ["drive"])),
+])
+def test_workplaces_are_read_the_way_people_write_them(text, expected):
+    parsed = find.parse_work(text)
+    assert (parsed["name"], parsed["place"], parsed["minutes"], parsed["modes"]) == expected
+
+
+def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tmp_path, world):
+    store, lines = Store(tmp_path), []
+    result = find.run_find(store, ASK, lambda stage, status, message: lines.append((stage, status, message)))
+    assert result["status"] == "partial" and "layout changed" in result["problems"][0]
+    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2}
+    assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
+    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False}]
+    assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
+    config = load_config(tmp_path)
+    assert config["search"]["residents"] == 3 and config["search"]["max_rent"] == 3300
+    assert any(s == "workplaces" and "500 W 2ND ST" in m for s, _, m in lines)
+    text = find.table(result)
+    assert "$900" in text and "20t" in text and "500 W" not in text.upper()
+    assert max(map(len, text.splitlines())) <= 110
+
+
+def test_running_again_keeps_the_search_and_times_only_new_homes(tmp_path, world):
+    store = Store(tmp_path)
+    find.run_find(store, ASK)
+    observations = store.status()["observations"]
+    world["homes"].append({"id": "new", "address": "4 Invented St, Austin, TX", "rent": 2900, "bedrooms": 3, "bathrooms": 2, "lat": 30.29, "lon": -97.75})
+    world["looked_up"].clear()
+    result = find.run_find(store, {})
+    assert world["computed"] == ["fake:new"] and result["counts"]["passing"] == 3 and result["counts"]["new"] == 1
+    assert store.status()["observations"] == observations + 1  # Unchanged homes are not stored again.
+    assert world["looked_up"] == []  # A location found once is kept.
+    again = find.run_find(store, {"budget": 1200, "work": ["Alex: 30.26, -97.75, 40 min"]})
+    assert again["search"]["max_rent"] == 3600 and again["search"]["min_bedrooms"] == 3
+    person, = load_config(tmp_path)["people"]
+    assert person["max_minutes"] == 40 and person["destinations"][0]["lat"] == 30.26 and person["modes"] == ["transit", "walk"]
+
+
+def test_a_failed_router_or_unknown_workplace_leaves_a_usable_shortlist(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(routing, "compute_routes", lambda *a: (_ for _ in ()).throw(routing.RoutingError("router down")))
+    result = find.run_find(Store(tmp_path), {**ASK, "work": ASK["work"] + ["Sam: Nowhere Ltd, 20 min", "Kim: Springfield Plant"]})
+    assert result["counts"]["homes"] == 3 and len(result["top"]) == 3
+    assert any("router down" in p for p in result["problems"])
+    assert [w["matched"] is not None for w in result["workplaces"]] == [True, False, False]
+    assert "far from Austin" in result["workplaces"][2]["error"]
+
+
+@pytest.mark.parametrize("address,known", [
+    ("Austin, TX", False), ("Austin, TX 78704", False), ("Hyde Park, Austin", False), ("London E8", False), (None, False),
+    ("500 W 2nd St, Austin, TX", True), ("12000 Metric Blvd, Austin", True), ("Duval St, Austin", True), ("E 38th & Duval", True),
+    ("London E8 3PN", True), ("Examplestrasse 12, 10115 Berlin", True), ("Oranienstraße, Berlin", True),
+])
+def test_an_area_is_not_an_address(address, known):
+    assert cli.names_a_street(address) is known
+
+
+def test_ads_naming_only_a_town_get_no_invented_commute(tmp_path, world):
+    world["homes"] = [{"id": "vague", "title": "Bright three bed", "address": "Austin, TX", "rent": 900, "bedrooms": 3, "bathrooms": 2}, HOMES[0]]
+    result = find.run_find(Store(tmp_path), ASK)
+    assert "Austin, TX" not in world["looked_up"]
+    assert [r["id"] for r in result["top"]] == ["fake:near", "fake:vague"] and result["top"][1]["commutes"][0]["minutes"] is None
+    assert "Bright three bed" in find.table(result)
+
+
+def test_saved_commutes_survive_a_new_untimed_home(tmp_path, world):
+    store = Store(tmp_path)
+    find.run_find(store, ASK)
+    store.import_rows([{"id": "late", "rent": 2000, "lat": 30.2, "lon": -97.7}])
+    value = cli.state(store)
+    assert value["routes"]["status"] == "partial" and "1 home not timed" in value["routes"]["message"]
+    assert sum(r["complete"] for r in value["rankings"]) == 3
+    config = load_config(tmp_path)
+    config["people"][0]["destinations"][0]["lat"] += 0.1
+    save_config(tmp_path, config)
+    assert cli.state(store)["routes"]["status"] == "stale"
+
+
+def test_one_person_over_their_limit_fails_a_home_even_if_another_trip_is_unknown():
+    value = {"config": {"people": [{"id": "a", "name": "A"}, {"id": "b", "name": "B"}]}, "listings": [{"id": "x"}],
+             "scored": [{"listing_id": "x", "eligible": True, "excluded": [], "needs_check": ["commute"], "score": 50}],
+             "rankings": [{"listing_id": "x", "people": [{"person_id": "a", "worst_leg_minutes": 66.0, "max_minutes": 35},
+                                                         {"person_id": "b", "worst_leg_minutes": None}]}]}
+    row, = find.home_rows(value)
+    assert row["passes"] is False and row["over_limits"] == ["commute"] and row["commutes"][0]["over"]
+
+
+def test_a_second_city_does_not_overwrite_the_first(tmp_path, world):
+    store = Store(tmp_path)
+    find.run_find(store, ASK)
+    with pytest.raises(ValueError, match="--workspace denver find"):
+        find.run_find(store, {"city": "Denver, CO"})
+    assert find.run_find(store, {"city": "austin"})["city"] == "Austin, TX"
+
+
+def test_an_unlisted_city_gets_its_own_timezone_and_currency(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(find, "resolve_city_meta", lambda city: {"timezone": "UTC", "currency": "USD", "matched": False})
+    monkeypatch.setattr("housing.geocode.geocode_nominatim", lambda *a: {"matches": [{"address": "Gdynia, Polska", "lat": 54.5, "lon": 18.5}]})
+    monkeypatch.setattr(find, "_transitous", lambda path, **k: [{"tz": "Europe/Warsaw", "country": "PL"}] if path == "reverse-geocode" else [])
+    find.run_find(Store(tmp_path), {"city": "Gdynia"})
+    config = load_config(tmp_path)
+    assert (config["timezone"], config["currency"], config["center"]) == ("Europe/Warsaw", "PLN", [54.5, 18.5])
+
+
+def test_questions_are_asked_only_for_a_first_search():
+    answers = iter(["", "Austin, TX", "two", "2", "", "", "1,100", "Alex: , 5 min", "Alex: UT Austin, 25 min, bike", ""])
+    asked = find.ask_missing({}, None, lambda prompt: next(answers))
+    assert asked["city"] == "Austin, TX" and asked["beds"] == 2 and asked["baths"] is None and asked["budget"] == 1100
+    assert asked["work"] == ["Alex: UT Austin, 25 min, bike"]
+    assert find.ask_missing({"city": None}, {"city": "Austin"}, lambda prompt: pytest.fail("asked")) == {"city": None}
+
+
+def test_find_command_keeps_json_clean_and_never_opens_the_app(tmp_path, world, capsys):
+    base = ["--workspace", str(tmp_path / "s"), "find"]
+    assert cli.main([*base, "Austin, TX", "--beds", "3", "--budget", "1100", "--work", ASK["work"][0], "--json"]) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["counts"]["homes"] == 3 and "[3/6] Collecting homes" in out.err
+    assert cli.main([*base, "--no-open"]) == 0
+    assert "Top 2 of 2" in capsys.readouterr().out
+    assert cli.main(["--workspace", str(tmp_path / "t"), "find", "--json"]) == 1
+    assert "Name a city" in json.loads(capsys.readouterr().err)["error"]
+    assert not (tmp_path / "t").exists()
+
+
+def test_bare_command_opens_the_app_for_people_and_prints_help_for_scripts(tmp_path, monkeypatch, capsys):
+    opened = []
+    monkeypatch.setattr("housing.server.serve", lambda store, port, open_browser=False: opened.append(open_browser))
+    assert cli.main(["--workspace", str(tmp_path)]) == 0 and not opened and "find" in capsys.readouterr().out
+
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr("sys.stdout", Terminal())
+    assert cli.main(["--workspace", str(tmp_path)]) == 0
+    assert opened == [True] and (tmp_path / "config.json").exists()
+
+
+def test_doctor_speaks_plainly_and_keeps_json_for_agents(tmp_path, world, capsys):
+    assert cli.main(["--workspace", str(tmp_path / "none"), "doctor"]) == 0
+    text = capsys.readouterr().out
+    assert "installed and working" in text and "{" not in text and 'goldblum find "Austin, TX"' in text
+    assert not (tmp_path / "none").exists()
+    find.run_find(Store(tmp_path), ASK)
+    cli.main(["--workspace", str(tmp_path), "doctor"])
+    text = capsys.readouterr().out
+    assert "Austin, TX, 3 homes" in text and "Broken failed" in text and "Commutes for: Alex, up to date." in text
+    cli.main(["--workspace", str(tmp_path), "doctor", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["bundled_skills"] and report["search"]["homes"] == 3 and report["next"] == "goldblum"
+
+
+@pytest.fixture
+def server(tmp_path):
+    save_config(tmp_path, default_config())
+    running = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, store=Store(tmp_path), lock=threading.Lock()))
+    threading.Thread(target=running.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{running.server_port}"
+    running.shutdown()
+    running.server_close()
+
+
+def post(url, value, **headers):
+    return json.load(urlopen(Request(url, data=json.dumps(value).encode(), headers={"Content-Type": "application/json", **headers})))
+
+
+def test_the_interface_can_start_a_search_and_follow_it(server, world, monkeypatch):
+    gate = threading.Event()
+    original = cli.collect
+    monkeypatch.setattr(cli, "collect", lambda *a, **k: gate.wait(5) and original(*a, **k))
+    assert json.load(urlopen(server + "/api/find/status"))["running"] is False
+    with pytest.raises(HTTPError) as refused:
+        post(server + "/api/find", ASK, Origin="https://untrusted.example")
+    assert refused.value.code == 403
+    assert post(server + "/api/find", ASK)["running"] is True
+    with pytest.raises(HTTPError) as busy:
+        post(server + "/api/find", ASK)
+    assert busy.value.code == 409
+    gate.set()
+    for _ in range(200):
+        status = json.load(urlopen(server + "/api/find/status"))
+        if not status["running"]:
+            break
+        time.sleep(0.02)
+    assert status["error"] is None and status["result"]["counts"]["passing"] == 2
+    assert [s["status"] for s in status["stages"]] == ["done", "done", "warning", "done", "done", "done"]
+    post(server + "/api/find", {"city": "Denver"})  # The lock is free again; the refusal arrives through the status.
+    for _ in range(200):
+        status = json.load(urlopen(server + "/api/find/status"))
+        if not status["running"]:
+            break
+        time.sleep(0.02)
+    assert "already holds a search" in status["error"] and status["result"] is None
+
+
+def test_reach_is_fetched_once_thinned_and_local_only(server, tmp_path, monkeypatch):
+    urls = []
+
+    def get(url):
+        urls.append(url)
+        if "one-to-all" in url:
+            return {"all": [{"place": {"lat": 30.27, "lon": -97.74}, "duration": 9}, {"place": {"lat": 30.27001, "lon": -97.74001}, "duration": 6.2},
+                            {"place": {"lat": 30.29, "lon": -97.74}, "duration": 12}, {"place": {}, "duration": 1}]}
+        return [{"duration": 600} if i % 2 else {} for i in range(url.count(";") - 1)]
+
+    monkeypatch.setattr(reach, "_get", get)
+    config = load_config(tmp_path)
+    config.update(city="Austin, TX", timezone="America/Chicago")
+    work = {"id": "work", "lat": 30.2657, "lon": -97.7488, "days_per_week": 5}
+    config["people"] = [{"id": "alex", "name": "Alex", "modes": ["walk", "transit"], "max_minutes": 35, "destinations": [work]},
+                        {"id": "sam", "modes": ["bike"], "destinations": [work]}]
+    save_config(tmp_path, config)
+    json.load(urlopen(server + "/api/state"))
+    assert urls == []
+    with pytest.raises(HTTPError) as refused:
+        urlopen(Request(server + "/api/reach", headers={"Sec-Fetch-Site": "cross-site"}))
+    assert refused.value.code == 403 and urls == []
+    alex, sam = json.load(urlopen(server + "/api/reach"))["people"]
+    assert alex["stops"] == [[30.2657, -97.7488, 0], [30.27001, -97.74001, 7], [30.29, -97.74, 12]]
+    assert (alex["id"], alex["name"], alex["cap"], alex["mode"], alex["dest"]) == ("alex", "Alex", 35, "transit", [30.2657, -97.7488])
+    assert sam["kind"] == "grid" and sam["cap"] is None and len(sam["stops"]) > 100 and sam["stops"][5][2] == 10
+    assert all(url.count(";") <= 128 for url in urls)
+    count = len(urls)
+    json.load(urlopen(server + "/api/reach"))
+    assert len(urls) == count
+    config["routing"] = {"engine": "r5r"}
+    save_config(tmp_path, config)
+    with pytest.raises(HTTPError) as local_only:
+        urlopen(server + "/api/reach")
+    assert local_only.value.code == 400 and len(urls) == count
+
+
+def test_commutes_are_timed_on_an_ordinary_tuesday():
+    from datetime import date
+    config = {"timezone": "America/Chicago", "routing": {"date": "2026-12-15"}}
+    assert reach.commute_date(config, date(2026, 12, 14)) == "2026-12-15"
+    assert reach.commute_date(config, date(2026, 12, 16)) == "2027-01-05"
+    assert reach.commute_date({}, date(2027, 3, 2)) == "2027-03-09"
