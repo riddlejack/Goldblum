@@ -1,0 +1,6 @@
+{
+  "live": true,
+  "message": "",
+  "router": "https://api.transitous.org",
+  "geocoder": "https://photon.komoot.io"
+}
