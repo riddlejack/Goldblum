@@ -1,0 +1,624 @@
+"""City-wide portals: search URLs built from the brief, page parsers, and pagination.
+
+Every portal here answered Goldblum's own user agent over ordinary HTTP. The
+functions are pure except ``locate_us_rows``; ``collectors.collect_source``
+does the fetching, pacing, and robots checks.
+"""
+
+from __future__ import annotations
+
+import csv
+from functools import lru_cache
+import importlib.resources
+import io
+import json
+import re
+from statistics import median
+from typing import Any, Iterator, Mapping
+from urllib import error, request
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
+import uuid
+
+from . import collectors as base
+from .cities_meta import _norm, _place_key, _places, distance_km, resolve_city_meta
+
+PORTAL_ADAPTERS = ("apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji")
+CENSUS_BATCH = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
+CRAIGSLIST_RADIUS_MILES = 12
+CRAIGSLIST_FULL_PAGE = 150  # the static page stops near 350 postings, fewer once repeats are folded
+
+
+# ---- search URLs -----------------------------------------------------------
+
+def _slug(text: str) -> str:
+    return _norm(text).replace(" ", "-")
+
+
+def _with_query(url: str, updates: Mapping[str, object]) -> str:
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for key, value in updates.items():
+        if value is None:
+            query.pop(key, None)
+        else:
+            query[key] = str(value)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+
+
+def _query(url: str) -> dict[str, str]:
+    return dict(parse_qsl(urlsplit(url).query, keep_blank_values=True))
+
+
+def _beds(search: Mapping[str, object]) -> int | None:
+    value = base._search_number(search, "bedrooms_min", "min_bedrooms", "beds_min")
+    return int(value) if value is not None and value >= 1 else None
+
+
+def search_url(adapter: str, url: str, search: Mapping[str, object]) -> str:
+    """Apply the brief's bedrooms and budget to a portal URL.
+
+    Runs at collection time, so changing the brief changes the next request and
+    a filter already in the user's own URL always wins.
+    """
+    beds, rent = _beds(search), base.max_rent(search)
+    if adapter == "craigslist":
+        parts = urlsplit(url)
+        # Saved workspaces hold the pre-2026 form, https://austin.craigslist.org/search/apa
+        old = re.fullmatch(r"([a-z0-9-]+)\.craigslist\.org", parts.netloc.lower())
+        if old and old.group(1) != "www" and parts.path.rstrip("/") == "/search/apa":
+            url = _with_query(f"https://www.craigslist.org/search/area/{old.group(1)}?cat=apa&{parts.query}", {})
+        given = _query(url)
+        wanted = {"min_bedrooms": beds, "max_price": int(rent) if rent else None}
+        return _with_query(url, {k: v for k, v in wanted.items() if v is not None and k not in given})
+    if adapter == "rentable" and beds and re.fullmatch(r"/[a-z0-9-]+/?", urlsplit(url).path):
+        return _with_query(url.split("?")[0].rstrip("/") + f"/{min(beds, 4)}-bedroom-apartments-for-rent", {})
+    if adapter == "affordablehousing" and beds and re.fullmatch(r"/[a-z0-9-]+/?", urlsplit(url).path):
+        return _with_query(url.split("?")[0].rstrip("/") + f"/{min(beds, 5)}-bed/", {})
+    if adapter == "kijiji" and beds:
+        match = re.fullmatch(r"(.*/b-[^/]+/[^/]+)/(c37l\d+)", url)
+        if match:
+            # Kijiji lists exact sizes, so ask for this size and each larger one.
+            sizes = "__".join(
+                f"{n}+bedroom{'s' if n > 1 else ''}" + (f"__{n}+bedroom+den" if n < 5 else "")
+                for n in range(min(beds, 5), 6)
+            )
+            return f"{match.group(1)}/{sizes}/{match.group(2)}a27949001"
+    if adapter == "rightmove":
+        return _rightmove_filters(url, beds, rent) if "/find.html" in url else url
+    return url
+
+
+def _rightmove_filters(url: str, beds: int | None, rent: float | None) -> str:
+    given = _query(url)
+    wanted = {"minBedrooms": beds, "maxPrice": int(rent) if rent else None}
+    return _with_query(url, {k: v for k, v in wanted.items() if v is not None and k not in given})
+
+
+def next_url(adapter: str, payload: str, page_url: str, first_url: str, rows: list[dict],
+             search: Mapping[str, object]) -> str | None:
+    """The next result page, or None when the portal has no more."""
+    if adapter == "craigslist":
+        return _craigslist_next(page_url, first_url, rows)
+    if adapter == "apartmentlist":
+        counts = re.search(r'\\?"pageSize\\?":(\d+),\\?"totalCount\\?":(\d+)', payload)
+        path, page = _path_page(page_url, r"/page-(\d+)$")
+        if counts and page * int(counts.group(1)) < int(counts.group(2)):
+            return _with_path(page_url, f"{path}/page-{page + 1}")
+        return None
+    if adapter == "rentable":
+        page = int(_query(page_url).get("page") or 1)
+        if re.search(rf"[?&;]page={page + 1}\b", payload):
+            return _with_query(page_url, {"page": page + 1})
+        return _next_size(page_url, urlsplit(page_url).path, r"/(\d)-bedroom-", 4)
+    if adapter == "affordablehousing":
+        path, page = _path_page(page_url, r"/page-(\d+)$")
+        if re.search(rf"/page-{page + 1}\b", payload):
+            return _with_path(page_url, f"{path}/page-{page + 1}/")
+        return _next_size(page_url, path + "/", r"/(\d)-bed/", 5)
+    if adapter == "rightmove":
+        results = _rightmove_results(payload)
+        listing = urljoin(page_url, str(results.get("listViewUrl") or ""))
+        filtered = _rightmove_filters(listing, _beds(search), base.max_rent(search))
+        if "/find.html" not in urlsplit(page_url).path:
+            return filtered  # the city page only told us the location id
+        index = int(_query(page_url).get("index") or 0) + 24
+        total = base._coerce_number(results.get("resultCount")) or 0
+        return _with_query(filtered, {"index": index}) if index < min(total, 1008) else None
+    if adapter == "kijiji":
+        pages = _kijiji_results(payload).get("pagination") or {}
+        path, page = _path_page(page_url, r"/page-(\d+)(?=/c37)")
+        if page * int(pages.get("limit") or 40) < int(pages.get("totalCount") or 0):
+            head, tail = path.rsplit("/", 1)
+            return _with_path(page_url, f"{head}/page-{page + 1}/{tail}")
+        return None
+    return None
+
+
+def _next_size(page_url: str, path: str, pattern: str, largest: int) -> str | None:
+    """These portals list exact sizes, so once one runs out move to the next size up."""
+    size = re.search(pattern, path)
+    if not size or int(size.group(1)) >= largest:
+        return None
+    start, end = size.span(1)
+    return _with_query(urljoin(page_url, f"{path[:start]}{int(size.group(1)) + 1}{path[end:]}"), {})
+
+
+def _path_page(url: str, pattern: str) -> tuple[str, int]:
+    path = urlsplit(url).path.rstrip("/")
+    match = re.search(pattern, path)
+    return (re.sub(pattern, "", path), int(match.group(1))) if match else (path, 1)
+
+
+def _with_path(url: str, path: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+
+
+def _craigslist_next(page_url: str, first_url: str, rows: list[dict]) -> str | None:
+    """Split a full page by price: newest overall, then cheaper half, then dearer half."""
+    first, current = _query(first_url), _query(page_url)
+    if current == first:
+        rents = [row["rent"] for row in rows if row.get("rent")]
+        if len(rows) < CRAIGSLIST_FULL_PAGE or not rents:
+            return None
+        middle = int(median(rents))
+        if middle <= int(first.get("min_price") or 0) or middle >= int(first.get("max_price") or 10**9):
+            return None
+        return _with_query(first_url, {"max_price": middle})
+    if current.get("min_price") == first.get("min_price") and current.get("max_price"):
+        return _with_query(first_url, {"min_price": int(current["max_price"]) + 1})
+    return None
+
+
+# ---- page parsers ----------------------------------------------------------
+
+def _script_json(html: str, script_id: str) -> dict[str, Any]:
+    match = re.search(rf'<script[^>]*\bid="{re.escape(script_id)}"[^>]*>(.*?)</script>', html, re.S)
+    if not match:
+        return {}
+    document = json.loads(match.group(1))
+    return document if isinstance(document, dict) else {}
+
+
+def _coordinates(row: dict, lat: object, lon: object) -> dict:
+    lat, lon = base._coerce_number(lat), base._coerce_number(lon)
+    if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 and (lat or lon):
+        row["lat"], row["lon"] = lat, lon
+    return row
+
+
+def _positive(value: object) -> int | float | None:
+    number = base._coerce_number(value)
+    return number if number is not None and number > 0 else None
+
+
+def _flight_text(html: str) -> str:
+    """Join the data a Next.js page streams through ``self.__next_f.push`` calls."""
+    chunks = []
+    for match in re.finditer(r'self\.__next_f\.push\((\[1,".*?"\])\)</script>', html, re.S):
+        try:
+            chunks.append(json.loads(match.group(1))[1])
+        except (json.JSONDecodeError, IndexError):
+            continue
+    return "".join(chunks)
+
+
+def _json_after(text: str, pattern: str) -> Iterator[Any]:
+    """Decode the JSON value that starts at each match's final character."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(pattern, text):
+        try:
+            yield decoder.raw_decode(text, match.end() - 1)[0]
+        except json.JSONDecodeError:
+            continue
+
+
+def _parse_apartmentlist(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    """One row per building and bedroom count, priced by that size's own unit."""
+    flight = _flight_text(html)
+    buildings: dict[str, dict] = {}
+    for item in _json_after(flight, r'"listing":\{(?="rental_id")'):
+        if isinstance(item, dict) and item.get("rental_id") and item.get("slug"):
+            buildings.setdefault(str(item["rental_id"]), item)
+    units: dict[str, list] = {}
+    for table in _json_after(flight, r'\{(?="p\d+":\[\{"unitType")'):
+        for rental_id, options in table.items():
+            if isinstance(options, list):
+                units.setdefault(str(rental_id), options)
+    addresses: dict[str, str] = {}
+    links = [(m.start(), m.group(1)) for m in re.finditer(r'href="(/[a-z]{2}/[^"/]+/[^"/?#]+)"', html)]
+    position = 0
+    for match in re.finditer(r"<address[^>]*>(.*?)</address>", html, re.S):
+        slug = None
+        while position < len(links) and links[position][0] < match.start():
+            slug = links[position][1]
+            position += 1
+        if slug:
+            addresses.setdefault(slug, base._text(base._document(match.group(1))))
+
+    rows: list[dict] = []
+    for rental_id, building in buildings.items():
+        for option in units.get(rental_id) or []:
+            kind = str(option.get("unitType") or "")
+            beds = 0 if kind.lower() == "studio" else base._coerce_number(kind)
+            price = _positive(option.get("price"))
+            if beds is None:
+                continue
+            all_in = option.get("isTotalPrice") is True
+            label = base._clean(str(option.get("unitTitle") or ""))
+            available = "NOW" if option.get("availableNow") else str(option.get("availableWhen") or "")[:10]
+            lease = _positive(option.get("leaseLength"))
+            rows.append(base._listing(
+                source=source,
+                provider_id=f"{rental_id}-{beds}bed",
+                url=urljoin(base_url, str(building["slug"])),
+                title=base._as_text(building.get("display_name")),
+                address=addresses.get(str(building["slug"])),
+                unit=None,
+                grain="floorplan",
+                rent=None if all_in else price,
+                total_monthly_cost=price if all_in else None,
+                bedrooms=beds,
+                bathrooms=base._bed_bath(label)[1],
+                available_date=available or None,
+                property_type="apartment",
+                observed_at=observed_at,
+                notes=base._join_notes(
+                    f"Price is for the listed {kind.lower()} home" + (f" ({label})" if label else ""),
+                    f"{lease}-month lease" if lease else None,
+                    "Includes required monthly fees; base rent not reported" if all_in else None,
+                ),
+            ))
+    return rows
+
+
+def _with_street_comma(address: str) -> str:
+    """Turn "9 Sample St Round Rock, TX" into "9 Sample St, Round Rock, TX" using known city names."""
+    match = re.fullmatch(r"([^,]+), ([A-Z]{2})", address)
+    words = match.group(1).split() if match else []
+    for size in (3, 2, 1):
+        city = " ".join(words[-size:])
+        if len(words) > size + 1 and any(
+            place[1:3] == ("US", match.group(2)) for place in _places().get(_place_key(city), [])
+        ):
+            return f"{' '.join(words[:-size])}, {city}, {match.group(2)}"
+    return address
+
+
+def _parse_rentable(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    """Building cards. A price range is used only when the card covers one bedroom count."""
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for card in base._nodes(base._document(html), base._has_class("property-tile")):
+        match = re.search(r"(\d+)$", card.attrs.get("id", ""))
+        link = base._first(card, base._has_class("prop-page-link"))
+        if not match or link is None or not link.attrs.get("href"):
+            continue
+        details = base._text(base._first(card, base._has_class("property-details-section")))
+        price_text = base._text(base._first(card, base._has_class("rent-range-item")))
+        sizes = [0 if size.lower() == "studio" else int(size)
+                 for size in re.findall(r"studio|\d+(?=\s*(?:-|BR\b))", details.split("|")[0], re.I)]
+        beds = sizes[0] if sizes and len(set(sizes)) == 1 else None
+        prices = [int(value.replace(",", "")) for value in re.findall(r"\d[\d,]*", price_text)]
+        per_room = re.search(r"per\s+(?:room|bed|person)", base._text(card), re.I)
+        rent = min(prices) if prices and not per_room and (beds is not None or len(set(prices)) == 1) else None
+        address = _with_street_comma(base._text(base._first(card, base._has_class("property-address"))))
+        text = " ".join(base._text(node) for node in base._nodes(card, base._has_class("property-tile-keyword")))
+        available = re.search(r"Available Now|[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4}", details)
+        provider_id = f"{match.group(1)}-{beds}bed" if beds is not None else match.group(1)
+        if provider_id in seen:
+            continue
+        seen.add(provider_id)
+        title = base._first(card, lambda node: node.tag == "a" and bool(base._text(node))
+                            and "contact" not in base._text(node).lower())
+        rows.append(base._listing(
+            source=source,
+            provider_id=provider_id,
+            url=base._canonical_url(base_url, link.attrs["href"]),
+            title=base._text(title) or address,
+            address=address,
+            unit=None,
+            grain="floorplan" if beds is not None else "property",
+            rent=rent,
+            bedrooms=beds,
+            bathrooms=None,
+            available_date=available.group(0).replace("Available Now", "NOW") if available else None,
+            property_type="apartment",
+            pets=True if re.search(r"\b(?:dog|cat|pet) friendly\b", text, re.I) else None,
+            observed_at=observed_at,
+            notes=base._join_notes(
+                f"Advertised price: {price_text}" + (" per room" if per_room else "") if price_text else None,
+                f"Sizes: {details.split('|')[0].strip()}" if beds is None and details else None,
+            ),
+        ))
+    return rows
+
+
+def _parse_affordablehousing(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    """Income-restricted, voucher-friendly, and low-rent homes, one row per card."""
+    rows: list[dict] = []
+    seen: set[str] = set()
+    searched = re.search(r"/(\d)-bed/", urlsplit(base_url).path)
+    for card in base._nodes(base._document(html), lambda node: any(
+        name.endswith("card--dataholder") for name in base._classes(node)
+    )):
+        def part(suffix: str) -> str:
+            return base._text(base._first(card, lambda node: any(name.endswith(suffix) for name in base._classes(node))))
+
+        link = base._first(card, base._has_class("listing-card--stretched-link"))
+        match = re.search(r"-(\d+)/?$", link.attrs.get("href", "")) if link else None
+        if not match or match.group(1) in seen:
+            continue
+        seen.add(match.group(1))
+        details, price_text, address = part("card--details"), part("card--price"), part("propertyaddress")
+        text = base._text(card)
+        size = re.match(r"(studio|\d+)(?:-(\d+))?\s*(?:beds?)?\b", details, re.I)
+        low = (0 if size.group(1).lower() == "studio" else int(size.group(1))) if size else None
+        single = low is not None and not size.group(2)
+        # A building spanning sizes still offers the size this page was searched for.
+        beds = low if single else int(searched.group(1)) if searched and size else None
+        prices = [int(value.replace(",", "")) for value in re.findall(r"\$([\d,]+)", price_text)]
+        price = min(prices) if prices and (single or len(set(prices)) == 1) else None
+        all_in = "Total Monthly Price" in text
+        baths = re.search(r"\|\s*(\d+(?:\.\d+)?)\s*baths?\b", details)
+        area = re.search(r"\|\s*([\d,]+)\s*sqft", details)
+        unit = re.fullmatch(r"(.+?), ([^,]{1,12}), ([^,]+, [A-Z]{2} \d{5})", address)
+        months, concession = base._extract_concession(text)
+        rows.append(base._listing(
+            source=source,
+            provider_id=match.group(1),
+            url=base._canonical_url(base_url, link.attrs["href"]),
+            title=address or None,
+            address=f"{unit.group(1)}, {unit.group(3)}" if unit else address,
+            unit=unit.group(2) if unit and single else None,
+            grain="unit" if single and len(set(prices)) == 1 else "floorplan" if single else "property",
+            rent=None if all_in else price,
+            total_monthly_cost=price if all_in else None,
+            bedrooms=beds,
+            bathrooms=base._number(baths.group(1)) if baths else None,
+            sqft=base._number(area.group(1).replace(",", "")) if area and single else None,
+            available_date="NOW" if "Available Now" in text else None,
+            property_type=details.rsplit("|", 1)[-1].strip().lower() or None if "|" in details else None,
+            observed_at=observed_at,
+            notes=base._join_notes(
+                f"Advertised price {price_text} covers {details.split('|')[0].strip()}" if price is None and prices else None,
+                "Includes required monthly fees; base rent not reported" if all_in and price else None,
+                "Listing says Section 8 vouchers are welcome" if re.search(r"section 8 (?:welcome|ok|accepted)", text, re.I) else None,
+            ),
+            concession_months=months,
+            concession_text=concession,
+        ))
+    return rows
+
+
+def _rightmove_results(html: str) -> dict[str, Any]:
+    props = _script_json(html, "__NEXT_DATA__").get("props") or {}
+    return (props.get("pageProps") or {}).get("searchResults") or {}
+
+
+def _parse_rightmove(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    rows: list[dict] = []
+    seen: set[str] = set()
+    monthly = {"monthly": 1, "weekly": 52 / 12, "yearly": 1 / 12, "quarterly": 1 / 3}
+    for item in _rightmove_results(html).get("properties") or []:
+        provider_id = str(item.get("id") or "")
+        if not provider_id or provider_id in seen or item.get("commercial"):
+            continue
+        seen.add(provider_id)
+        price = item.get("price") or {}
+        amount, frequency = _positive(price.get("amount")), str(price.get("frequency") or "")
+        rent = round(amount * monthly[frequency]) if amount and frequency in monthly else None
+        size = re.search(r"([\d,]+)\s*sq", str(item.get("displaySize") or ""))
+        summary = base._clean(str(item.get("summary") or ""))
+        kind = base._as_text(item.get("propertySubType"))
+        room = bool(re.search(r"house share|flat share|\broom\b", f"{kind} {item.get('propertyTypeFullDescription')}", re.I))
+        row = base._listing(
+            source=source,
+            provider_id=provider_id,
+            url=base._canonical_url(base_url, f"/properties/{provider_id}"),
+            title=base._as_text(item.get("propertyTypeFullDescription")) or kind,
+            address=base._as_text(item.get("displayAddress")),
+            unit=None,
+            grain="unknown" if room else "unit",
+            rent=rent,
+            bedrooms=base._coerce_number(item.get("bedrooms")),
+            bathrooms=_positive(item.get("bathrooms")),
+            sqft=_positive(size.group(1)) if size else None,
+            available_date=str(item.get("letAvailableDate") or "")[:10] or None,
+            property_type=kind.lower() if kind else None,
+            observed_at=observed_at,
+            notes=base._join_notes(
+                "Room in a shared home" if room else None,
+                f"Advertised as £{amount} {frequency}; shown per month" if amount and frequency != "monthly" else None,
+                summary[:300] or None,
+            ),
+        )
+        place = item.get("location") or {}
+        rows.append(_coordinates(row, place.get("latitude"), place.get("longitude")))
+    return rows
+
+
+def _kijiji_state(html: str) -> dict[str, Any]:
+    props = _script_json(html, "__NEXT_DATA__").get("props") or {}
+    return (props.get("pageProps") or {}).get("__APOLLO_STATE__") or {}
+
+
+def _kijiji_results(html: str) -> dict[str, Any]:
+    root = _kijiji_state(html).get("ROOT_QUERY") or {}
+    return next((v for k, v in root.items() if k.startswith("searchResultsPage") and isinstance(v, dict)), {})
+
+
+def _parse_kijiji(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    rows: list[dict] = []
+    for key, item in _kijiji_state(html).items():
+        if not key.startswith("RealEstateListing:") or not item.get("url"):
+            continue
+        facts = {a.get("canonicalName"): (a.get("canonicalValues") or [None])[0]
+                 for a in (item.get("attributes") or {}).get("all") or []}
+        price = item.get("price") or {}
+        cents = _positive(price.get("amount")) if price.get("type") == "FIXED" else None
+        rent = cents / 100 if cents and cents >= 10_000 else None  # "$1" means "ask me"
+        beds = base._coerce_number(facts.get("numberbedrooms"))
+        den = beds is not None and beds % 1 == 0.5
+        baths = _positive(facts.get("numberbathrooms"))
+        flags = {"1": True, "0": False}
+        place = item.get("location") or {}
+        spots = base._coerce_number(facts.get("numberparkingspots"))
+        description = base._clean(str(item.get("description") or ""))
+        kind = base._as_text(facts.get("unittype"))
+        months, concession = base._extract_concession(f"{item.get('title')} {description}")
+        row = base._listing(
+            source=source,
+            provider_id=str(item.get("id")),
+            url=base._canonical_url(base_url, str(item["url"])),
+            title=base._as_text(item.get("title")),
+            address=base._as_text(place.get("address")) or base._as_text(place.get("name")),
+            unit=None,
+            grain="unit",
+            rent=int(rent) if rent and rent.is_integer() else rent,
+            bedrooms=int(beds) if beds is not None else None,
+            bathrooms=baths / 10 if baths else None,
+            sqft=_positive(facts.get("areainfeet")),
+            available_date=str(facts.get("dateavailable") or "")[:10] or None,
+            property_type=None if kind in (None, "Not Available") else kind,
+            pets=flags.get(str(facts.get("petsallowed"))),
+            parking=spots > 0 if spots is not None else None,
+            observed_at=observed_at,
+            notes=base._join_notes("Plus a den" if den else None, description[:300] or None),
+            concession_months=months,
+            concession_text=concession,
+        )
+        point = place.get("coordinates") or {}
+        rows.append(_coordinates(row, point.get("latitude"), point.get("longitude")))
+    return rows
+
+
+def parse(adapter: str, html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
+    return {
+        "apartmentlist": _parse_apartmentlist,
+        "rentable": _parse_rentable,
+        "affordablehousing": _parse_affordablehousing,
+        "rightmove": _parse_rightmove,
+        "kijiji": _parse_kijiji,
+    }[adapter](html, base_url, source, observed_at)
+
+
+def explicit_empty(adapter: str, html: str) -> bool:
+    """True only when the page itself says there are no results."""
+    if adapter == "rightmove":
+        return str(_rightmove_results(html).get("resultCount")) == "0"
+    if adapter == "kijiji":
+        return (_kijiji_results(html).get("pagination") or {}).get("totalCount") == 0
+    if adapter == "apartmentlist":
+        return bool(re.search(r'\\?"totalCount\\?":0\b', html))
+    if adapter == "affordablehousing":
+        return bool(re.search(r"(?<![\d,])0 (?:Rental|Propert|Result)", html))
+    return False
+
+
+# ---- coordinates -----------------------------------------------------------
+
+def locate_us_rows(rows: list[dict], *, timeout: float = 60) -> int:
+    """Fill missing coordinates from full US street addresses in one Census request."""
+    pending: dict[tuple[str, str, str, str], list[dict]] = {}
+    for row in rows:
+        match = re.fullmatch(r"(\d.*?),\s*([^,]+),\s*([A-Z]{2})\s*(\d{5})?(?:-\d{4})?", str(row.get("address") or ""))
+        if row.get("lat") is None and match:
+            street, *rest = (part or "" for part in match.groups())
+            street = re.sub(r",?\s*(?:\b(?:apt|unit|ste|suite)\b|#).*$", "", street, flags=re.I)
+            pending.setdefault((street, *rest), []).append(row)
+    if not pending:
+        return 0
+    keys = list(pending)
+    table = io.StringIO()
+    csv.writer(table).writerows([index, *key] for index, key in enumerate(keys))
+    boundary = uuid.uuid4().hex
+    body = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="benchmark"\r\n\r\nPublic_AR_Current\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="addressFile"; filename="addresses.csv"\r\n'
+        f"Content-Type: text/csv\r\n\r\n{table.getvalue()}\r\n--{boundary}--\r\n"
+    ).encode("utf-8")
+    call = request.Request(CENSUS_BATCH, data=body, headers={
+        "User-Agent": base.USER_AGENT, "Content-Type": f"multipart/form-data; boundary={boundary}",
+    })
+    try:
+        with request.urlopen(call, timeout=timeout) as response:
+            answer = response.read(base.MAX_PAGE_BYTES).decode("utf-8", errors="replace")
+    except (error.URLError, TimeoutError, OSError):
+        return 0
+    located = 0
+    for record in csv.reader(io.StringIO(answer)):
+        if len(record) < 6 or record[2] != "Match" or not record[0].isdigit() or int(record[0]) >= len(keys):
+            continue
+        lon, _, lat = record[5].partition(",")
+        for row in pending[keys[int(record[0])]]:
+            _coordinates(row, lat, lon)
+            located += row["lat"] is not None
+    return located
+
+
+# ---- automatic sources -----------------------------------------------------
+
+@lru_cache(maxsize=2)
+def _table(name: str) -> list[list]:
+    path = importlib.resources.files("housing").joinpath("cities", f"{name}.json")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _nearest(rows: list[list], lat: float, lon: float, limit_km: float) -> list | None:
+    best = min(rows, key=lambda row: distance_km(lat, lon, row[-2], row[-1]), default=None)
+    return best if best and distance_km(lat, lon, best[-2], best[-1]) <= limit_km else None
+
+
+def _source(adapter: str, slug: str, name: str, url: str, note: str, pages: int, listings: int) -> dict:
+    return {
+        "id": f"{adapter}-{slug}", "name": name, "adapter": adapter, "url": url, "enabled": True,
+        "catalog_source": True, "permission_note": note, "max_pages": pages, "max_listings": listings,
+        "max_requests": min(base.MAX_REQUESTS, pages + 5), "search": {},
+    }
+
+
+def automatic_sources(city: str) -> list[dict]:
+    """Ready-to-run sources for a city, from bundled place data and no network."""
+    meta = resolve_city_meta(city)
+    if not meta["matched"] or not meta["name"]:
+        return []
+    name, country, region = meta["name"], meta["country"], meta["region"]
+    slug, sources = _slug(name), []
+    public = "Public search pages read without an account; use at your own risk under the site's terms."
+    if meta["lat"] is not None:
+        reach = 320 if country in ("US", "CA") else 100
+        areas = [area for area in _table("craigslist") if area[1] == country]
+        area = _nearest(areas, meta["lat"], meta["lon"], reach)
+        if area:
+            query = urlencode({
+                "cat": "apa", "availabilityMode": 0, "lat": meta["lat"], "lon": meta["lon"],
+                "search_distance": CRAIGSLIST_RADIUS_MILES,
+            })
+            sources.append(_source("craigslist", area[0], f"Craigslist {name} apartments",
+                                   f"https://www.craigslist.org/search/area/{quote(area[0])}?{query}", public, 3, 1000))
+    if country == "US" and region:
+        state = region.lower()
+        slug = re.sub(r"\bsaint\b", "st", slug)  # both portals file Saint Paul under st-paul
+        sources.append(_source("apartmentlist", f"{slug}-{state}", f"Apartment List {name}",
+                               f"https://www.apartmentlist.com/{state}/{slug}",
+                               public + " Street addresses are placed with the US Census geocoder.", 10, 1000))
+        sources.append(_source("rentable", f"{slug}-{state}", f"Rentable {name}",
+                               f"https://www.rentable.co/{slug}-{state}",
+                               public + " Street addresses are placed with the US Census geocoder.", 5, 500))
+        sources.append(_source("affordablehousing", f"{slug}-{state}", f"AffordableHousing.com {name}",
+                               f"https://www.affordablehousing.com/{slug}-{state}/",
+                               public + " Street addresses are placed with the US Census geocoder.", 5, 500))
+    if country == "GB":
+        sources.append(_source("rightmove", slug, f"Rightmove {name}",
+                               f"https://www.rightmove.co.uk/property-to-rent/{quote(name.strip().title().replace(' ', '-'))}.html",
+                               public + " Rightmove's terms restrict automated and third-party use.", 10, 500))
+    if country == "CA" and meta["lat"] is not None:
+        place = _nearest(_table("kijiji"), meta["lat"], meta["lon"], 100)
+        if place:
+            sources.append(_source("kijiji", place[0], f"Kijiji {name}",
+                                   f"https://www.kijiji.ca/b-apartments-condos/{place[0]}/c37l{place[1]}", public, 10, 500))
+    return sources
+
+
+__all__ = ["PORTAL_ADAPTERS", "automatic_sources", "explicit_empty", "locate_us_rows", "next_url", "parse", "search_url"]

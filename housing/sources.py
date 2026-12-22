@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from copy import deepcopy
 import importlib.resources
+import importlib.util
 import json
 import re
 from typing import Mapping
 
+from .cities_meta import resolve_city_meta
 from .collectors import SUPPORTED_ADAPTERS
+from .portals import automatic_sources
 
 
 _CITY_ALIASES = {
@@ -19,39 +22,6 @@ _CITY_ALIASES = {
     "chicago usa": "chicago",
     "chicago united states": "chicago",
 }
-
-_CRAIGSLIST_SUBDOMAINS = {
-    "austin": "austin",
-    "boston": "boston",
-    "chicago": "chicago",
-    "dallas": "dallas",
-    "denver": "denver",
-    "houston": "houston",
-    "los angeles": "losangeles",
-    "miami": "miami",
-    "minneapolis": "minneapolis",
-    "nashville": "nashville",
-    "new york": "newyork",
-    "nyc": "newyork",
-    "philadelphia": "philadelphia",
-    "phoenix": "phoenix",
-    "portland": "portland",
-    "san diego": "sandiego",
-    "san francisco": "sfbay",
-    "seattle": "seattle",
-    "st louis": "stlouis",
-    "toronto": "toronto",
-    "vancouver": "vancouver",
-    "washington": "washingtondc",
-    "washington dc": "washingtondc",
-    "london": "london",
-    "berlin": "berlin",
-    "paris": "paris",
-    "amsterdam": "amsterdam",
-    "sydney": "sydney",
-    "melbourne": "melbourne",
-}
-
 
 def _city_slug(city: str) -> str:
     if not isinstance(city, str) or not city.strip():
@@ -65,30 +35,36 @@ def _city_slug(city: str) -> str:
     return re.sub(r"\s+", "-", normalized)
 
 
-def _craigslist_subdomain(city: str) -> str | None:
-    normalized = re.sub(r"[^a-z0-9]+", " ", city.lower()).strip()
-    first = re.sub(r"[^a-z0-9]+", " ", city.split(",")[0].lower()).strip()
-    return _CRAIGSLIST_SUBDOMAINS.get(normalized) or _CRAIGSLIST_SUBDOMAINS.get(first)
+def _browser_portals(city: str) -> list[dict]:
+    """Large portals that need a real browser, with this city's search already filled in."""
+    meta = resolve_city_meta(city)
+    if meta["country"] != "US" or not meta["region"]:
+        return []
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{meta['name']} {meta['region']}".lower()).strip("-")
+    return [
+        {
+            "id": f"{key}-assisted",
+            "name": f"{name} {meta['name']}",
+            "adapter": "assisted",
+            "url": url,
+            "enabled": False,
+            "catalog_source": True,
+            "permission_note": "Read in your own browser session; use at your own risk under the site's terms.",
+            "assisted_reason": f"{name} does not answer ordinary HTTP collection. Capture it in a browser with your AI agent.",
+            "max_pages": 1,
+            "max_listings": 200,
+            "search": {},
+        }
+        for key, name, url in (
+            ("zillow", "Zillow", f"https://www.zillow.com/{slug}/rentals/"),
+            ("apartments-com", "Apartments.com", f"https://www.apartments.com/{slug}/"),
+        )
+    ]
 
 
 def _generic_catalog(city: str) -> dict:
     clean_city = city.strip()
     sources: list[dict] = []
-    cl_sub = _craigslist_subdomain(clean_city)
-    if cl_sub:
-        sources.append({
-            "id": f"craigslist-{cl_sub}",
-            "name": f"Craigslist {clean_city.split(',')[0].strip()} apartments",
-            "adapter": "craigslist",
-            "url": f"https://{cl_sub}.craigslist.org/search/apa?availabilityMode=0",
-            "enabled": True,
-            "catalog_source": True,
-            "permission_note": "Public unauthenticated static search cards; use at your own risk under source terms.",
-            "max_pages": 1,
-            "max_listings": 120,
-            "max_requests": 3,
-            "search": {},
-        })
     sources.extend([
         {
             "id": "homeharvest-optional",
@@ -101,6 +77,7 @@ def _generic_catalog(city: str) -> dict:
             "max_listings": 200,
             "search": {"location": clean_city},
         },
+        *_browser_portals(clean_city),
         {
             "id": "local-source-discovery",
             "name": f"Discover local {clean_city.split(',')[0].strip()} managers & portals",
@@ -115,9 +92,9 @@ def _generic_catalog(city: str) -> dict:
         },
     ])
     return {
-        "schema_version": "0.3",
+        "schema_version": "0.4",
         "city": clean_city,
-        "scope_note": "Starter catalog. Add local AppFolio, ManageBuilding, ShowMojo, JSON feeds, or browser-assisted portals for broader coverage.",
+        "scope_note": "Ready-to-run city portals where one is supported. Add local AppFolio, ManageBuilding, ShowMojo, JSON feeds, or browser-assisted portals for broader coverage.",
         "sources": sources,
     }
 
@@ -131,6 +108,18 @@ def _load(city: str) -> dict:
         document = _generic_catalog(city)
     if not isinstance(document, dict) or not isinstance(document.get("sources"), list):
         raise ValueError(f"Invalid source catalog for {city!r}")
+    # A hand-written city catalog adds to the automatic portals and wins on a shared id or adapter.
+    listed = {source.get("id") for source in document["sources"]} | {
+        source.get("adapter") for source in document["sources"] if source.get("enabled")
+    }
+    document["sources"] = [
+        source for source in automatic_sources(city)
+        if source["id"] not in listed and source["adapter"] not in listed
+    ] + document["sources"]
+    if importlib.util.find_spec("homeharvest") and resolve_city_meta(city)["country"] in ("US", "CA"):
+        for source in document["sources"]:
+            if source.get("adapter") == "homeharvest":
+                source["enabled"] = True
     required = {
         "id", "adapter", "enabled", "permission_note", "max_pages", "max_listings", "search",
     }

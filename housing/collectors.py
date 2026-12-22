@@ -1,7 +1,7 @@
 """Bounded collectors for public rental result pages and normalized feeds.
 
 Adapters keep facts at the result-card grain.  Collection checks robots.txt,
-stays on one host, honors per-source page/listing/request bounds, and never
+stays on one site, honors per-source page/listing/request bounds, and never
 logs in, solves challenges, or follows listing detail pages.
 """
 
@@ -18,26 +18,35 @@ import time
 from typing import Any, Callable, Iterable, Mapping
 from urllib import error, request, robotparser
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
+import zlib
 
 from . import __version__
 
 USER_AGENT = f"goldblum/{__version__} (local personal-use collector)"
-MAX_PAGE_BYTES = 5 * 1024 * 1024
+MAX_PAGE_BYTES = 12 * 1024 * 1024
 MAX_PAGES = 10
 MAX_LISTINGS = 5_000
 MAX_REQUESTS = 20
 MAX_CRAWL_DELAY = 10.0
+PAGE_DELAY = 1.0
+MAX_REDIRECTS = 3
 _sleep = time.sleep
-PARSABLE_ADAPTERS = ("appfolio", "managebuilding", "showmojo", "craigslist", "sabbaticalhomes", "json")
+PARSABLE_ADAPTERS = ("appfolio", "managebuilding", "showmojo", "craigslist", "sabbaticalhomes", "json",
+                     "apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji")
 SUPPORTED_ADAPTERS = PARSABLE_ADAPTERS + ("homeharvest", "assisted")
 PARSER_VERSIONS = {
     "appfolio": "appfolio-html-v2",
     "managebuilding": "managebuilding-html-v2",
     "showmojo": "showmojo-gallery-html-v1",
-    "craigslist": "craigslist-static-html-v1",
+    "craigslist": "craigslist-static-html-v2",
     "sabbaticalhomes": "sabbaticalhomes-city-html-v1",
     "json": "json-feed-v2",
     "homeharvest": "homeharvest-v1",
+    "apartmentlist": "apartmentlist-flight-v1",
+    "rentable": "rentable-html-v1",
+    "affordablehousing": "affordablehousing-html-v1",
+    "rightmove": "rightmove-json-v1",
+    "kijiji": "kijiji-json-v1",
 }
 
 
@@ -729,17 +738,26 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
     rows: list[dict] = []
     seen: set[str] = set()
     cards = list(_nodes(root, lambda node: node.tag == "li" and "cl-static-search-result" in _classes(node)))
+    by_name: dict[str, list[dict[str, Any]]] = {}
+    for item in schema_items:
+        by_name.setdefault(_clean(str(item.get("name") or "")), []).append(item)
     for index, card in enumerate(cards):
         link = _first(card, lambda node: node.tag == "a" and bool(node.attrs.get("href")))
         if link is None:
             continue
         exact_url = _canonical_url(base_url, link.attrs["href"])
-        id_match = re.search(r"/(\d+)(?:\.html)?/?$", urlsplit(exact_url).path)
-        provider_id = id_match.group(1) if id_match else hashlib.sha256(exact_url.encode()).hexdigest()[:20]
+        id_match = re.search(r"/(?:(\d+)(?:\.html)?|view/d/[^/]+/([A-Za-z0-9]{10,}))/?$", urlsplit(exact_url).path)
+        provider_id = (id_match.group(1) or id_match.group(2)) if id_match else hashlib.sha256(exact_url.encode()).hexdigest()[:20]
         if provider_id in seen:
             continue
         seen.add(provider_id)
+        title = card.attrs.get("title") or _text(_first(card, _has_class("title")))
+        # Cards and structured data are separate lists. Join them by position only
+        # when the names agree, so one posting never gets another's coordinates.
         schema = schema_items[index] if index < len(schema_items) else {}
+        if not schema or schema.get("name") and _clean(str(schema["name"])) != _clean(title):
+            named = by_name.get(_clean(title), [])
+            schema = named[0] if len(named) == 1 else {}
         address_value = schema.get("address")
         if isinstance(address_value, Mapping):
             address = _clean(", ".join(
@@ -750,12 +768,20 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
         else:
             address = _as_text(address_value)
         text = _text(card)
-        bedrooms, bathrooms = _bed_bath(text)
-        bedrooms = _coerce_number(schema.get("numberOfBedrooms")) if bedrooms is None else bedrooms
-        bathrooms = _coerce_number(schema.get("numberOfBathroomsTotal")) if bathrooms is None else bathrooms
+        text_beds, text_baths = _bed_bath(text)
+        bedrooms = _coerce_number(schema.get("numberOfBedrooms"))
+        bathrooms = _coerce_number(schema.get("numberOfBathroomsTotal"))
+        bedrooms = text_beds if bedrooms is None else bedrooms
+        # The structured count is a whole number, so a 2.5-bath home is listed as 3.
+        if bathrooms is None or text_baths and bathrooms - 1 < text_baths < bathrooms:
+            bathrooms = text_baths
+        rent = _money(_text(_first(card, _has_class("price"))) or text)
+        price_note = None
+        if rent is not None and rent < 100:
+            price_note, rent = f"Placeholder price in the posting: {rent}", None
         geo = schema.get("geo") if isinstance(schema.get("geo"), Mapping) else schema
         location = _text(_first(card, _has_class("location")))
-        location_note = f"Search-card location: {location}" if location and not address else None
+        location_note = f"Search-card location: {location}" if location and location != address else None
         pets_flag, pets_note = _parse_pets_flag(text) if re.search(r"\b(?:cats?|dogs?|pets?)\b", text, re.I) else (None, None)
         parking_flag, parking_note = _parse_parking_flag(text) if re.search(r"\b(?:parking|garage)\b", text, re.I) else (None, None)
         concession_months, concession_text = _extract_concession(text)
@@ -763,11 +789,11 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
             source=source,
             provider_id=provider_id,
             url=exact_url,
-            title=card.attrs.get("title") or _text(_first(card, _has_class("title"))),
+            title=title,
             address=address,
             unit=None,
             grain="unknown",
-            rent=_money(_text(_first(card, _has_class("price"))) or text),
+            rent=rent,
             bedrooms=bedrooms,
             bathrooms=bathrooms,
             sqft=_square_feet(text),
@@ -775,7 +801,7 @@ def _parse_craigslist(root: _Node, base_url: str, source: str, observed_at: str)
             pets=pets_flag,
             parking=parking_flag,
             observed_at=observed_at,
-            notes=_join_notes(location_note, pets_note, parking_note),
+            notes=_join_notes(location_note, price_note, pets_note, parking_note),
             concession_months=concession_months,
             concession_text=concession_text,
         )
@@ -844,6 +870,12 @@ def _parse_sabbaticalhomes(root: _Node, base_url: str, source: str, observed_at:
     return rows
 
 
+def _portals():
+    # portals.py builds on this module's helpers, so it is imported on first use.
+    from . import portals
+    return portals
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -872,6 +904,9 @@ def parse(
     source_hash = hashlib.sha256(source_bytes).hexdigest()
     if adapter == "json":
         rows = _parse_json(html, base_url, source_id.strip(), captured_at)
+    elif adapter in _portals().PORTAL_ADAPTERS:
+        text = html.decode("utf-8", errors="replace") if isinstance(html, bytes) else html
+        rows = _portals().parse(adapter, text, base_url, source_id.strip(), captured_at)
     else:
         root = _document(html)
         parser = {
@@ -895,22 +930,29 @@ class _Fetch:
     body: bytes
     content_type: str
     error: str | None = None
+    location: str | None = None
 
 
 class _NoRedirect(request.HTTPRedirectHandler):
-    """Keep redirects from silently spending requests outside the hard bound."""
+    """Hand redirects back so each one is checked and counted in the request bound."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
         return None
 
 
-def _fetch_url(url: str, timeout: int, *, accept: str) -> _Fetch:
-    req = request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
+def _gunzip(body: bytes) -> bytes:
+    return zlib.decompressobj(31).decompress(body, MAX_PAGE_BYTES + 1)
+
+
+def _fetch_url(url: str, timeout: int, *, accept: str, user_agent: str = USER_AGENT) -> _Fetch:
+    req = request.Request(url, headers={"User-Agent": user_agent, "Accept": accept, "Accept-Encoding": "gzip"})
     try:
         with request.build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
             body = response.read(MAX_PAGE_BYTES + 1)
+            if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                body = _gunzip(body)
             if len(body) > MAX_PAGE_BYTES:
-                return _Fetch(response.status, response.geturl(), b"", "", "response exceeded 5 MiB limit")
+                return _Fetch(response.status, response.geturl(), b"", "", "response exceeded 12 MiB limit")
             return _Fetch(
                 response.status,
                 response.geturl(),
@@ -923,8 +965,10 @@ def _fetch_url(url: str, timeout: int, *, accept: str) -> _Fetch:
         detail = f"HTTP {exc.code}"
         if 300 <= exc.code < 400:
             detail += "; redirect not followed"
-        return _Fetch(exc.code, exc.geturl(), body[:MAX_PAGE_BYTES], content_type, detail)
-    except (error.URLError, TimeoutError, OSError) as exc:
+        location = exc.headers.get("Location") if exc.headers else None
+        return _Fetch(exc.code, exc.geturl(), body[:MAX_PAGE_BYTES], content_type, detail,
+                      urljoin(url, location) if location else None)
+    except (error.URLError, TimeoutError, OSError, zlib.error) as exc:
         return _Fetch(0, url, b"", "", f"{type(exc).__name__}: {exc}")
 
 
@@ -933,29 +977,81 @@ def _robots_url(page_url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, "/robots.txt", "", ""))
 
 
-def _robots_permission(page_url: str, timeout: int) -> tuple[bool, str, int, float]:
+def _registrable_domain(url: str) -> str:
+    """Last two host labels, or three under suffixes like co.uk; IPs and localhost whole."""
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    labels = host.split(".")
+    if len(labels) < 2 or labels[-1].isdigit() or ":" in host:
+        return host
+    size = 3 if len(labels[-1]) == 2 and labels[-2] in {"ac", "co", "com", "edu", "gov", "net", "org"} else 2
+    return ".".join(labels[-size:])
+
+
+def _same_site(url: str, origin: str) -> bool:
+    """True for another page on the origin's own site, without dropping HTTPS."""
+    target, source = urlsplit(url), urlsplit(origin)
+    return (
+        target.scheme in ("http", "https")
+        and target.username is None
+        and not (source.scheme == "https" and target.scheme == "http")
+        and _registrable_domain(url) == _registrable_domain(origin)
+    )
+
+
+def _robots_permission(page_url: str, timeout: int, user_agent: str = USER_AGENT,
+                       cache: dict[str, robotparser.RobotFileParser] | None = None) -> tuple[bool, str, int, float]:
+    cache = {} if cache is None else cache
+    host = urlsplit(page_url).netloc.lower()
+    if host in cache:
+        return _robots_answer(cache[host], page_url, user_agent, 0)
     robots_url = _robots_url(page_url)
-    result = _fetch_url(robots_url, timeout, accept="text/plain,*/*;q=0.1")
-    if urlsplit(result.url).netloc.lower() != urlsplit(page_url).netloc.lower():
-        return False, "robots.txt redirected to a different host; collection stopped", 1, 0.0
+    identity = {} if user_agent == USER_AGENT else {"user_agent": user_agent}
+    accept = "text/plain,*/*;q=0.1"
+    result = _fetch_url(robots_url, timeout, accept=accept, **identity)
+    used = 1
+    if result.location and 300 <= result.status < 400 and _same_site(result.location, page_url):
+        result = _fetch_url(result.location, timeout, accept=accept, **identity)
+        used = 2
+    if not _same_site(result.url, page_url):
+        return False, "robots.txt redirected to a different host; collection stopped", used, 0.0
     if result.status in (404, 410):
-        return True, f"robots.txt absent (HTTP {result.status})", 1, 0.0
+        cache[host] = robotparser.RobotFileParser()
+        cache[host].parse([])
+        return True, f"robots.txt absent (HTTP {result.status})", used, 0.0
     if result.status != 200:
         detail = result.error or f"HTTP {result.status}"
-        return False, f"robots.txt unavailable ({detail}); collection stopped", 1, 0.0
+        return False, f"robots.txt unavailable ({detail}); collection stopped", used, 0.0
     parser = robotparser.RobotFileParser()
     parser.set_url(robots_url)
     parser.parse(result.body.decode("utf-8", errors="replace").splitlines())
-    if not parser.can_fetch(USER_AGENT, page_url):
-        return False, "robots.txt disallows this listings URL", 1, 0.0
-    raw_delay = parser.crawl_delay(USER_AGENT)
+    cache[host] = parser
+    return _robots_answer(parser, page_url, user_agent, used)
+
+
+def _robots_answer(parser: robotparser.RobotFileParser, page_url: str, user_agent: str,
+                   used: int) -> tuple[bool, str, int, float]:
+    if not parser.can_fetch(user_agent, page_url):
+        return False, "robots.txt disallows this listings URL", used, 0.0
+    raw_delay = parser.crawl_delay(user_agent)
     if raw_delay is None:
         raw_delay = parser.crawl_delay("*")
     try:
         delay = min(MAX_CRAWL_DELAY, max(0.0, float(raw_delay))) if raw_delay is not None else 0.0
     except (TypeError, ValueError):
         delay = 0.0
-    return True, "robots.txt allows this path (use at your own risk; not a terms-of-use determination)", 1, delay
+    return True, "robots.txt allows this path (use at your own risk; not a terms-of-use determination)", used, delay
+
+
+def _access_settings(source: Mapping[str, object], settings: Mapping[str, object] | None) -> tuple[bool, str]:
+    """Resolve respect_robots and user_agent: the source first, then the workspace, then defaults."""
+    layers = [source, settings or {}]
+    respect = next((layer["respect_robots"] for layer in layers if layer.get("respect_robots") is not None), True)
+    if not isinstance(respect, bool):
+        raise ValueError("respect_robots must be true or false")
+    agent = next((layer["user_agent"] for layer in layers if layer.get("user_agent")), USER_AGENT)
+    if not isinstance(agent, str) or not agent.strip() or len(agent) > 300 or not agent.isascii() or not agent.isprintable():
+        raise ValueError("user_agent must be one line of up to 300 plain characters")
+    return respect, agent.strip()
 
 
 def _blocked_page(html: str) -> bool:
@@ -979,6 +1075,8 @@ def _explicit_empty(adapter: str, html: str) -> bool:
             return False
         records = document.get("listings") if isinstance(document, dict) else document
         return isinstance(records, list) and not records
+    if adapter in _portals().PORTAL_ADAPTERS:
+        return _portals().explicit_empty(adapter, html)
     lowered = _clean(html).lower()
     if adapter == "managebuilding":
         return (
@@ -987,6 +1085,8 @@ def _explicit_empty(adapter: str, html: str) -> bool:
     if adapter == "showmojo":
         return "js-no-listings" in lowered and "js-listing not-active" not in lowered
     if adapter == "craigslist":
+        if '"itemlistelement":[]' in lowered.replace(" ", "") and "ld_searchpage_results" in lowered:
+            return True
         return "cl-search-view" in lowered and any(
             message in lowered for message in ("no results", "nothing found", "zero results")
         )
@@ -1072,19 +1172,24 @@ def _search_number(search: Mapping[str, object], *keys: str) -> float | None:
     return None
 
 
-def _filter_listings(rows: list[dict], search: Mapping[str, object]) -> tuple[list[dict], int]:
-    """Apply known-fact filters; unknown values stay in the review queue."""
-
-    max_rent = _search_number(search, "rent_max", "max_rent", "price_max", "budget_max")
-    if max_rent is None:
+def max_rent(search: Mapping[str, object]) -> float | None:
+    """The brief's monthly ceiling, from a total or from a per-person budget."""
+    limit = _search_number(search, "rent_max", "max_rent", "price_max", "budget_max")
+    if limit is None:
         residents = _search_number(search, "residents")
         budget_per_person = _search_number(search, "budget_per_person")
         if residents is not None and budget_per_person is not None:
-            max_rent = residents * budget_per_person
+            limit = residents * budget_per_person
+    return limit
+
+
+def _filter_listings(rows: list[dict], search: Mapping[str, object]) -> tuple[list[dict], int]:
+    """Apply known-fact filters; unknown values stay in the review queue."""
+
     bounds = {
         "rent": (
             _search_number(search, "rent_min", "price_min"),
-            max_rent,
+            max_rent(search),
         ),
         "bedrooms": (
             _search_number(search, "bedrooms_min", "min_bedrooms", "beds_min"),
@@ -1117,6 +1222,8 @@ def _filter_listings(rows: list[dict], search: Mapping[str, object]) -> tuple[li
         mismatch = False
         for field_name, (minimum, maximum) in bounds.items():
             value = row.get(field_name)
+            if value is None and field_name == "rent":
+                value = row.get("total_monthly_cost")
             if value is None:
                 continue
             number = float(value)
@@ -1147,6 +1254,7 @@ def _coverage(rows: list[dict], *, pages_attempted: int = 0, pages_succeeded: in
         "duplicates_skipped": duplicates,
         "known_rent": sum(row.get("rent") is not None for row in rows),
         "known_bedrooms": sum(row.get("bedrooms") is not None for row in rows),
+        "known_coordinates": sum(row.get("lat") is not None for row in rows),
         "known_sqft": sum(row.get("sqft") is not None for row in rows),
         "unknown_sqft_retained": sum(row.get("sqft") is None for row in rows),
         "filtered_known_mismatches": filtered,
@@ -1172,11 +1280,12 @@ def _result(status: str, message: str, requests: int | None, listings: list[dict
 
 
 def _fetch_with_retry(url: str, timeout: int, *, accept: str, retries: int,
-                      request_budget: int) -> tuple[_Fetch, int]:
+                      request_budget: int, user_agent: str = USER_AGENT) -> tuple[_Fetch, int]:
+    identity = {} if user_agent == USER_AGENT else {"user_agent": user_agent}
     attempts = 0
     result = _Fetch(0, url, b"", "", "request budget exhausted")
     while attempts < request_budget:
-        result = _fetch_url(url, timeout, accept=accept)
+        result = _fetch_url(url, timeout, accept=accept, **identity)
         attempts += 1
         if result.status not in (0, 408, 500, 502, 503, 504) or attempts > retries:
             break
@@ -1338,8 +1447,13 @@ def _collect_homeharvest(source: Mapping[str, object], source_id: str) -> dict:
                        errors=[f"{type(exc).__name__}: {exc}"])
 
 
-def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
-    """Collect one source under explicit page, listing, request, and host bounds."""
+def collect_source(source: Mapping[str, object], *, timeout: int = 20,
+                   settings: Mapping[str, object] | None = None) -> dict:
+    """Collect one source under explicit page, listing, request, and site bounds.
+
+    ``settings`` holds the workspace-wide ``respect_robots`` and ``user_agent``;
+    the same keys on the source win.
+    """
 
     source_id = str(source.get("id", "")).strip()
     adapter = str(source.get("adapter", "")).strip().lower()
@@ -1373,6 +1487,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
         retries = _bounded_int(source.get("retries"), 1, 2, "retries")
         default_requests = min(MAX_REQUESTS, 1 + max_pages + min(max_pages, 2))
         max_requests = _bounded_int(source.get("max_requests"), default_requests, MAX_REQUESTS, "max_requests")
+        respect_robots, user_agent = _access_settings(source, settings)
     except ValueError as exc:
         return _result("error", str(exc), 0)
     if max_requests < 2:
@@ -1380,13 +1495,31 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
     search = source.get("search") or {}
     if not isinstance(search, Mapping):
         return _result("error", "source search must be an object", 0)
-    start_url = str(source.get("resume_url") or page_url).strip()
-    if urlsplit(start_url).netloc.lower() != parts.netloc.lower():
+    paged_by_portal = adapter == "craigslist" or adapter in _portals().PORTAL_ADAPTERS
+    try:
+        start_url = str(source.get("resume_url") or _portals().search_url(adapter, page_url, search)).strip()
+    except ValueError as exc:
+        return _result("error", str(exc), 0)
+    if not _same_site(start_url, page_url):
         return _result("error", "resume_url must use the configured source host", 0)
 
-    allowed, robots_message, requests_made, crawl_delay = _robots_permission(page_url, timeout)
-    if not allowed:
+    requests_made, crawl_delay = 0, 0.0
+    robots_message = "robots.txt not checked (respect_robots is off)"
+    robots_cache: dict[str, robotparser.RobotFileParser] = {}
+
+    def permitted(url: str) -> bool:
+        """Check each URL against its host's robots.txt, fetching that file once."""
+        nonlocal requests_made, crawl_delay, robots_message
+        if not respect_robots:
+            return True
+        allowed, robots_message, used, delay = _robots_permission(url, timeout, user_agent, robots_cache)
+        requests_made += used
+        crawl_delay = max(crawl_delay, delay)
+        return allowed
+
+    if not permitted(start_url):
         return _result("blocked", robots_message, requests_made)
+    current_host = urlsplit(start_url).netloc.lower()
 
     accept = "application/json,application/*+json" if adapter == "json" else "text/html,application/xhtml+xml"
     rows: list[dict] = []
@@ -1397,6 +1530,8 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
     pages_attempted = 0
     pages_succeeded = 0
     next_url: str | None = start_url
+    first_url = start_url
+    redirects = 0
     explicit_empty = False
     listing_cap_truncated = False
 
@@ -1404,24 +1539,44 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
         if next_url in seen_pages:
             errors.append(f"pagination repeated URL: {next_url}")
             break
-        if urlsplit(next_url).netloc.lower() != parts.netloc.lower():
+        if urlsplit(next_url).netloc.lower() != current_host:
             errors.append("pagination pointed to a different host; collection stopped")
             break
+        if not permitted(next_url):
+            errors.append(f"next page blocked: {robots_message}")
+            break
         seen_pages.add(next_url)
-        if pages_attempted > 0 and crawl_delay > 0:
-            _sleep(crawl_delay)
+        if pages_attempted > 0:
+            _sleep(max(crawl_delay, PAGE_DELAY))
         request_budget = max_requests - requests_made
         fetched, attempts = _fetch_with_retry(
-            next_url, timeout, accept=accept, retries=retries, request_budget=request_budget
+            next_url, timeout, accept=accept, retries=retries, request_budget=request_budget, user_agent=user_agent
         )
-        pages_attempted += 1
         requests_made += attempts
-        if urlsplit(fetched.url).netloc.lower() != parts.netloc.lower():
+        if fetched.location and 300 <= fetched.status < 400 and redirects < MAX_REDIRECTS:
+            if not _same_site(fetched.location, page_url):
+                errors.append(f"listings request redirected to a different host ({urlsplit(fetched.location).netloc}); not followed")
+                break
+            if requests_made + 1 >= max_requests:
+                errors.append("request budget used up before a redirect could be followed")
+                break
+            if not permitted(fetched.location):
+                errors.append(f"redirect blocked: {robots_message}")
+                break
+            redirects += 1
+            next_url = fetched.location
+            current_host = urlsplit(next_url).netloc.lower()
+            continue
+        pages_attempted += 1
+        if urlsplit(fetched.url).netloc.lower() != current_host:
             errors.append("listings request redirected to a different host whose robots policy was not checked")
             break
         if fetched.status in (401, 403, 429):
             errors.append(f"listings request blocked (HTTP {fetched.status}); no bypass attempted")
             break
+        if fetched.status == 404 and paged_by_portal and pages_attempted == 1:
+            return _result("empty", "No results page for this city (HTTP 404); the portal may not cover it.",
+                           requests_made, coverage=_coverage([], pages_attempted=1), errors=["HTTP 404"])
         if fetched.status != 200 or fetched.error:
             errors.append(f"listings request failed ({fetched.error or f'HTTP {fetched.status}'})")
             break
@@ -1431,16 +1586,22 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
             errors.append(f"unexpected content type {fetched.content_type!r}")
             break
         payload = fetched.body.decode("utf-8", errors="replace")
-        if adapter != "json" and _blocked_page(payload):
-            errors.append("response is a block or human-verification page; no bypass attempted")
-            break
         try:
             page_rows = parse(adapter, fetched.body, fetched.url, source_id, observed_at=_utc_now())
+            # Listing pages can mention a captcha in a contact form; a challenge page has no listings.
+            explicit_empty = not page_rows and _explicit_empty(adapter, payload)
+            if not page_rows and not explicit_empty and adapter != "json" and _blocked_page(payload):
+                errors.append("response is a block or human-verification page; no bypass attempted")
+                break
         except Exception as exc:
             errors.append(f"parser failed: {type(exc).__name__}: {exc}")
             break
         pages_succeeded += 1
-        explicit_empty = _explicit_empty(adapter, payload)
+        if pages_succeeded == 1:
+            first_url = fetched.url
+        if not page_rows and pages_succeeded > 1 and paged_by_portal:
+            next_url = None  # past the end of the results
+            break
         if not page_rows and not explicit_empty:
             errors.append("No recognized listing cards or explicit empty-state evidence; source markup may have changed.")
             break
@@ -1453,8 +1614,13 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
                 break
             seen_ids.add(row["source_id"])
             rows.append(row)
-        candidate = _json_next_url(payload, fetched.url) if adapter == "json" else _html_next_url(payload, fetched.url)
-        if candidate and urlsplit(candidate).netloc.lower() != parts.netloc.lower():
+        if adapter == "json":
+            candidate = _json_next_url(payload, fetched.url)
+        elif paged_by_portal:
+            candidate = _portals().next_url(adapter, payload, fetched.url, first_url, page_rows, search)
+        else:
+            candidate = _html_next_url(payload, fetched.url)
+        if candidate and urlsplit(candidate).netloc.lower() != current_host:
             errors.append("pagination pointed to a different host; collection stopped")
             next_url = candidate
             break
@@ -1469,6 +1635,8 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20) -> dict:
             rows, pages_attempted=pages_attempted, pages_succeeded=pages_succeeded,
             parsed=len(rows) + duplicates, duplicates=duplicates,
         ))
+    if adapter in ("apartmentlist", "rentable", "affordablehousing"):
+        _portals().locate_us_rows(filtered_rows)
     cap_partial = listing_cap_truncated or bool(next_url) and (
         len(rows) >= max_listings or pages_attempted >= max_pages or requests_made >= max_requests
     )

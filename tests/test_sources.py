@@ -24,10 +24,10 @@ class SourceCatalogTests(unittest.TestCase):
         self.assertTrue(all("max_rent" not in source["search"] for source in source_catalog("Chicago")))
 
     def test_unknown_city_does_not_block_custom_source_setup(self) -> None:
-        catalog = source_catalog("Milwaukee, WI")
-        self.assertEqual(default_sources("Milwaukee, WI"), [])
+        catalog = source_catalog("Zzyzxville Nowhere")
+        self.assertEqual(default_sources("Zzyzxville Nowhere"), [])
         self.assertEqual({source["adapter"] for source in catalog}, {"homeharvest", "assisted"})
-        self.assertEqual(catalog[0]["search"]["location"], "Milwaukee, WI")
+        self.assertEqual(catalog[0]["search"]["location"], "Zzyzxville Nowhere")
 
 
 if __name__ == "__main__":
