@@ -17,6 +17,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from .config import load_config
+from .portals import browser_search
 from .sources import source_catalog
 from .store import now, validate_listing
 
@@ -465,6 +466,10 @@ def plan(store) -> dict:
     for source_id, source in merged.items():
         progress = ledger["sources"].get(source_id)
         http = http_runs.get(source_id)
+        filled: dict = {}
+        if source.get("adapter") == "assisted" and source.get("url"):
+            url, filled = browser_search(source.get("browser_recipe"), str(source["url"]), config.get("search") or {})
+            source = {**source, "url": url}
         priority, action, reason, resume_url = _plan_action(source, progress, http)
         if source.get("orphaned"):
             priority, action, reason = 2, "review_configuration", "source_no_longer_configured"
@@ -475,6 +480,7 @@ def plan(store) -> dict:
                 "adapter": source.get("adapter"),
                 "browser_recipe": source.get("browser_recipe"),
                 "url": source.get("url"),
+                "filters_in_url": filled,
                 "enabled": source.get("enabled") is True,
                 "configured": source_id in configured,
                 "catalog_source": source_id in catalog,

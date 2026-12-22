@@ -257,6 +257,52 @@ def _join_notes(*parts: str | None) -> str | None:
     return "; ".join(cleaned) or None
 
 
+def _tag(row: dict, tag: str, note: str) -> None:
+    """Record a fact the shortlist must warn about (see search.LISTING_FLAGS) and say it in the notes."""
+    row["amenities"] = [*(row.get("amenities") or []), *([] if tag in (row.get("amenities") or []) else [tag])]
+    row["notes"] = _join_notes(note, row.get("notes"))
+
+
+# "Game room", "bed room" and "room for two" describe a home, so they are blanked before looking for a room ad.
+_HOME_ROOMS = re.compile(
+    r"\b(?:bonus|breakfast|class|club|community|craft|dining|entertainment|exercise|family|fitness|flex|front|game|great|guest|gym|"
+    r"laundry|living|media|mud|play|powder|reading|rec|recreation|storage|sun|theater|theatre|tv|utility|work|yoga)[- ]?rooms?\b"
+    r"|\broom for (?:two|a|an|your|every|the)\b|\broom ?mate[- ](?:friendly|floor\w*|layout\w*|style)", re.I)
+_ROOM = r"(?:bed)?rooms?"
+_MATE = r"(?:room ?m?ates?|roomies?|house ?mates?|flat ?mates?)"
+_ROOM_AD = re.compile(
+    rf"\brooms?\s+(?:for|to|4)\s+(?:rent|lease|let)\b|\brooms?\s+(?:is\s+|are\s+|now\s+)?(?:available|avail|open(?:ing)?)\b"
+    rf"|\b(?:available|renting|rent|rents|lease|sublet)\s+(?:out\s+)?(?:a\s+|an\s+|my\s+|one\s+|1\s+)?(?:\w+\s+)?room\b"
+    rf"|\b(?:private|furnished|unfurnished|furn|cozy|sunny|single|upstairs|downstairs|affordable)\s+(?:private\s+)?rooms?\b"
+    rf"|\bprivate\s+bedrooms?\s+(?:for|in|available|w/|with\s+(?:shared|private))"
+    rf"|^(?:\$\s?\d+\s+)?(?:a\s+)?bedroom\s+(?:is\s+)?(?:available|open|in|for)\b"
+    rf"|\b(?:master|primary)\s+bedroom\s+(?:(?:and|&|\+)\s+bath(?:room)?\s+)?(?:is\s+)?(?:available|for\s+rent)\b"
+    rf"|\bsober\s+(?:living|home)\b|\brecovery\s+home\b|\bhouse\s?share\b|\bshared\s+bath(?:room)?\b|\bcuarto\b"
+    rf"|\b(?:fe)?male\s+(?:\w+\s+)?{_MATE}\b"
+    rf"|\broom\s+(?:in|near)\s+(?:a|an|my|our|the|shared|north|south|east|west|n\.?|s\.?|e\.?|w\.?|\d+)\b"
+    rf"|\b(?:per|by\s+the)\s+(?:{_ROOM}|bed|person)\b|\$\s?[\d,]+\s*(?:/|an?\s|each\s)\s*(?:{_ROOM}|bed|person)\b|/\s?rooms?\b"
+    rf"|\b{_MATE}\s+(?:wanted|needed)\b|\b(?:need|needs|seeks?|seeking|wanted|looking)\s+(?:for\s+)?(?:an?\s+)?(?:\w+\s+){{0,2}}{_MATE}\b"
+    rf"|\b{_MATE}\s+(?:for|in)\s|^\W*{_MATE}\b|\broom\s+(?:w/|with)\s*(?:\w+\s+){{0,3}}bed\b"
+    rf"|\bshared\s+(?:house|home|apartment|apt|condo|living|room|bedroom)\b|\bco-?living\b|\broom\s?share\b|\bindividual\s+leases?\b", re.I)
+
+
+def is_room_ad(text: str | None) -> bool:
+    """Whether an ad's title offers one room in a shared home rather than the home itself."""
+    plain = re.sub(r"\bbed\s+(rooms?)\b", r"bed\1", str(text or ""), flags=re.I)
+    return bool(_ROOM_AD.search(_HOME_ROOMS.sub(" ", plain)))
+
+
+def _mark_room_ad(row: dict) -> None:
+    """One room's price must not stand as the rent of the whole home."""
+    if not is_room_ad(row.get("title")):
+        return
+    price = next((row[key] for key in ("rent", "total_monthly_cost") if row.get(key) is not None), None)
+    row["rent"] = None
+    row.pop("total_monthly_cost", None)
+    _tag(row, "Room in a shared home",
+         "The ad is for one room, not the whole home" + (f"; it asks {price:,g} a month for the room" if price else ""))
+
+
 def _bed_bath(value: str) -> tuple[int | float | None, int | float | None]:
     studio = bool(re.search(r"\bstudio\b", value, re.I))
     bed_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:bd|bed(?:room)?s?)\b", value, re.I)
@@ -918,6 +964,8 @@ def parse(
         }[adapter]
         rows = parser(root, base_url, source_id.strip(), captured_at)
     for row in rows:
+        if adapter != "json":
+            _mark_room_ad(row)
         row["parser_version"] = PARSER_VERSIONS[adapter]
         row["source_content_sha256"] = source_hash
     return rows
@@ -1642,6 +1690,9 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         ))
     if adapter in ("apartmentlist", "rentable", "affordablehousing"):
         _portals().locate_us_rows(filtered_rows)
+    if adapter != "json":
+        _portals().mark_income_limits(filtered_rows)
+    if adapter in ("apartmentlist", "rentable", "affordablehousing"):
         placed = sum(row["lat"] is not None for row in filtered_rows)
         robots_message += f"; {placed} of {len(filtered_rows)} placed on the map from their address"
     cap_partial = listing_cap_truncated or bool(next_url) and (

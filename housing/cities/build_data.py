@@ -4,14 +4,18 @@
 
 places.tsv.gz   GeoNames cities1000 (CC BY 4.0): name, country, region, lat, lon, timezone
 craigslist.json Craigslist's public area list: host, country, region, lat, lon
+redfin.tsv.gz   the number Redfin gives each US city, read from page addresses in Common Crawl's public index: state, name, number
 """
 
+from collections import Counter
 import gzip
 import io
 import json
+import re
 from pathlib import Path
 from urllib.request import Request, urlopen
 import zipfile
+import zlib
 
 HERE = Path(__file__).resolve().parent
 GEONAMES = "https://download.geonames.org/export/dump/"
@@ -22,8 +26,9 @@ CANADA = {"01": "AB", "02": "BC", "03": "MB", "04": "NB", "05": "NL", "07": "NS"
           "09": "PE", "10": "QC", "11": "SK", "12": "YT", "13": "NT", "14": "NU"}
 
 
-def fetch(url):
-    with urlopen(Request(url, headers={"User-Agent": "goldblum data build"}), timeout=180) as response:
+def fetch(url, first=None, last=None):
+    part = {} if first is None else {"Range": f"bytes={first}-{last}"}
+    with urlopen(Request(url, headers={"User-Agent": "goldblum data build", **part}), timeout=180) as response:
         return response.read()
 
 
@@ -52,5 +57,31 @@ def craigslist():
     return len(rows)
 
 
+def redfin(crawls=25):
+    """A Redfin city address needs Redfin's own number, as in /city/30818/TX/Austin. One crawl holds only some cities."""
+    seen = Counter()
+    prefix = "com,redfin)/city/"
+    for crawl in json.loads(fetch("https://index.commoncrawl.org/collinfo.json"))[1:crawls + 1]:
+        base = f"https://data.commoncrawl.org/cc-index/collections/{crawl['id']}/indexes/"
+        with urlopen(Request(base + "cluster.idx", method="HEAD")) as response:
+            low, high = 0, int(response.headers["Content-Length"])
+        while high - low > 100_000:  # The index is sorted, so look for the first Redfin city line by halves.
+            middle = (low + high) // 2
+            line = fetch(base + "cluster.idx", middle, middle + 3000).decode("utf-8", "replace").split("\n")[1]
+            low, high = (middle, high) if line < prefix else (low, middle)
+        lines = fetch(base + "cluster.idx", max(0, low - 3000), high + 100_000).decode("utf-8", "replace").split("\n")[1:-1]
+        ours = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        for line in lines[max(0, ours[0] - 1):ours[-1] + 1] if ours else []:
+            _, name, start, length, *_ = line.split("\t")
+            block = zlib.decompress(fetch(base + name, int(start), int(start) + int(length) - 1), 31).decode("utf-8", "replace")
+            seen.update(re.findall(r"^com,redfin\)/city/(\d+)/([a-z]{2})/([a-z][a-z.'-]*)(?=[/ ?])", block, re.M))
+    best = {}
+    for (number, state, name), _ in seen.most_common():  # Mistyped links exist; the commonest number is the right one.
+        best.setdefault((state.upper(), name), number)
+    text = "\n".join("\t".join((*key, number)) for key, number in sorted(best.items()))
+    (HERE / "redfin.tsv.gz").write_bytes(gzip.compress(text.encode("utf-8"), 9, mtime=0))
+    return len(best)
+
+
 if __name__ == "__main__":
-    print(f"{places()} places, {craigslist()} Craigslist areas")
+    print(f"{places()} places, {craigslist()} Craigslist areas, {redfin()} Redfin cities")

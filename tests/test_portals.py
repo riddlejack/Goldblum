@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 import json
 import unittest
 from unittest.mock import patch
@@ -169,6 +170,37 @@ class PortalParseTests(unittest.TestCase):
         self.assertIn("Section 8", one["notes"])
         self.assertEqual((many["bedrooms"], many["rent"], many.get("total_monthly_cost")), (3, None, None))
 
+    def test_affordable_housing_badges_become_warnings(self) -> None:
+        def card(number: int, badge: str, when: str = "Available Now") -> str:
+            return (f'<article><div class="premiumcard--dataholder"><div class="premiumcard--price">$1,200<i class="ic--go8--badge"></i></div>'
+                    f'<span>{when}</span><div class="premiumcard--details">3 beds | 2 baths</div>'
+                    f'<a class="listing-card--stretched-link" href="https://www.affordablehousing.com/x/s-{number}/"></a>'
+                    f'<div class="tnresult--propertyaddress">{number} Sample St, Sampleton, TX 70000</div></div>'
+                    f'<div class="premiumcard--bottom">{badge}</div></article>')
+
+        page = card(1, "<span>Income Restricted</span>") + card(2, "", "Waiting List") + card(3, "")
+        limited, waiting, plain = collectors.parse("affordablehousing", page, "https://www.affordablehousing.com/x/", "ah", SEEN)
+        self.assertEqual((limited["amenities"], waiting["amenities"]), (["Income-restricted"], ["Waiting list"]))
+        self.assertIn("cannot rent it", limited["notes"])
+        self.assertIsNone(waiting["available_date"])
+        self.assertFalse(plain["amenities"])
+        self.assertIn("voucher holders", plain["notes"])
+
+    def test_room_ads_never_price_the_whole_home(self) -> None:
+        for title in ("Room for rent in 4br house", "Looking for a roommate", "$900/room 4 bed 2 bath", "Private room near campus",
+                      "3 bed, leased by the bedroom", "Rooms available in shared house", "I'm looking a roommate to rent a room 850 only"):
+            self.assertTrue(collectors.is_room_ad(title), title)
+        for title in ("4 Bedroom House for Rent", "Bonus Room for a Studio or Office, 4 Bed", "Roommate-Friendly 2 Bed 2 Bath",
+                      "Room for Two: 2 Bed 2 Bath", "3 bedroom available now", "2 BED ROOMS for rent", "Private Yard and Game Room, 3 Bed",
+                      "Hardwood Floors and a Shared Back Yard", "2x1 Now available, Room to grow", None):
+            self.assertFalse(collectors.is_room_ad(title), title)
+        page = ('<ol><li class="cl-static-search-result" title="Room for rent, 3br"><a href="https://austin.craigslist.org/apa/d/x/123.html">'
+                '<div class="title">Room for rent, 3br</div><div class="price">$950</div></a></li></ol>')
+        room = collectors.parse("craigslist", page, "https://austin.craigslist.org/search/apa", "cl", SEEN)[0]
+        self.assertIsNone(room["rent"])
+        self.assertEqual(room["amenities"], ["Room in a shared home"])
+        self.assertIn("950 a month for the room", room["notes"])
+
     def test_rightmove_and_kijiji_facts(self) -> None:
         rightmove = next_data({"searchResults": {"resultCount": "1", "properties": [{
             "id": 5, "bedrooms": 2, "bathrooms": 1, "displayAddress": "Sample Road, Sampleton",
@@ -271,6 +303,35 @@ class PortalCollectionTests(unittest.TestCase):
             self.assertEqual(portals.locate_us_rows(rows), 1)
         self.assertEqual((rows[0]["lat"], rows[0]["lon"], rows[1]["lat"], rows[2]["lat"]), (30.5, -97.5, None, None))
         self.assertIn(b"1 Sample St,Sampleton,TX,70000", call.call_args.args[0].data)
+
+    def test_hud_list_tags_income_limited_buildings_by_address(self) -> None:
+        def project(name, address, total, limited, **more):
+            return {"attributes": {"PROJECT": name, "STD_ADDR": address, "N_UNITS": total, "LI_UNITS": limited, **more},
+                    "geometry": {"x": -97.5, "y": 30.5}}
+
+        answer = {"features": [
+            project("SAMPLE COURTS", "10 E 2nd St", 80, 80), project("MIXED PLACE", "20 E Mlk Jr Blvd", 100, 20),
+            project("LEFT THE PROGRAM", "30 Sample Ave", 50, 50, NONPROG="1")]}
+
+        def home(address, lat=30.5):
+            return {"address": address, "lat": lat, "lon": -97.5, "amenities": None, "notes": None}
+
+        rows = [home("10 East 2nd Street, Sampleton, TX 70000"), home("20 E Martin Luther King Jr Blvd, Sampleton, TX"),
+                home("30 Sample Ave, Sampleton, TX"), home("10 W 2nd St, Sampleton, TX"), home("10 E 2nd St, Elsewhere, TX", 30.7),
+                home("10 High Street, Leeds LS1 4AA")]
+        portals._tax_credit_homes.cache_clear()
+        with patch.object(portals.request, "urlopen", return_value=BytesIO(json.dumps(answer).encode())) as call:
+            self.assertEqual(portals.mark_income_limits(rows), 1)
+        self.assertEqual(rows[0]["amenities"], ["Income-restricted"])
+        self.assertIn("80 of its 80 homes", rows[0]["notes"])
+        self.assertIsNone(rows[1]["amenities"])
+        self.assertIn("20 of its 100 homes", rows[1]["notes"])
+        self.assertTrue(all(row["notes"] is None for row in rows[2:]))
+        self.assertNotIn("Sample", call.call_args.args[0].full_url)
+        portals._tax_credit_homes.cache_clear()
+        with patch.object(portals.request, "urlopen", side_effect=OSError("offline")):
+            self.assertEqual(portals.mark_income_limits([home("10 E 2nd St, Sampleton, TX")]), 0)
+        portals._tax_credit_homes.cache_clear()
 
 
 if __name__ == "__main__":

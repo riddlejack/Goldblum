@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import assess, effective_monthly_cost
+from .search import LISTING_FLAGS, assess, effective_monthly_cost, listing_flags
 from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
@@ -280,7 +280,7 @@ def score_listing(
 
     # Plain-English reasons & warnings
     reasons: list[str] = []
-    warnings: list[str] = []
+    warnings: list[str] = [LISTING_FLAGS[tag] for tag in listing_flags(listing)]
 
     if listing.get("concession_months") and eff_cost is not None and listing.get("rent"):
         label = listing.get("concession_text") or f"{listing['concession_months']:g} mo free"

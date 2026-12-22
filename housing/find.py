@@ -13,6 +13,7 @@ from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import _fmt_money
 from .reach import API, USER_AGENT, commute_date
+from .search import LISTING_FLAGS, income_restricted, listing_flags
 
 STAGES = (
     ("brief", "Your search"),
@@ -251,6 +252,8 @@ def save_brief(store, ask: dict) -> tuple[dict, list[str]]:
     for key, name in (("pets_required", "pets"), ("parking_required", "parking")):
         if ask.get(name) is not None:
             search[key] = bool(ask[name])
+    if ask.get("income_restricted"):
+        search["income_restricted"] = str(ask["income_restricted"])
     workers = ask.get("work") or []
     named = {str(p.get("name") or p["id"]).lower() for p in config.get("people", [])} | {(w["name"] or "").lower() for w in workers}
     had = search.get("residents")
@@ -360,7 +363,7 @@ def home_rows(value: dict) -> list[dict]:
                  "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")) or _too_long(p)}
                 for p in timed.get("people", [])
             ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False} for name in names.values()],
-            "over_limits": over, "unknown": unknown,
+            "over_limits": over, "unknown": unknown, "flags": listing_flags(listing), "income_restricted": income_restricted(listing),
             "reasons": list(scored.get("reasons") or []), "warnings": list(scored.get("warnings") or []),
             "also_on": [{"id": c.get("listing_id"), "source": c.get("source"), "url": c.get("url")} for c in scored.get("also_on") or []],
             "copy_of": scored["group_lead"] if scored.get("group_lead") not in (None, scored["listing_id"]) else None,
@@ -518,7 +521,9 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
     passing = [r for r in homes if r["passes"] and not r["ruled_out"]]
     progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} pass every known limit")
     top, shown = [], set()
-    passing.sort(key=lambda r: any(c["minutes"] is None for c in r["commutes"]))  # Homes with a known commute first.
+    after = config["search"].get("income_restricted") != "include"
+    passing.sort(key=lambda r: ("Room in a shared home" in r["flags"], after and r["income_restricted"],
+                                any(c["minutes"] is None for c in r["commutes"])))  # Whole homes open to everybody, known commutes first.
     for row in passing or [r for r in homes if not r["ruled_out"]]:
         key = repost_key(row)
         if len(top) < 10 and (key is None or key not in shown):
@@ -528,7 +533,8 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
         "workspace": str(store.workspace), "city": config["city"], "currency": config["currency"], "search": config["search"],
         "status": "empty" if not rows else "partial" if problems else "ok",
         "workplaces": matched, "problems": problems, "notes": notes,
-        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing)},
+        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing),
+                   "income_restricted": sum(r["income_restricted"] for r in passing)},
         "top": top,
     }
 
@@ -585,7 +591,7 @@ def table(result: dict) -> str:
                      + "".join(cells) + "  " + _clip(row["address"] if cli.names_a_street(row["address"]) else row["title"] or row["address"] or row["id"], room))
         if row["url"]:
             lines.append(" " * 11 + row["url"])
-        remarks = []
+        remarks = [LISTING_FLAGS[flag] for flag in row["flags"]]
         if row["over_limits"]:
             remarks.append("over your limit on " + ", ".join(x.replace("_", " ") for x in row["over_limits"]))
         silent = [x.replace("_", " ") for x in row["unknown"] if x != "commute"]
@@ -596,6 +602,10 @@ def table(result: dict) -> str:
             remarks.append("no trip found for " + ", ".join(untimed))
         if remarks:
             lines.append(" " * 11 + "; ".join(remarks))
+    held = result["counts"].get("income_restricted", 0) - sum(r["income_restricted"] for r in rows)
+    if held > 0:
+        lines += ["", f"{_plural(held, 'more home')} within your limits {'has' if held == 1 else 'have'} income limits or a waiting list. "
+                      "If you might qualify, add --income-restricted include."]
     if names and any(c["minutes"] is not None for r in rows for c in r["commutes"]):
         lines += ["", "Minutes are each person's slower direction: t transit, b bike, w walk, d drive, * a mix, ! over their limit."]
     return "\n".join(lines)

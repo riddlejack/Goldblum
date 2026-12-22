@@ -32,13 +32,17 @@ Realtor.com joins the US and Canadian list when its optional extra is installed 
 
 Apartment List, Rentable and AffordableHousing.com give street addresses without coordinates, so their addresses are sent to the free US Census geocoder in one batch. Addresses it cannot match stay unplaced; `goldblum geocode-listings` can try them again.
 
+## Prices that are not open to everybody
+- **Income limits and waiting lists.** Homes marked Income Restricted or Waiting List on AffordableHousing.com are tagged, and so is any US home whose street address is in [HUD's low-income housing tax credit list](https://www.huduser.gov/portal/datasets/lihtc/property.html), since many ads never say so. HUD is asked for the area around the city, never for an address. The list is a guide: ask the building for its limit. `goldblum find --income-restricted include|flag|exclude` (saved as `search.income_restricted`) ranks these homes with the rest, after the rest with a warning (the default), or leaves them out.
+- **Room ads.** When an ad's title offers one room ("room for rent", "roommate wanted", "per room"), the rent of the home is left unknown and the room's price goes in the notes.
+
 ## Browser-assisted portals (`adapter: "assisted"`)
-Read-only DOM extraction recipes (`goldblum assisted script --recipe ...`) cover **Zillow, Apartments.com, RentCafe, Compass, Domu, Apartment List, and generic custom selectors**. Pair with the bundled `collect-browser` skill (`goldblum skills install`) so your AI agent captures pages in batches and saves resumable pagination progress.
+Read-only DOM extraction recipes (`goldblum assisted script --recipe ...`) cover **Zillow, Redfin, Apartments.com, RentCafe, Compass, Domu, Apartment List, and generic custom selectors**. `goldblum assisted plan` lists the first five for any US city, each with a search address for your brief. Pair with the bundled `collect-browser` skill (`goldblum skills install`) so your AI agent captures pages in batches and saves resumable pagination progress.
 
 ## Adding local sources
 Add local property managers using AppFolio, ManageBuilding, ShowMojo, or JSON feeds directly in the **Brief & sources** tab, or ask your agent to run `setup-search`.
 
-City names, coordinates and time zones come from a bundled [GeoNames](https://www.geonames.org) extract (CC BY 4.0), so setup works offline. `housing/cities/build_data.py` rebuilds it.
+City names, coordinates and time zones come from a bundled [GeoNames](https://www.geonames.org) extract (CC BY 4.0), so setup works offline. Redfin's city numbers come from page addresses in the public Common Crawl index. `housing/cities/build_data.py` rebuilds both.
 
 ## Operational boundaries (use at your own risk)
 - Collectors check `robots.txt`, respect `Crawl-delay` (up to 10 s), wait at least a second between pages, stay on one site, enforce strict page/listing/request caps, and stop immediately on HTTP 401/403/429 or human-verification pages. Redirects are followed only within the same site, after checking the new host's `robots.txt`.

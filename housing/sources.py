@@ -11,7 +11,7 @@ from typing import Mapping
 
 from .cities_meta import resolve_city_meta
 from .collectors import SUPPORTED_ADAPTERS
-from .portals import automatic_sources
+from .portals import automatic_sources, browser_pages
 
 
 _CITY_ALIASES = {
@@ -36,11 +36,10 @@ def _city_slug(city: str) -> str:
 
 
 def _browser_portals(city: str) -> list[dict]:
-    """Large portals that need a real browser, with this city's search already filled in."""
+    """Large portals that refuse plain requests, at this city's own search page, for the user's own browser."""
     meta = resolve_city_meta(city)
     if meta["country"] != "US" or not meta["region"]:
         return []
-    slug = re.sub(r"[^a-z0-9]+", "-", f"{meta['name']} {meta['region']}".lower()).strip("-")
     return [
         {
             "id": f"{key}-assisted",
@@ -49,16 +48,14 @@ def _browser_portals(city: str) -> list[dict]:
             "url": url,
             "enabled": False,
             "catalog_source": True,
+            "browser_recipe": recipe,
             "permission_note": "Read in your own browser session; use at your own risk under the site's terms.",
             "assisted_reason": f"{name} does not answer ordinary HTTP collection. Capture it in a browser with your AI agent.",
             "max_pages": 1,
             "max_listings": 200,
             "search": {},
         }
-        for key, name, url in (
-            ("zillow", "Zillow", f"https://www.zillow.com/{slug}/rentals/"),
-            ("apartments-com", "Apartments.com", f"https://www.apartments.com/{slug}/"),
-        )
+        for key, name, recipe, url in browser_pages(meta["name"], meta["region"])
     ]
 
 
@@ -77,7 +74,6 @@ def _generic_catalog(city: str) -> dict:
             "max_listings": 200,
             "search": {"location": clean_city},
         },
-        *_browser_portals(clean_city),
         {
             "id": "local-source-discovery",
             "name": f"Discover local {clean_city.split(',')[0].strip()} managers & portals",
@@ -116,6 +112,12 @@ def _load(city: str) -> dict:
         source for source in automatic_sources(city)
         if source["id"] not in listed and source["adapter"] not in listed
     ] + document["sources"]
+    recipes = {source.get("browser_recipe") for source in document["sources"]}
+    ids = {source.get("id") for source in document["sources"]}
+    end = len(document["sources"]) - (document["sources"][-1:] and document["sources"][-1]["id"] == "local-source-discovery")
+    document["sources"][end:end] = [
+        source for source in _browser_portals(city) if source["browser_recipe"] not in recipes and source["id"] not in ids
+    ]
     if importlib.util.find_spec("homeharvest") and resolve_city_meta(city)["country"] in ("US", "CA"):
         for source in document["sources"]:
             if source.get("adapter") == "homeharvest":

@@ -363,7 +363,11 @@
       // Live reasons & warnings
       const reasons = [];
       const warnings = [];
-      const flags = []; // warnings a row doesn't already draw (its bars draw budget and caps, its facts the unknowns)
+      const amenities = row.amenities || [];
+      if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole home");
+      if (amenities.includes("Waiting list")) warnings.push("Waiting list, not open now");
+      if (amenities.includes("Income-restricted")) warnings.push("Income limits: only for renters who qualify");
+      const flags = [...warnings]; // warnings a row doesn't already draw (its bars draw budget and caps, its facts the unknowns)
       if (row.concession_months && eff !== null && num(row.rent)) {
         const months = num(row.concession_months);
         reasons.push(`${fmtMoney(cpp)} each after ${months} ${months === 1 ? "month" : "months"} free`);

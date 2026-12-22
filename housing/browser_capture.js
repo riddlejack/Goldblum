@@ -87,6 +87,7 @@
       zillow: false,
       apartmentlist: false,
       rentcafe: false,
+      redfin: false,
     };
   } else if (recipe === "compass") {
     config = {
@@ -105,6 +106,7 @@
       zillow: false,
       apartmentlist: false,
       rentcafe: false,
+      redfin: false,
     };
   } else if (recipe === "apartments") {
     config = {
@@ -124,6 +126,7 @@
       zillow: false,
       apartmentlist: false,
       rentcafe: false,
+      redfin: false,
     };
   } else if (recipe === "zillow") {
     config = {
@@ -142,6 +145,7 @@
       zillow: true,
       apartmentlist: false,
       rentcafe: false,
+      redfin: false,
     };
   } else if (recipe === "apartmentlist") {
     config = {
@@ -160,6 +164,7 @@
       zillow: false,
       apartmentlist: true,
       rentcafe: false,
+      redfin: false,
     };
   } else if (recipe === "rentcafe") {
     config = {
@@ -179,6 +184,29 @@
       zillow: false,
       apartmentlist: false,
       rentcafe: true,
+      redfin: false,
+    };
+  } else if (recipe === "redfin") {
+    config = {
+      cards: "[data-rf-test-name='basicNode-homeCard']",
+      link: "a[href*='/home/'], a[href*='/apartment/']",
+      title: ".bp-Homecard__Address--propertyName",
+      address: ".bp-Homecard__Address--address",
+      price: ".bp-Homecard__Price--value",
+      beds: ".bp-Homecard__Stats--beds",
+      baths: ".bp-Homecard__Stats--baths",
+      sqft: ".bp-Homecard__Stats--sqft",
+      next: "a.PageNumbers__page[href]",
+      idAttribute: "",
+      urlAttribute: "",
+      unitAttribute: "",
+      domu: false,
+      compass: false,
+      apartments: false,
+      zillow: false,
+      apartmentlist: false,
+      rentcafe: false,
+      redfin: true,
     };
   } else if (recipe === "generic") {
     config = {
@@ -201,6 +229,7 @@
       zillow: false,
       apartmentlist: false,
       rentcafe: false,
+      redfin: false,
     };
   } else {
     throw new Error(`unsupported browser capture recipe: ${recipe}`);
@@ -227,20 +256,45 @@
     if (!cards.length) throw new Error("Apartment List capture found no property cards with public detail links");
   }
 
+  // Redfin draws a card only once it is scrolled near, but every card carries its own structured data.
+  const structuredHome = (card) => {
+    for (const script of Array.from(card.querySelectorAll("script[type='application/ld+json']"))) {
+      let entries;
+      try { entries = JSON.parse(script.textContent); } catch (error) { continue; }
+      entries = (Array.isArray(entries) ? entries : [entries]).filter((entry) => entry && typeof entry === "object");
+      const home = entries.find((entry) => entry.address && entry.url);
+      const product = entries.find((entry) => entry.offers && entry.offers.price);
+      if (home) return { home, price: clean(product && product.offers.price) };
+    }
+    return null;
+  };
   const selected = cards.slice(0, configuredLimit);
   const extractedListings = selected.map((card, index) => {
     const linkNode = config.link ? (card.matches(config.link) ? card : card.querySelector(config.link)) : null;
-    const rawListingUrl = config.urlAttribute ? card.getAttribute(config.urlAttribute) : linkNode && linkNode.getAttribute("href");
+    const structured = config.redfin ? structuredHome(card) : null;
+    const rawListingUrl = structured
+      ? structured.home.url
+      : (config.urlAttribute ? card.getAttribute(config.urlAttribute) : linkNode && linkNode.getAttribute("href"));
     const listingUrl = canonicalUrl(rawListingUrl);
     if (!listingUrl) throw new Error(`browser capture card ${index + 1} has no canonical HTTP(S) listing URL`);
     const attributeId = config.idAttribute ? clean(card.getAttribute(config.idAttribute)) : "";
-    const providerId = attributeId || listingUrl;
+    const redfinId = config.redfin ? listingUrl.match(/\/(?:home|apartment)\/(\d+)/) : null;
+    const providerId = attributeId || (redfinId && redfinId[1]) || listingUrl;
     if (!providerId) throw new Error(`browser capture card ${index + 1} has no stable source identity`);
 
     let title = text(card, config.title);
     if (config.apartmentlist) title = title.replace(/\s*\(opens in new tab\)\s*$/i, "");
     const labelledAddress = config.rentcafe ? clean(card.getAttribute("aria-label")).split("|").slice(1).join("|").trim() : "";
-    const address = labelledAddress || text(card, config.address);
+    let address = labelledAddress || text(card, config.address);
+    // Before a card is drawn, its label still says "Property at ADDRESS, 1-2 bed, 1-2 bath".
+    const label = config.redfin ? clean(card.getAttribute("aria-label")) : "";
+    if (config.redfin) {
+      const place = structured && structured.home.address;
+      address = place && place.streetAddress
+        ? `${clean(place.streetAddress)}, ${clean(place.addressLocality)}, ${clean(`${place.addressRegion || ""} ${place.postalCode || ""}`)}`
+        : address.replace(/^\|\s*/, "");
+      title = title || clean(structured && structured.home.name) || address;
+    }
     const compassFact = (label) => {
       if (!config.compass) return "";
       const term = Array.from(card.querySelectorAll("dl dt")).find((node) => clean(node.textContent).toLowerCase().includes(label));
@@ -263,18 +317,27 @@
       : [];
     const priceValues = Array.from(new Set([...configuredPriceValues, ...leafPriceValues]));
     const bedValues = config.apartments || config.rentcafe ? texts(card, config.beds) : [];
-    const priceText = config.domu
+    // A structured price is the building's lowest, so without the visible price it counts as a starting price.
+    const priceText = config.redfin
+      ? text(card, config.price) || (structured && structured.price ? `from $${structured.price}/mo` : "")
+      : config.domu
       ? clean(card.getAttribute("data-price"))
       : (config.apartments || config.rentcafe
         ? priceValues.join(" | ")
         : (config.apartmentlist ? clean(apartmentListPriceNode && apartmentListPriceNode.textContent) : text(card, config.price)));
-    const bedText = config.domu
+    const bedText = config.redfin
+      ? text(card, config.beds) || clean((label.match(/,\s*([\w.–-]+ beds?)\b/i) || [])[1])
+      : config.domu
       ? title
       : (config.compass
         ? compassFact("bedroom")
         : (config.apartments || config.rentcafe ? bedValues.join(" | ") : text(card, config.beds)));
-    const bathText = config.compass ? compassFact("bathroom") : (config.domu ? "" : text(card, config.baths));
-    const sqftText = config.compass ? compassFact("square feet") : (config.domu ? "" : text(card, config.sqft));
+    const bathText = config.redfin
+      ? text(card, config.baths) || clean((label.match(/,\s*([\d.–-]+ baths?)\b/i) || [])[1])
+      : config.compass ? compassFact("bathroom") : (config.domu ? "" : text(card, config.baths));
+    const sqftText = config.redfin
+      ? text(card, config.sqft) || clean(structured && structured.home.floorSize && structured.home.floorSize.value)
+      : config.compass ? compassFact("square feet") : (config.domu ? "" : text(card, config.sqft));
     const inventoryText = config.zillow ? text(card, "[data-testid='PropertyCardInventorySet']") : "";
     const rent = config.apartments || config.rentcafe || apartmentListTotalPrice ? null : exactMoney(priceText);
     const bedrooms = config.domu
@@ -283,7 +346,8 @@
     const bathrooms = exactNumber(bathText, "baths?|bathrooms?|ba");
     const sqft = exactNumber(sqftText.replace(/,/g, ""), "sq(?:uare)?\\.?\\s*(?:feet|ft)\\.?|sq\\.?\\s*ft\\.?|sf");
     const positionText = config.domu ? clean(card.getAttribute("data-position")) : "";
-    const coordinateParts = positionText.split(",").map((part) => Number(part.trim()));
+    const geo = structured && structured.home.geo;
+    const coordinateParts = geo ? [Number(geo.latitude), Number(geo.longitude)] : positionText.split(",").map((part) => Number(part.trim()));
     const validPosition = coordinateParts.length === 2 && Number.isFinite(coordinateParts[0])
       && Number.isFinite(coordinateParts[1]) && Math.abs(coordinateParts[0]) <= 90
       && Math.abs(coordinateParts[1]) <= 180;
@@ -302,6 +366,8 @@
       ? null
       : (config.compass
         ? clean(explicitCompassUnit && explicitCompassUnit[1]) || null
+        : config.redfin
+        ? clean((address.match(/\s(?:#|(?:Unit|Apt)\s+)([\w-]+)(?=,|$)/i) || [])[1]) || null
         : (config.unitAttribute ? clean(card.getAttribute(config.unitAttribute)) || null : text(card, config.unit) || null));
     return {
       source: sourceId,
@@ -313,7 +379,7 @@
       grain: unit
         ? "unit"
         : (config.apartments || config.zillow || config.apartmentlist || config.rentcafe
-          || config.domu && card.querySelector(".building-unit") ? "property" : "unknown"),
+          || config.domu && card.querySelector(".building-unit") || config.redfin && rent == null ? "property" : "unknown"),
       rent,
       bedrooms,
       bathrooms,
@@ -378,6 +444,12 @@
       const match = clean(node.getAttribute("aria-label")).match(/^Page\s+(\d+)$/i);
       return match && Number(match[1]) === currentPage + 1;
     }) || null;
+  }
+  if (config.redfin) {
+    const pathPage = location.pathname.match(/\/page-(\d+)\/?$/i);
+    const following = (pathPage ? Number(pathPage[1]) : 1) + 1;
+    nextNode = Array.from(document.querySelectorAll(config.next))
+      .find((node) => new RegExp(`/page-${following}/?$`).test(node.getAttribute("href") || "")) || null;
   }
   const nextButtonNeedsNavigation = Boolean(
     config.compass && document.querySelector("[aria-label='Next Page']:not([disabled])") && !nextNode

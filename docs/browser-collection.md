@@ -14,7 +14,7 @@ Use the same private workspace throughout. Put `--workspace PATH` before the sub
 
    Resume entries come first, followed by untouched assisted portals. The plan merges the city catalog, configured custom sources, recent HTTP outcomes, and prior browser captures. It opens nothing and makes no network request.
 
-2. Open the selected source's public search page in a browser. Apply the requested filters through the site's UI and verify the visible controls and result summary. The saved Goldblum criteria are context only; they are not automatically applied to the website.
+2. Open the selected source's public search page in a browser. Every US city has entries for Zillow, Redfin, Apartments.com, RentCafe and Compass. `resume_url` already holds the limits listed under `source.filters_in_url`; set the others through the site's UI, then check that the visible controls and result summary match. If the site drops a filter from the address, set it by hand. (Redfin needs its own number for each city; a town missing from Goldblum's list has no Redfin entry.)
 
 3. Save the filters actually verified on the website in a private options file. For example, save this as `.goldblum/browser-options.json`:
 
