@@ -23,7 +23,7 @@ NOMINATIM_PROVIDER = "OpenStreetMap Nominatim"
 NOMINATIM_ENDPOINT = "https://nominatim.openstreetmap.org/search"
 TIMEOUT_SECONDS = 20
 MAX_RESPONSE_BYTES = 1024 * 1024
-USER_AGENT = f"goldblum/{__version__} (local personal apartment search geocoder)"
+USER_AGENT = f"goldblum/{__version__} (local personal apartment search geocoder; https://github.com/riddlejack/Goldblum)"
 _last_nominatim_call = 0.0
 _sleep = time.sleep
 

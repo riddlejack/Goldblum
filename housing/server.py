@@ -322,6 +322,16 @@ class Handler(BaseHTTPRequestHandler):
                     cfg["sources"] = existing + [source]
                     save_config(self.store.workspace, cfg)
                     self.send(200, {"saved": True, "source": source, "sources": cfg["sources"]})
+                elif self.path == "/api/sources/switch":
+                    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+                        raise ValueError("Expected {id, enabled: true or false}")
+                    cfg = load_config(self.store.workspace)
+                    source = next((s for s in cfg.get("sources", []) if s["id"] == body.get("id")), None)
+                    if source is None:
+                        raise ValueError(f"Unknown source: {body.get('id')}")
+                    source["enabled"] = body["enabled"]
+                    save_config(self.store.workspace, cfg)
+                    self.send(200, {"saved": True, "source": source})
                 elif self.path == "/api/geocode-listings":
                     if not isinstance(body, dict):
                         raise ValueError("Expected geocode options")

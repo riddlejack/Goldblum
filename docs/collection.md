@@ -51,4 +51,5 @@ City names, coordinates and time zones come from a bundled [GeoNames](https://ww
 - The optional HomeHarvest source sends its own requests and does not check `robots.txt`.
 - `respect_robots` (default `true`) and `user_agent` can be set on any source, or for the whole workspace under `collection` in `config.json`.
 - Goldblum never logs in, solves CAPTCHAs, or routes through proxies.
-- Website terms of service vary by operator and change over time; scraping is provided strictly use-at-your-own-risk for personal apartment hunting.
+- Website terms of service vary by operator and change over time; scraping is provided strictly use-at-your-own-risk for personal apartment hunting. Craigslist's and Rightmove's terms ban automated reading.
+- Any source can be switched off, and back on, in the app under **Brief & sources**. Saving or refreshing the search keeps the choice.

@@ -104,7 +104,7 @@ These are timetable estimates. Driving times ignore traffic. Check your finalist
 
 Your search lives in a `.goldblum/` folder on your computer. Rounded coordinates go to the routing service and addresses to the geocoder; nothing goes to me. The map keeps workplaces in the part of the link after `#`, which browsers don't send to the site, but anyone you share the link with can see them.
 
-By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms don't allow automated reading. Which sources you run, and how, is your decision: every source can be switched on or off, and [the settings are documented](docs/collection.md).
+By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms ban automated reading, [Craigslist's](https://www.craigslist.org/about/terms.of.use.html) and [Rightmove's](https://www.rightmove.co.uk/c/terms-of-use/) among them, and a site could block you for it. Both are on by default, and whether to take that risk is your call: switch any source on or off in the app under **Brief & sources**. The rest of the settings are [documented here](docs/collection.md).
 
 ## Commands
 

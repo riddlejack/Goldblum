@@ -1839,9 +1839,23 @@
         const row = el("div", "source-item");
         const left = el("span");
         const dot = el("span", "source-dot");
-        dot.dataset.status = run ? run.status : "ready";
+        dot.dataset.status = run && s.enabled ? run.status : "ready";
         left.append(dot, el("strong", "", s.name || s.id), document.createTextNode(` (${s.adapter})`));
-        const right = el("span", "muted-note", run ? `${run.status} · ${run.count} listings` : s.enabled ? "Ready" : "Disabled");
+        const right = el("span", "source-state");
+        right.append(el("span", "muted-note", !s.enabled ? "Off" : run ? `${run.status} · ${run.count} listings` : "Ready"));
+        if (s.adapter !== "assisted") { // those are read in the user's own browser, so there is nothing to switch
+          const flip = el("button", "text-btn", s.enabled ? "Turn off" : "Turn on");
+          flip.type = "button";
+          flip.setAttribute("aria-label", `${flip.textContent} ${s.name || s.id}`);
+          flip.addEventListener("click", async () => {
+            flip.disabled = true;
+            try {
+              await post("/api/sources/switch", { id: s.id, enabled: !s.enabled });
+              await loadState({ preserveForms: true, keepWeights: true });
+            } catch (err) { flip.disabled = false; setNotice(err.message, "error"); }
+          });
+          right.append(flip);
+        }
         row.append(left, right);
         list.append(row);
       });

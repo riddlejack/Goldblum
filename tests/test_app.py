@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
@@ -153,6 +154,26 @@ def test_a_running_search_shows_matched_workplaces_and_can_be_stopped(app, monke
     status = until(url, lambda s: not s["running"])
     assert status["error"].startswith("Stopped") and status["result"] is None
     assert post(url + "/api/config", json.load(urlopen(url + "/api/state"))["config"])["saved"]  # The lock is free again.
+
+
+def test_a_source_can_be_switched_off_and_stays_off(app):
+    store, url = app
+    save_config(store.workspace, default_config())
+    post(url + "/api/setup", {"city": "Austin, TX", "search": {}})
+
+    def on():
+        return {s["adapter"] for s in json.load(urlopen(url + "/api/state"))["config"]["sources"] if s["enabled"]}
+
+    assert "rentable" in on()
+    assert post(url + "/api/sources/switch", {"id": "rentable-austin-tx", "enabled": False})["source"]["enabled"] is False
+    assert "rentable" not in on()
+    post(url + "/api/setup", {"city": "Austin, TX", "search": {"min_bedrooms": 2}})  # Every refresh saves the search again.
+    assert "rentable" not in on()
+    post(url + "/api/sources/switch", {"id": "rentable-austin-tx", "enabled": True})
+    assert "rentable" in on()
+    for wrong in ({"id": "nobody", "enabled": True}, {"id": "rentable-austin-tx", "enabled": "yes"}):
+        with pytest.raises(HTTPError):
+            post(url + "/api/sources/switch", wrong)
 
 
 def test_share_page_shows_one_row_per_home_with_its_other_sites(tmp_path):

@@ -857,6 +857,8 @@ textarea.input { height: auto; }
 .source-list { display: flex; flex-direction: column; border-top: 1px solid var(--rule); }
 .source-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
 .source-item .muted-note { white-space: nowrap; }
+.source-state { display: flex; align-items: baseline; gap: 14px; }
+.source-state .text-btn { white-space: nowrap; }
 .source-dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin: 0 9px 1px 0; background: var(--g8); }
 .source-dot[data-status="success"] { background: var(--under); }
 .source-dot[data-status="partial"] { background: var(--tight); }
