@@ -1,0 +1,57 @@
+:root { --navy: #0f2e66; --ground: #edf0f5; --ink: #151b24; --ink-2: #4f5660; --ink-3: #656c76; --rule: #e1e5ea; --rule-strong: #c5cbd3; --wash: #eef2f9; --link: #1d4a9e; --tight: #975d03; --over: #b32228; --lamp: #e9993c; color-scheme: light; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 400 14px/21px "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", sans-serif; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+p, h1, h2 { margin: 0; }
+a { color: var(--link); text-underline-offset: 0.2em; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid #2f62c8; outline-offset: 2px; }
+.mast { background: var(--navy); color: #fff; }
+.mast > div { max-width: 860px; margin: 0 auto; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.mark { display: inline-flex; align-items: center; gap: 9px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+.mark i { display: grid; place-items: center; width: 18px; height: 18px; border: 1.5px solid #fff; border-radius: 50%; }
+.mark i::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--lamp); }
+main { max-width: 860px; margin: 0 auto; padding: 28px 20px 110px; }
+h1 { font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02em; }
+.sub { margin-top: 6px; max-width: 64ch; font-size: 15px; line-height: 22px; color: var(--ink-2); }
+.show { display: inline-flex; margin-top: 18px; border: 1px solid var(--rule-strong); border-radius: 6px; overflow: hidden; background: #fff; }
+.show button { min-height: 36px; padding: 0 16px; border: 0; background: none; }
+.show button[aria-pressed="true"] { background: var(--navy); color: #fff; font-weight: 600; }
+.list { display: grid; gap: 10px; margin-top: 14px; }
+.card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; padding: 13px 16px 12px; background: #fff; border: 1px solid var(--rule-strong); border-radius: 8px; }
+.card.is-mine { border-color: var(--navy); outline: 1px solid var(--navy); }
+h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.01em; }
+.hood { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--ink-2); }
+.where a { color: var(--ink-3); text-decoration-color: var(--rule-strong); }
+.where, .meta { color: var(--ink-3); }
+.facts { color: var(--ink-2); }
+.warn { color: var(--tight); }
+.trips { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 5px; color: var(--ink-2); }
+.trips span { white-space: nowrap; }
+.trips b { color: var(--ink); }
+.trips [data-band="tight"], .trips [data-band="tight"] b { color: var(--tight); }
+.trips [data-band="over"], .trips [data-band="over"] b { color: var(--over); }
+.side { text-align: right; }
+.price { white-space: nowrap; color: var(--ink-2); }
+.price b { font-size: 19px; line-height: 23px; font-weight: 600; letter-spacing: -0.015em; color: var(--ink); }
+.price span { display: block; color: var(--ink-3); }
+.standing { font-size: 13.5px; letter-spacing: 0; color: var(--navy); }
+.like { margin-top: 8px; min-width: 76px; min-height: 36px; padding: 0 14px; border: 1px solid var(--rule-strong); border-radius: 6px; background: #fff; font-weight: 600; }
+.like[aria-pressed="true"] { border-color: var(--navy); background: var(--navy); color: #fff; }
+.fans { font-weight: 600; color: var(--navy); }
+.hood, .standing { margin-left: 4px; }
+.empty { padding: 28px 0; color: var(--ink-2); }
+.end { margin-top: 20px; font-size: 13px; color: var(--ink-3); }
+.bar { position: fixed; inset: auto 0 0; background: #fff; border-top: 1px solid var(--rule-strong); }
+.bar > div { max-width: 860px; margin: 0 auto; padding: 10px 20px calc(10px + env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.bar input { width: 130px; height: 38px; margin-left: 6px; padding: 0 10px; border: 1px solid var(--ink-3); border-radius: 6px; background: #fff; }
+.bar textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--rule-strong); border-radius: 6px; }
+#say { flex: 1; min-width: 150px; color: var(--ink-2); }
+#copy { min-height: 38px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--navy); color: #fff; font-weight: 600; }
+@media (max-width: 560px) {
+  main { padding: 22px 12px 150px; }
+  .mast > div, .bar > div { padding-left: 12px; padding-right: 12px; }
+  .card { padding: 12px 14px; column-gap: 12px; }
+  .bar input { font-size: 16px; }
+}

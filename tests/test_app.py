@@ -22,6 +22,7 @@ from housing.config import default_config, save_config
 from housing.ranking import WEIGHT_PRESETS, score_all
 from housing.routing import rank_listings
 from housing.server import Handler
+from housing.picks import read_message, save_picks
 from housing.share import render_share_html
 from housing.store import Store
 
@@ -188,9 +189,9 @@ def test_share_page_shows_one_row_per_home_with_its_other_sites(tmp_path):
     seed_demo(store)
     current = state(store)
     html = render_share_html(current["listings"], current["config"], current["rankings"])
-    assert html.count("Printing House Loft") == 1 and "3 Bed Loft Near the Loop" not in html
+    assert html.count("<h2>Printing House Loft") == 1 and "3 Bed Loft Near the Loop" not in html
     assert "Also on example-portal $3,750, example-craigslist $3,690" in html
-    assert "Bad day: Person 1 46" in html
+    assert "On a bad day: Person 1 46" in html
     assert html.count("Check this price") == 1  # Said once, in full
 
 
@@ -201,8 +202,33 @@ def test_a_shared_file_says_what_it_leaves_out(tmp_path):
     current = state(store)
     args = current["listings"], current["config"], current["rankings"]
     without, included = render_share_html(*args), render_share_html(*args, include_notes=True)
-    assert "any private notes are left out" in without and "boiler" not in without
-    assert "Private notes on these homes are included" in included and "notes are left out" not in included and "boiler" in included
+    assert "so are private notes" in without and "boiler" not in without
+    assert "so are private notes" not in included and "Where everyone works is left out." in included and "boiler" in included
+    assert "Riley" not in without and "Riley" in render_share_html(*args, include_names=True)
+
+
+def test_a_roommates_picks_come_back_from_the_shared_page(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    current = state(store)
+    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    code = re.search(r'data-code="([0-9a-f]{6})" data-name="Skyline 3BR"', page)[1]
+    message = f"see below!\nPriya’s picks\n- Skyline 3BR, $1,180 [{code}]\n- Gone, $900 [ffffff]\n\nsam's picks\n"
+    saved = [save_picks(store, name, codes) for name, codes in read_message(message)]
+    assert saved == [{"name": "Priya", "likes": 1, "not_found": 1}, {"name": "Sam", "likes": 0, "not_found": 0}]  # "sam" replaces Sam
+    current = state(store)
+    assert current["picks"]["Priya"] == ["example-appfolio:loop-2207"] and current["picks"]["Sam"] == []
+    page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
+    assert "Liked by Morgan, Priya" in page
+    with pytest.raises(ValueError, match="picks from the shared page"):
+        read_message("hey what about this one")
+
+
+def test_the_shared_page_cannot_be_broken_by_an_ad(tmp_path):
+    rows = [{"id": "x:1", "source": "x", "title": "</script><img src=x onerror=alert(1)>", "address": '1 "A" St', "url": "javascript:alert(1)", "rent": 900}]
+    page = render_share_html(rows, {"city": "</script><b>"}, [], picks={"</script><i>": ["x:1"]})
+    assert "<img src=x" not in page and "javascript:alert" not in page and "<i>" not in page.split('id="data">')[1]
+    assert page.count("</script>") == 2
 
 
 def test_the_first_form_asks_for_an_optional_move_in_date():

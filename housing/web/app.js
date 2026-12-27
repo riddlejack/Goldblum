@@ -254,6 +254,7 @@
       state = {
         listings: payload.listings || [],
         config: payload.config || {},
+        picks: payload.picks || {},
         routes: payload.routes || {},
         commuteProblem: payload.commute_problem || "",
         rankings: payload.rankings || [],
@@ -970,6 +971,16 @@
 
   const streetOf = (l) => `${String(l.address || "Address not given").split(",")[0]}${l.unit ? `, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}` : ""}`;
 
+  // Who sent back that they like this one, wherever it is advertised
+  function fansOf(item) {
+    const ids = new Set([item.listing_id, ...(item.also_on || []).map((c) => c.listing_id)]);
+    return Object.entries(state.picks || {}).filter(([, likes]) => likes.some((id) => ids.has(id))).map(([name]) => name);
+  }
+  function fansLine(item) {
+    const names = fansOf(item);
+    return names.length ? el("p", "home-fans", `Liked by ${names.join(", ")}`) : document.createDocumentFragment();
+  }
+
   // The ad's own photo, or a plain tile that says there is none, so a gap never looks like a loading error
   function photoOf(item, cls) {
     const l = item.listing;
@@ -1002,7 +1013,7 @@
     else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
     else if (item.needs_check.filter((f) => f !== "commute").length) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(item.needs_check.filter((f) => f !== "commute").map((f) => FIELD_LABEL[f] || f.replace(/_/g, " ")))}`));
-    main.append(commuteLine(item));
+    main.append(commuteLine(item), fansLine(item));
     card.append(photoOf(item), main, saveButton(item));
     card.addEventListener("click", (e) => { if (!e.target.closest("a, button:not(.home-open)")) openDetail(item.listing_id); });
     card.addEventListener("pointerenter", () => pinHover(item.listing_id, true));
@@ -1626,7 +1637,7 @@
     });
     cmp.append(box, el("span", "", "Compare"));
     status.append(cmp);
-    main.append(commuteLine(item));
+    main.append(commuteLine(item), fansLine(item));
     row.append(photoOf(item), main, status);
 
     const foot = el("div", "saved-foot-row");
@@ -1694,6 +1705,14 @@
       group.append(head, ...list.map(savedRow));
       box.append(group);
     });
+    const theirs = scored.filter((x) => !saved.includes(x) && !passed.includes(x) && fansOf(x).length);
+    if (theirs.length) {
+      const group = el("section", "saved-group");
+      const head = el("h2", "", "Your roommates like");
+      head.append(el("span", "group-count", String(theirs.length)));
+      group.append(head, ...theirs.map((item) => homeCard(item, {})));
+      box.append(group);
+    }
     if (passed.length) {
       const group = el("details", "saved-group saved-passed");
       group.append(el("summary", "", `Not for us (${passed.length})`));
@@ -2135,6 +2154,21 @@
       renderCompare();
     });
     $("#compare-clear-btn").addEventListener("click", () => { compareIds = []; renderCompare(); });
+    $("#share-btn").addEventListener("click", () => {
+      const open = $("#share-box").hidden;
+      $("#share-box").hidden = !open;
+      $("#share-btn").setAttribute("aria-expanded", String(open));
+    });
+    $("#picks-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const say = $("#picks-say");
+      try {
+        const { saved } = await post("/api/picks", { message: $("#picks-text").value });
+        await loadState();
+        $("#picks-text").value = "";
+        say.textContent = saved.map((p) => `Added ${p.likes} from ${p.name}${p.not_found ? `. ${plural(p.not_found, "pick")} no longer on your list` : ""}`).join(". ") + ".";
+      } catch (err) { say.textContent = err.message; }
+    });
     $("#compare-saved-btn").addEventListener("click", () => {
       if (!compareIds.length) $("#compare-fill-btn").click();
       switchTab("compare");

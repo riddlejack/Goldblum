@@ -33,6 +33,7 @@ def build_demo(out: Path) -> None:
     """The app itself on the bundled invented homes, with its server's answers saved to a file."""
     sys.path.insert(0, str(SITE.parent))
     from housing.cli import seed_demo, state
+    from housing.picks import code_of
     from housing.share import render_share_html
     from housing.store import Store, export_csv
 
@@ -41,8 +42,9 @@ def build_demo(out: Path) -> None:
         seed_demo(store)
         current = state(store)
         table = export_csv(store.listings())
-    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
     current["routes"].pop("results")
+    current["pick_codes"] = {code_of(row["id"]): row["id"] for row in current["listings"]}
     (out / "state.json").write_text(json.dumps(current, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (out / "shortlist.html").write_text(page, encoding="utf-8")
     (out / "apartments.csv").write_text(table, encoding="utf-8")

@@ -31,7 +31,7 @@ def test_browser_uses_the_same_tight_share_as_python():
     assert match and float(match.group(1)) == TIGHT_SHARE
 
 
-def test_share_page_draws_bands_in_the_interface_style(tmp_path):
+def test_share_page_says_commutes_in_words_in_the_interface_style(tmp_path):
     store = Store(tmp_path / "demo")
     seed_demo(store)
     current = state(store)
@@ -39,12 +39,10 @@ def test_share_page_draws_bands_in_the_interface_style(tmp_path):
     # One sans and the site's ink, like the local interface
     assert "Spectral" not in html and "serif;" not in html.replace("sans-serif;", "")
     assert "#0f2e66" in html
-    # Commutes and rent carry their band: Riley's 31 minutes against a 32-minute cap is tight
-    assert 'data-band="under"' in html
-    assert 'data-band="tight"' in html
-    assert "1 min spare" in html
-    assert "under budget" in html
-    assert 'class="cap"' in html
+    # 45 minutes against a 45-minute limit is close to it, so the limit is said; a short commute is only its minutes
+    assert '<span data-band="tight">Person 1 <b>45 min</b>, limit 45</span>' in html
+    assert re.search(r'<span data-band="under">Person \d <b>\d+ min</b></span>', html)
+    assert "meter" not in html
 
 
 def _css():

@@ -154,6 +154,12 @@ class Handler(BaseHTTPRequestHandler):
     def job(self) -> FindJob:
         return self._jobs.setdefault(self.server, FindJob())
 
+    def add_picks(self, body) -> dict:
+        from .picks import read_message, save_picks
+        if not isinstance(body, dict) or not isinstance(body.get("message"), str):
+            raise ValueError("Expected {message: the text a roommate sent}")
+        return {"saved": [save_picks(self.store, name, codes) for name, codes in read_message(body["message"])]}
+
     def do_GET(self):
         if not self.local_request():
             self.send(403, {"error": "Local requests only"})
@@ -169,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, export_csv(self.store.listings()), "text/csv")
             elif path == "/api/share.html":
                 current = state(self.store)
-                html = render_share_html(current["listings"], current["config"], current["rankings"])
+                html = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
                 self.send(200, html, "text/html")
             elif path == "/api/find/status":
                 self.send(200, self.job().status())
@@ -229,9 +235,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, self.job().stop())
                 return
             # Shortlisting and tour notes are single database writes, so they stay available during a long search.
-            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline"):
+            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
                 if not isinstance(body, dict):
-                    raise ValueError("Expected an object with a listing id")
+                    raise ValueError("Expected an object")
+                if self.path == "/api/picks":
+                    self.send(200, self.add_picks(body))
+                    return
                 if self.path == "/api/annotation":
                     self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
                 else:
@@ -249,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict) or not isinstance(body.get("listings"), list):
                         raise ValueError("Expected {listings: [...]}")
                     self.send(200, self.store.import_rows(body["listings"]))
+                elif self.path == "/api/picks":
+                    self.send(200, self.add_picks(body))
                 elif self.path == "/api/assisted-import":
                     from .assisted import ingest
                     self.send(200, ingest(self.store, body))

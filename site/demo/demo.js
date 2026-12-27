@@ -36,6 +36,13 @@
       row.annotation = { ...row.annotation, status: stage === "dropped" ? "rejected" : !["found", "verified"].includes(stage) ? "shortlist" : was === "rejected" ? "none" : was };
       return row.pipeline;
     }
+    if (path === "/api/picks") {
+      const name = /^\W*(.{1,60}?)['’]s picks\b/m.exec(body.message);
+      if (!name) throw new Error("That doesn't look like picks from the shared page. They start with a line such as \"Sam's picks\".");
+      const codes = [...new Set([...body.message.matchAll(/\[([0-9a-f]{6})\]/g)].map((m) => m[1]))];
+      state.picks[name[1]] = codes.map((c) => state.pick_codes[c]).filter(Boolean);
+      return { saved: [{ name: name[1], likes: state.picks[name[1]].length, not_found: codes.length - state.picks[name[1]].length }] };
+    }
     if (path === "/api/annotation") {
       const row = home(state, body.id);
       row.annotation = { ...row.annotation, status: body.status, note: body.note };

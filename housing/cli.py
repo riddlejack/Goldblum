@@ -23,6 +23,7 @@ from .config import default_config, load_config, save_config
 from .ranking import WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
 from .search import assess, effective_monthly_cost, summarize, validate_search
+from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
 from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
 
@@ -109,12 +110,27 @@ def state(store):
         "weight_presets": WEIGHT_PRESETS,
         "pipeline_stages": list(PIPELINE_STAGES),
         "events": store.events(limit=40),
+        "picks": load_picks(store),
         "status": store.status(),
         "search_summary": summarize(listings, config.get("search", {}), rankings),
         "duplicate_groups": duplicate_groups(listings),
         "source_catalog": source_catalog(city) if city else [],
         "collection_plan": plan(store),
     }
+
+
+def picks_command(store, args) -> dict:
+    """Save one or more people's picks, or list what everyone has sent."""
+    if args.name is not None:
+        if args.codes is None:
+            raise ValueError("Give --codes with --name")
+        return {"saved": [save_picks(store, args.name, re.findall(r"[0-9a-f]{6}", args.codes))]}
+    if args.message:
+        text = sys.stdin.read() if args.message == "-" else args.message
+        return {"saved": [save_picks(store, name, codes) for name, codes in read_message(text)]}
+    titles = {str(row["id"]): row.get("title") or row.get("address") for row in store.review_listings()}
+    return {"picks": {name: [{"code": code_of(i), "id": i, "title": titles.get(i, "No longer listed")} for i in ids]
+                      for name, ids in load_picks(store).items()}}
 
 
 def setup(store, city, search, include_sources=True, *, timezone=None, currency=None):
@@ -448,6 +464,8 @@ def seed_demo(store: Store) -> dict:
             if lid:
                 updates = {k: v for k, v in entry.items() if k != "id"}
                 store.update_pipeline(lid, **updates)
+    for name, ids in json.loads(resources.joinpath("picks.json").read_text()).items():
+        save_picks(store, name, [code_of(i) for i in ids])
     return summary
 
 
@@ -697,10 +715,14 @@ def main(argv=None):
     p = sub.add_parser("recheck", help="bounded live-URL recheck for active and shortlisted listings")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--id", action="append", dest="listing_ids")
-    p = sub.add_parser("share", help="export a privacy-safe single-file HTML shortlist for roommates")
+    p = sub.add_parser("share", help="make one web page of apartments for roommates, without workplaces, names or notes")
     p.add_argument("--output", type=Path, default=Path("shortlist.html"))
-    p.add_argument("--include-notes", action="store_true")
-    p.add_argument("--include-destinations", action="store_true")
+    p.add_argument("--include-names", "--include-destinations", action="store_true", help="show first names beside the commutes instead of Person 1")
+    p.add_argument("--include-notes", action="store_true", help="show your private notes")
+    p = sub.add_parser("picks", help="save which apartments a roommate likes, from the message or codes the shared page gave them")
+    p.add_argument("message", nargs="?", help='the copied message, or "-" to read it from stdin; leave out to list everyone\'s picks')
+    p.add_argument("--name", help="whose picks, when giving codes instead of a message")
+    p.add_argument("--codes", help='codes separated by commas; "" clears that person\'s picks')
     p = sub.add_parser("export", help="export listing facts without household destinations")
     p.add_argument("--format", choices=("json", "csv"), default="csv")
     p.add_argument("--output", type=Path)
@@ -859,10 +881,13 @@ def main(argv=None):
                 value["config"],
                 value["rankings"],
                 include_notes=args.include_notes,
-                include_destinations=args.include_destinations,
+                include_names=args.include_names,
+                picks=value["picks"],
             )
             args.output.write_text(html, encoding="utf-8")
-            print_json({"output": str(args.output.resolve()), "listings": len(value["listings"]), "private_destinations_omitted": not args.include_destinations})
+            print_json({"output": str(args.output.resolve()), "listings": len(value["listings"]), "names_shown": args.include_names, "notes_shown": args.include_notes, "workplaces_shown": False})
+        elif args.command == "picks":
+            print_json(picks_command(store, args))
         elif args.command == "export":
             load_config(store.workspace)
             data = export_csv(store.listings()) if args.format == "csv" else json.dumps({"listings": store.listings()}, indent=2) + "\n"

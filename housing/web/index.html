@@ -191,8 +191,22 @@
           </div>
           <div class="panel-head-actions">
             <button class="btn btn-quiet btn-sm" id="compare-saved-btn" type="button">Compare them side by side</button>
-            <a class="btn btn-quiet btn-sm" href="/api/share.html" download="goldblum-shortlist.html" title="A page you can send, with workplaces and notes left out">Share with roommates</a>
+            <button class="btn btn-ink btn-sm" id="share-btn" type="button" aria-expanded="false" aria-controls="share-box">Share with roommates</button>
           </div>
+        </div>
+        <div class="share-box" id="share-box" hidden>
+          <div>
+            <h2>Send them the list</h2>
+            <p>If Claude set this up for you, ask it: “Make a link for my roommates.” They open it in any browser and tap Like on the ones they want.</p>
+            <p>No Claude? <a href="/api/share.html" download="apartments.html">Download the page</a> and send them the file.</p>
+            <p class="share-out">It shows rents, addresses, commute minutes and a link to each ad. It leaves out names, workplaces and your notes.</p>
+          </div>
+          <form id="picks-form">
+            <h2>Add what they like</h2>
+            <label for="picks-text">Paste the message they copied from the page</label>
+            <textarea id="picks-text" rows="4" placeholder="Sam's picks&#10;- Printing House Loft, $1,230 [4c1f0a]" required></textarea>
+            <div class="share-foot"><button class="btn btn-quiet btn-sm">Add their picks</button><p id="picks-say" role="status"></p></div>
+          </form>
         </div>
         <div id="saved-groups"></div>
         <details class="sheet subtle-details saved-foot" id="saved-foot">
