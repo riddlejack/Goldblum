@@ -37,9 +37,9 @@ goldblum find "Austin, TX" --beds 3 --baths 2 --budget 1100 \
   --work "Jo: Austin Central Library, 45 min, transit"
 ```
 
-`--budget` is per person. The first run takes a few minutes, then opens the list in your browser. If you'd rather fill in a form, run `goldblum` on its own.
+`--budget` is per person. The first run takes a few minutes, then opens the list in your browser at `localhost:8765`, or the next free number if that one is taken. The page works for as long as the terminal is running; press Ctrl-C to stop it, and run `goldblum` in the same folder to open it again. If you'd rather fill in a form, run `goldblum` on its own.
 
-A search like that one, with Jo working from home, took just under 3 minutes on December 26, 2026. It found 14 apartments that fit every limit and 15 that might, because the ad left something out or had an income limit or a waiting list. Another 64 had no commute time.
+That exact search, on December 27, 2026, took 4 minutes 11 seconds from a fresh install. It came to 648 apartments: 10 fit every limit, and 12 might, because the ad left something out or had an income limit or a waiting list. Another 57 had no commute time.
 
 ![The app: limits for rent, bedrooms and each person's commute along the top, apartments that fit on the left with a photo, rent and everyone's minutes, and a map of them on the right.](docs/assets/app.png)
 
