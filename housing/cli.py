@@ -585,7 +585,10 @@ def find_command(args) -> int:
     for line in ask.get("work") or []:
         parse_work(line)  # Catch a typing mistake before anything is saved or fetched.
     store = Store(workspace)
-    result = run_find(store, ask, **progress)
+    result = run_find(store, ask, **progress, prepare=args.prepare)
+    if args.prepare:
+        print_json(result)
+        return 0
     if args.json:
         print_json(result)
         return 0 if result["counts"]["homes"] else 1
@@ -632,6 +635,7 @@ def main(argv=None):
                         "after the rest with a warning (the default), or leave them out")
     p.add_argument("--timezone")
     p.add_argument("--currency")
+    p.add_argument("--prepare", action="store_true", help="save the search and match the workplaces, but read no rental site; the app then opens on its filled-in form")
     p.add_argument("--no-open", action="store_true", help="print the shortlist and stop instead of opening the app")
     p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
     p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")

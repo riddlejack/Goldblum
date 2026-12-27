@@ -292,7 +292,7 @@
       }
       renderSourcesPanel();
       if (activeTab === "homes") ensureMap();
-      if (!startSkipped && !runActive && ((demo && demo.setup) || (!state.config.city && !state.listings.length))) openStart();
+      if (!startSkipped && !runActive && ((demo && demo.setup) || state.config.filled_by_agent || (!state.config.city && !state.listings.length))) openStart();
     } catch (err) {
       setNotice(`Could not load workspace: ${err.message}`, "error");
     }
@@ -1965,6 +1965,10 @@
     }
     countStart();
     $("#start-agent").hidden = !state.config.filled_by_agent;
+    // Named before the first read, since the choice of sites is the reader's
+    const sites = demo ? [] : (state.config.sources || []).filter((s) => s.enabled).map((s) => String(s.name || s.id).split(` ${cityName().split(",")[0]}`)[0]);
+    $("#start-sites").hidden = !sites.length;
+    $("#start-sites").textContent = `It will read ${[...new Set(sites)].join(", ").replace(/, ([^,]*)$/, " and $1")}. You can switch any of them off under Brief & sources.`;
     $("#start-skip-text").textContent = state.listings.length ? "Nothing to change?" : "Already have listings, or want to set each source by hand?";
     $("#start-skip").textContent = state.listings.length ? "Back to the apartments" : "Open the full setup";
     document.body.classList.add("is-starting");

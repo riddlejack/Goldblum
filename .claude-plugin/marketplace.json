@@ -1,0 +1,8 @@
+{
+  "name": "goldblum",
+  "description": "Goldblum, the apartment finder for roommates",
+  "owner": { "name": "Jack Riddle" },
+  "plugins": [
+    { "name": "goldblum", "source": "./", "description": "Find apartments that fit everyone's commute, rent and size." }
+  ]
+}

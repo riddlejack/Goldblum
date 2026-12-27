@@ -483,9 +483,10 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
     return outcome
 
 
-def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dict:
+def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False) -> dict:
     """Run the whole pipeline. ``ask`` may hold city, beds, baths, sqft, budget, max_rent, people, move_in,
-    pets, parking, timezone, currency and work (a list of text like "Alex: 500 W 2nd St, 35 min, transit")."""
+    pets, parking, timezone, currency and work (a list of text like "Alex: 500 W 2nd St, 35 min, transit").
+    ``prepare`` stops once the search is saved, before any rental site is read, so the app opens on its filled-in form."""
     ask = dict(ask or {})
     work = ask.get("work") or []
     if isinstance(work, str):
@@ -531,7 +532,13 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet) -> dic
     routing = config.setdefault("routing", {"engine": "transitous"})
     if any("drive" in p["modes"] for p in config["people"]):
         routing["drive_enabled"] = True
+    config.pop("filled_by_agent", None)
+    if prepare:
+        config["filled_by_agent"] = True
     save_config(store.workspace, config)
+    if prepare:
+        return {"prepared": True, "city": config["city"], "search": config["search"], "workplaces": matched, "problems": problems, "notes": notes,
+                "sites": sorted({s.get("name") or s["id"] for s in config.get("sources", []) if s.get("enabled")})}
     if ask["work"]:
         progress("workplaces", "done", "If a match is wrong, run again with a fuller address or lat,lon")
     elif config["people"]:

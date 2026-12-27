@@ -11,7 +11,15 @@
 
 ## Search your own city
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also takes care of Python:
+**With Claude Code**, install the plug-in and say you're looking for an apartment. Claude asks who's moving in and where everyone works, fills in the form, and opens it in your browser:
+
+```
+/plugin install goldblum --marketplace riddlejack/Goldblum
+```
+
+It needs Claude Code 2.1.275 or later. Ask it to "make a link for my roommates" and they can open the list, without an account, and tap the ones they like.
+
+**Without it**, install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also takes care of Python:
 
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh                                         # Mac, Linux
@@ -57,7 +65,7 @@ goldblum watch --every 30m --notify https://ntfy.sh/your-secret-topic
 
 ntfy, Discord, Slack, Telegram and plain webhooks are supported.
 
-**The rest of the hunt.** Compare up to four finalists side by side, track tours from first message to signed lease, and send roommates a single HTML file that leaves out your workplaces and notes.
+**The rest of the hunt.** Compare up to four finalists side by side, track tours from first message to signed lease, and send roommates one page where they tap the ones they like. It leaves out names, workplaces and your notes.
 
 ## Does it work in my city?
 
@@ -80,9 +88,9 @@ Any US city should work the same way. Elsewhere you may only get Craigslist, plu
 
 **Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world.
 
-## With Claude Code, Codex or another agent
+## With Codex or another agent
 
-You don't need one. If you use one, it can hunt down local property managers and read the browser-only sites for you:
+You don't need one. If you use one, it can hunt down local property managers and read the browser-only sites for you. In Claude Code this comes on top of the plug-in:
 
 ```sh
 mkdir my-search && cd my-search && goldblum skills install

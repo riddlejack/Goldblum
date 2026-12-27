@@ -1,5 +1,6 @@
 import io
 import json
+from pathlib import Path
 import threading
 import time
 from functools import partial
@@ -8,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+import housing
 
 from housing import cli, find, reach, routing
 from housing.config import default_config, load_config, save_config
@@ -513,3 +515,22 @@ def test_a_real_router_that_goes_down_and_comes_back(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_prepare_saves_the_search_and_reads_no_rental_site(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    store = Store(tmp_path)
+    ask = {"city": "Austin, TX", "budget": 1100, "people": 3, "work": ["Alex: 30.2672,-97.7431, 35 min, transit"]}
+    result = find.run_find(store, ask, prepare=True)
+    assert result["prepared"] and result["workplaces"][0]["name"] == "Alex" and result["sites"]
+    saved = load_config(tmp_path)
+    assert saved["filled_by_agent"] is True and saved["search"]["max_rent"] == 3300
+    monkeypatch.undo()
+
+
+def test_the_plug_in_and_the_package_carry_one_version():
+    root = Path(__file__).resolve().parents[1]
+    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text())
+    assert plugin["version"] == housing.__version__
+    skill = (root / "skills/apartments/SKILL.md").read_text()
+    assert skill.startswith("---\nname: apartments\n")
