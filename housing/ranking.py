@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import LISTING_FLAGS, assess, effective_monthly_cost, income_restricted, listing_flags
+from .search import LISTING_FLAGS, assess, effective_monthly_cost, income_restricted, listing_flags, move_in
 from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
@@ -358,6 +358,7 @@ def score_listing(
         "passes": sieve["passes"],
         "excluded": sieve["excluded"],
         "needs_check": sieve["needs_check"],
+        "available_on": move_in(listing),
         "effective_monthly_cost": eff_cost,
         "cost_per_person": cost_per_person,
         "components": components,

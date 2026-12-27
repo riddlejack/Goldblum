@@ -32,7 +32,7 @@ def cases(store):
     """The demo homes scored by Python after each kind of change a slider makes in the browser."""
     saved = state(store)
 
-    def case(name, *, weights="balanced", caps=None, hour=None, unknown=(), limited=(), broken=None):
+    def case(name, *, weights="balanced", caps=None, hour=None, limits=None, unknown=(), limited=(), broken=None):
         start = copy.deepcopy(saved)
         for row in start["listings"]:
             if row["id"] in limited:
@@ -47,6 +47,7 @@ def cases(store):
         start["rankings"] = rank_listings(start["listings"], config["people"], start["routes"])
         start["scored"] = score_all(start["listings"], config, start["rankings"])
         edited = copy.deepcopy(config)
+        edited["search"].update(limits or {})
         for person in edited["people"]:
             person["max_minutes"] = (caps or {}).get(person["id"], person["max_minutes"])
         after = rank_listings(start["listings"], edited["people"], start["routes"])
@@ -55,7 +56,7 @@ def cases(store):
         standing = {r["listing_id"]: [p["status"] for p in r["people"]] for r in after}
         if broken:
             assert {"timed", "over", "no_trip", "unknown"} <= {s for row in standing.values() for s in row}, standing
-        return {"name": name, "standing": standing, "state": start, "weights": weights, "caps": caps or {},
+        return {"name": name, "standing": standing, "state": start, "weights": weights, "caps": caps or {}, "search": edited["search"],
                 "expected": score_all(start["listings"], edited, after, weights=weights)}
 
     first, second = saved["listings"][0]["id"], saved["listings"][1]["id"]
@@ -67,8 +68,14 @@ def cases(store):
         *(case(f"preset {name}", weights=name) for name in WEIGHT_PRESETS),
         case("tight caps", caps={"riley": 18, "morgan": 12, "sam": 25}),
         case("loose caps and a priced hour", caps={"riley": 60, "sam": 75}, hour=15.5),
+        case("a lower rent and a floor", limits={"max_rent": 3300, "budget_per_person": 1100, "min_rent": 2400}),
+        case("fewer rooms, no dates", limits={"min_bedrooms": 2, "min_bathrooms": 1, "min_sqft": None, "move_in_date": None}),
+        case("more rooms, pets, parking, sooner", limits={"min_bedrooms": 4, "min_bathrooms": 2.5, "min_sqft": 1500, "pets_required": True,
+                                                          "parking_required": True, "move_in_date": "2027-01-10"}),
+        case("no limits but the commute", limits={k: None for k in ("max_rent", "budget_per_person", "min_bedrooms", "min_bathrooms", "min_sqft", "move_in_date")}),
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
         case("income limits", limited={first, second}),
+        case("income limits left out", limited={first, second}, limits={"income_restricted": "exclude"}),
         case("a busy router, one trip that does not exist", broken=broken),
         case("a busy router and looser caps", caps={"riley": 90, "sam": 12}, broken=broken),
         case("a busy router and tighter caps", caps={"riley": 15, "morgan": 9, "sam": 9}, broken=broken),

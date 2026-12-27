@@ -7,12 +7,12 @@ import assert from "node:assert/strict";
 const require = createRequire(import.meta.url);
 const rank = require("../housing/web/rank.js");
 const cases = JSON.parse(readFileSync(process.env.GOLDBLUM_CASES, "utf8"));
-const FIELDS = ["listing_id", "score", "coverage", "tier", "held", "eligible", "passes", "excluded", "needs_check", "effective_monthly_cost", "cost_per_person",
+const FIELDS = ["listing_id", "score", "coverage", "tier", "held", "eligible", "passes", "excluded", "needs_check", "available_on", "effective_monthly_cost", "cost_per_person",
   "components", "commute_hours_month", "commute_hours_by_person", "true_monthly_cost", "rent_split", "also_on", "group_lead"];
 
 for (const item of cases) {
   test(`the browser ranks like Python: ${item.name}`, () => {
-    const got = rank.scoreAll(item.state, { weights: item.weights, caps: item.caps });
+    const got = rank.scoreAll(item.state, { weights: item.weights, caps: item.caps, search: item.search });
     const slim = (row) => Object.fromEntries(FIELDS.map((k) => [k, row[k]]));
     const sorted = (row) => ({ ...row, excluded: [...row.excluded].sort(), needs_check: [...row.needs_check].sort() });
     assert.deepEqual(got.map((row) => sorted(slim(row))), item.expected.map((row) => sorted(slim(row))));

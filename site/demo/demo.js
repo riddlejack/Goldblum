@@ -31,7 +31,15 @@
         state.events.unshift({ listing_id: id, occurred_at: new Date().toISOString(), summary: `Stage: ${changes.stage}` });
       }
       Object.assign(row.pipeline, changes);
+      const stage = row.pipeline.stage; // the store keeps the two in step the same way
+      const was = (row.annotation || {}).status;
+      row.annotation = { ...row.annotation, status: stage === "dropped" ? "rejected" : !["found", "verified"].includes(stage) ? "shortlist" : was === "rejected" ? "none" : was };
       return row.pipeline;
+    }
+    if (path === "/api/annotation") {
+      const row = home(state, body.id);
+      row.annotation = { ...row.annotation, status: body.status, note: body.note };
+      return row.annotation;
     }
     if (path === "/api/weights") {
       state.config.weights = body.weights;

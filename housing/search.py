@@ -112,7 +112,7 @@ def income_restricted(row: dict) -> bool:
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
-    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
+    for key in ("residents", "budget_per_person", "min_rent", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
                 "value_of_time_per_hour"):
         value = search.get(key)
         if value in (None, ""):
@@ -137,14 +137,24 @@ def validate_search(search):
     return search
 
 
+def move_in(row) -> str | None:
+    """When a home can be moved into: "now", an ISO date, or None when the listing doesn't say."""
+    raw = row.get("available_date")
+    text = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", str(raw or "").strip(), flags=re.I).strip().lower()
+    if text in {"now", "immediately", "immediate", "today", "asap"}:
+        return "now"
+    day = parse_available_date(raw)
+    return day.isoformat() if day else None
+
+
 def assess(row, search, commute_rank: dict | None = None):
     excluded, unknown = [], []
     cost = effective_monthly_cost(row)
-    rent_bound = search.get("max_rent")
-    if rent_bound is not None:
+    lowest, highest = search.get("min_rent"), search.get("max_rent")
+    if lowest is not None or highest is not None:
         if cost is None:
             unknown.append("rent")
-        elif cost > rent_bound:
+        elif (highest is not None and cost > highest) or (lowest is not None and cost < lowest):
             excluded.append("rent")
     checks = (("bedrooms", "min_bedrooms", lambda x, y: x >= y),
               ("bathrooms", "min_bathrooms", lambda x, y: x >= y),
@@ -164,17 +174,11 @@ def assess(row, search, commute_rank: dict | None = None):
             elif not row[field]:
                 excluded.append(field)
     if search.get("move_in_date"):
-        raw_avail = row.get("available_date")
-        cleaned_avail = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", str(raw_avail or "").strip(), flags=re.I).strip().lower()
-        if cleaned_avail in {"now", "immediately", "immediate", "today", "asap"}:
-            pass
-        else:
-            target = date.fromisoformat(search["move_in_date"])
-            available = parse_available_date(raw_avail)
-            if available is None:
-                unknown.append("available_date")
-            elif available > target:
-                excluded.append("available_date")
+        available = move_in(row)
+        if available is None:
+            unknown.append("available_date")
+        elif available != "now" and available > date.fromisoformat(search["move_in_date"]).isoformat():
+            excluded.append("available_date")
     if search.get("income_restricted") == "exclude" and income_restricted(row):
         excluded.append("income_restricted")
     if commute_rank is not None:

@@ -12,8 +12,8 @@ SITE = Path(__file__).parent
 WEB = SITE.parent / "housing" / "web"
 SHARED = ["reach.js", "fonts", "vendor/leaflet"]  # the app's own copies, so there is one of each in the repo
 REPO = "https://github.com/riddlejack/Goldblum"
-DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>Demo.</b> Every home here is invented, and nothing you change is saved.
-      <a href="{REPO}#readme">Install Goldblum</a> to search real listings, or <a href="../index.html">see where your commutes fit</a> on the map.</p></aside>"""
+DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every home here is invented, and nothing you change is saved.
+      <a href="{REPO}#readme">Install Goldblum</a> to search real listings. No homes yet? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
 SKIP = shutil.ignore_patterns("build.py", "make-examples.mjs", "__pycache__", ".*")
 
 

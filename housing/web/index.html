@@ -18,27 +18,25 @@
     <header class="masthead">
       <div class="masthead-inner">
         <div class="brand-group">
-          <a class="wordmark" href="#shortlist" data-tab-link="shortlist">
+          <a class="wordmark" href="#homes" data-tab-link="homes">
             <svg class="wordmark-mark" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
               <circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" stroke-width="1.5"></circle>
               <circle cx="10" cy="10" r="3.2" class="wordmark-dot"></circle>
             </svg>
             <span class="wordmark-name">Goldblum</span>
           </a>
-          <span class="masthead-city" id="header-city">Loading…</span>
         </div>
 
-        <nav class="tab-nav" role="tablist" aria-label="Workspace views">
-          <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab="shortlist">Shortlist</button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="map">Map</button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="compare">Compare <span class="tab-count" id="compare-count">0</span></button>
-          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="pipeline">Pipeline <span class="tab-count" id="pipeline-count">0</span></button>
+        <nav class="tab-nav" role="tablist" aria-label="Pages">
+          <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab="homes">Homes</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="saved">Saved <span class="tab-count" id="saved-count">0</span></button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="compare">Compare</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brief"><span>Brief<span class="tab-more"> &amp; sources</span></span></button>
         </nav>
 
         <div class="top-actions">
-          <a class="text-btn" href="/api/share.html" download="goldblum-shortlist.html" title="Download a privacy-safe single-file HTML shortlist for roommates">Share with roommates</a>
-          <button class="btn btn-quiet btn-sm" id="top-refresh-btn" type="button">Refresh</button>
+          <span class="masthead-city" id="header-city">Loading…</span>
+          <button class="btn btn-quiet btn-sm" id="new-search-btn" type="button">Edit search</button>
         </div>
       </div>
     </header>
@@ -70,14 +68,14 @@
 
       <!-- ============================================================ THE FIRST SEARCH -->
       <section class="start" id="start" aria-labelledby="start-title" hidden>
-        <h1 class="lede-title" id="start-title">Where do you want to live?</h1>
-        <p class="sieve-line">Goldblum looks through public rental sites, works out everyone’s commute from every home, and ranks what you can afford. It runs on this computer, and it is free.</p>
+        <h1 class="page-title" id="start-title">What are you looking for?</h1>
+        <p class="start-lede">Goldblum looks through public rental sites, works out everyone’s commute from every home, and ranks what you can afford. It runs on this computer, and it is free.</p>
         <form id="start-form" class="form-stack">
           <div class="start-basics">
             <label class="field start-city"><span>City</span><input id="start-city" placeholder="Austin, TX" autocomplete="address-level2" required></label>
             <label class="field"><span>Bedrooms, at least</span><input id="start-beds" type="number" min="0" max="12" step="1" inputmode="numeric" placeholder="3"></label>
             <label class="field"><span>Bathrooms, at least</span><input id="start-baths" type="number" min="0" max="12" step="0.5" inputmode="decimal" placeholder="1"></label>
-            <label class="field"><span>Budget each, a month</span><input id="start-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="1100"></label>
+            <label class="field"><span>Rent each, at most</span><input id="start-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="1100"></label>
             <label class="field"><span>Move in by (optional)</span><input id="start-move-in" type="date"></label>
           </div>
           <fieldset class="start-people-set">
@@ -95,177 +93,112 @@
         <p class="start-skip"><span id="start-skip-text">Already have listings, or want to set each source by hand?</span> <button class="text-btn" id="start-skip" type="button">Open the full setup</button></p>
       </section>
 
-      <!-- ============================================================ TAB 1: SHORTLIST -->
-      <section class="tab-panel" id="panel-shortlist" data-panel="shortlist">
-        <div class="workspace">
-          <header class="overview" aria-labelledby="sieve-headline">
-            <h1 class="lede-title" id="sieve-headline">Loading shortlist…</h1>
-            <p class="sieve-line" id="sieve-line" aria-live="polite"></p>
-            <p class="lede-sub" id="lede-sub"></p>
-            <div class="keynums" id="keynums"></div>
-          </header>
-
-          <details class="side" id="side" open aria-label="Ranking, commute caps and filters">
-            <summary class="side-summary"><span>Ranking, caps and filters</span><span class="side-summary-state" id="side-state"></span></summary>
-            <div class="side-body">
-            <section class="side-sec">
-              <div class="sec-head">
-                <h2 class="sec-title">Rank by</h2>
-                <button class="text-btn" id="toggle-weights-btn" type="button" aria-expanded="false">Tune weights</button>
-              </div>
-              <div class="choice-list" id="preset-bar" role="radiogroup" aria-label="Ranking priority presets">
-                <button class="choice" type="button" role="radio" aria-checked="true" data-preset="balanced">Balanced</button>
-                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="commute">Commute first</button>
-                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="space">Space &amp; baths</button>
-                <button class="choice" type="button" role="radio" aria-checked="false" data-preset="budget">Lowest cost</button>
-              </div>
-              <div class="weights-drawer" id="weights-drawer" hidden>
-                <div class="weights-grid" id="weights-grid"></div>
-                <p class="sec-note">A listing missing a fact scores a neutral 45 on it, scaled by how much is known, so a sparse listing never wins by default.</p>
-                <button class="btn btn-ink btn-sm" id="save-weights-btn" type="button">Save weights</button>
-              </div>
-            </section>
-
-            <section class="side-sec" id="caps-strip" hidden>
-              <div class="sec-head">
-                <h2 class="sec-title">Commute caps</h2>
-                <button class="text-btn" id="reset-caps-btn" type="button" hidden>Reset</button>
-              </div>
-              <p class="sec-note" id="caps-note">Each dot is a home that passes budget and specs, at that person’s longest trip. Drag a cap to try it.</p>
-              <div class="caps-items" id="caps-items"></div>
-            </section>
-
-            <section class="side-sec" id="hour-sec" hidden>
-              <h2 class="sec-title">Your time</h2>
-              <label class="hour-field"><span>An hour of commuting costs you <span id="hour-currency">$</span></span><input class="input" id="hour-input" type="number" min="0" max="500" step="1" inputmode="decimal" placeholder="0" aria-label="What an hour of commuting costs you"></label>
-              <p class="sec-note">Adds everyone’s travel time to the rent, so a cheap place far away shows what it really costs.</p>
-            </section>
-
-            <section class="side-sec">
-              <h2 class="sec-title">Filter</h2>
-              <input class="input input-search" id="search-input" type="search" placeholder="Street, neighborhood, amenity" aria-label="Filter by street, neighborhood or amenity">
-              <label class="select-field"><span>Source</span><select id="source-select"><option value="">All</option></select></label>
-              <div class="check-stack">
-                <label class="check"><input id="unknown-input" type="checkbox" checked><span>Keep listings with unknown facts</span></label>
-                <label class="check"><input id="hide-rejected-input" type="checkbox" checked><span>Hide dropped</span></label>
-              </div>
-            </section>
-            </div>
-          </details>
-
-          <section class="results" aria-label="Apartments">
-            <div class="results-head">
-              <div class="scope-tabs" role="group" aria-label="Show">
-                <button class="scope-btn is-active" type="button" aria-pressed="true" data-scope="eligible">Passing <span class="scope-n" id="scope-n-eligible"></span></button>
-                <button class="scope-btn" type="button" aria-pressed="false" data-scope="all">All homes <span class="scope-n" id="scope-n-all"></span></button>
-                <button class="scope-btn" type="button" aria-pressed="false" data-scope="shortlist">Shortlisted <span class="scope-n" id="scope-n-shortlist"></span></button>
-              </div>
-              <label class="select-field select-quiet"><span>Sort</span><select id="sort-select">
-                <option value="score">Score</option>
-                <option value="rent">Lowest rent</option>
-                <option value="true" id="sort-true" hidden>Lowest with commuting time</option>
-                <option value="commute">Shortest commute</option>
-                <option value="sqft">Most space</option>
-                <option value="newest">New &amp; changed</option>
-              </select></label>
-            </div>
-
-            <p class="callout callout-warn" id="route-context" hidden></p>
-
-            <div class="ledger" id="ledger">
-              <div class="ledger-head" aria-hidden="true">
-                <span>Rank</span>
-                <span>Apartment</span>
-                <span>Longest usual trip against each cap</span>
-                <span class="num">Rent each against budget</span>
-              </div>
-              <div class="listing-stack" id="listing-stack"></div>
-              <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
-            </div>
-            <div class="empty-box" id="empty-state" hidden>
-              <h3 id="empty-title">Nothing matches this view</h3>
-              <p id="empty-message">Switch to All listings, loosen a commute cap, or add sources under Brief &amp; sources.</p>
-              <div class="empty-actions" id="empty-actions">
-                <button class="btn btn-quiet btn-sm" id="show-all-btn" type="button">Show all listings</button>
-                <button class="btn btn-ink btn-sm" type="button" data-tab-link="brief">Open brief &amp; sources</button>
-              </div>
-            </div>
-          </section>
+      <!-- ============================================================ TAB 1: HOMES -->
+      <section class="tab-panel" id="panel-homes" data-panel="homes">
+        <div class="filters" id="filters" role="group" aria-label="Your limits">
+          <input class="filter-search" id="search-input" type="search" placeholder="Street or neighborhood" aria-label="Search by street, neighborhood or amenity">
+          <button class="filter" type="button" data-filter="rent" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Rent</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="beds" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bedrooms</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="baths" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bathrooms</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="commute" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Longest commute</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="move" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Move in by</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="more" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">More</span><span class="filter-value"></span></button>
+          <button class="text-btn" id="reset-btn" type="button" hidden>Undo changes</button>
         </div>
+
+        <div class="split" id="split">
+          <section class="list-pane" aria-labelledby="count-line">
+            <header class="list-head">
+              <div>
+                <h1 class="page-title" id="count-line" aria-live="polite">Loading homes…</h1>
+                <p class="list-sub"><span id="found-line"></span> <button class="text-btn is-link" id="top-refresh-btn" type="button">Look for new homes</button></p>
+              </div>
+              <div class="sort">
+                <label class="select-field"><span>Sort by</span><select id="sort-select">
+                  <option value="score">Best match</option>
+                  <option value="rent">Lowest rent</option>
+                  <option value="commute">Shortest commute</option>
+                  <option value="sqft">Most space</option>
+                  <option value="newest">Newest</option>
+                </select></label>
+                <button class="text-btn is-link" id="best-btn" type="button" data-filter="best" aria-haspopup="dialog" aria-expanded="false">What is a best match?</button>
+              </div>
+            </header>
+            <p class="callout" id="route-context" hidden></p>
+            <div class="listing-stack" id="listing-stack"></div>
+            <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
+            <div class="empty-box" id="empty-state" hidden>
+              <h3 id="empty-title">Nothing fits all your limits</h3>
+              <p id="empty-message"></p>
+              <div class="empty-actions" id="empty-actions"></div>
+            </div>
+            <section class="misses" id="misses" aria-labelledby="misses-title" hidden>
+              <div class="misses-head">
+                <div>
+                  <h2 id="misses-title"></h2>
+                  <p class="list-sub" id="misses-line"></p>
+                </div>
+                <button class="btn btn-quiet btn-sm" id="misses-btn" type="button" aria-expanded="false">Show them</button>
+              </div>
+              <div class="listing-stack" id="misses-stack"></div>
+            </section>
+          </section>
+
+          <aside class="side-pane" id="side-pane" aria-label="Map and details">
+            <div class="map-pane" id="map-pane">
+              <div id="listing-map" class="listing-map" aria-label="Map of homes"></div>
+              <div class="map-gate" id="map-gate" hidden>
+                <div>
+                  <h3>Load the map from OpenStreetMap?</h3>
+                  <p>This fetches pictures of the area on screen. Workplaces are not sent.</p>
+                  <button class="btn btn-ink" id="load-map-btn" type="button">Load the map</button>
+                </div>
+              </div>
+              <div class="map-tools" id="map-tools" hidden>
+                <label class="select-field" id="zone-field"><span>Shade where the commute fits</span><select id="zone-select"><option value="">Off</option></select></label>
+                <p class="zone-note" id="zone-note" role="status" aria-live="polite"></p>
+              </div>
+              <button class="btn btn-quiet btn-sm map-locate" id="locate-listings-btn" type="button" hidden>Place missing addresses</button>
+            </div>
+            <article class="detail" id="detail" aria-label="Home details" tabindex="-1" hidden></article>
+          </aside>
+        </div>
+        <button class="btn btn-ink view-toggle" id="view-toggle" type="button">Map</button>
       </section>
 
-      <!-- ============================================================ TAB 2: MAP -->
-      <section class="tab-panel" id="panel-map" data-panel="map" hidden>
-        <div class="map-toolbar">
+      <!-- ============================================================ TAB 2: SAVED -->
+      <section class="tab-panel" id="panel-saved" data-panel="saved" hidden>
+        <div class="panel-head">
           <div>
-            <h2>Map</h2>
-            <p class="sub-copy" id="map-status">Pick a pin to see its rent and every roommate’s commute.</p>
+            <h1 class="page-title" id="saved-title">Saved homes</h1>
+            <p class="sub-copy">Set where each one stands and it moves to the right group. Goldblum never contacts anyone for you.</p>
           </div>
-          <div class="map-toolbar-actions">
-            <label class="select-field" id="zone-field"><span>Commute area</span><select id="zone-select"><option value="">Off</option></select></label>
-            <label class="check"><input id="map-show-landmarks" type="checkbox"><span>Show where everyone commutes (stays on this computer)</span></label>
-            <button class="btn btn-quiet btn-sm" id="locate-listings-btn" type="button">Locate missing addresses</button>
-          </div>
-        </div>
-
-        <div class="map-gate" id="map-gate" hidden>
-          <div>
-            <h3>Load the map from OpenStreetMap?</h3>
-            <p>This fetches pictures of the area on screen. Workplaces are not sent.</p>
-            <button class="btn btn-ink" id="load-map-btn" type="button">Load the map</button>
+          <div class="panel-head-actions">
+            <button class="btn btn-quiet btn-sm" id="compare-saved-btn" type="button">Compare them side by side</button>
+            <a class="btn btn-quiet btn-sm" href="/api/share.html" download="goldblum-shortlist.html" title="A page you can send, with workplaces and notes left out">Share with roommates</a>
           </div>
         </div>
-
-        <p class="sec-note zone-note" id="zone-note" role="status" aria-live="polite"></p>
-        <div class="map-layout" id="map-layout">
-          <div class="map-canvas-wrap">
-            <div id="listing-map" class="listing-map" aria-label="Map of apartment listings"></div>
-            <div class="map-legend" aria-label="Map key">
-              <span><i class="pin pin-contact"></i>Contact now</span>
-              <span><i class="pin pin-strong"></i>Strong next</span>
-              <span><i class="pin pin-watch"></i>Watch</span>
-              <span><i class="pin pin-ruled"></i>Ruled out</span>
-              <span id="zone-key" hidden><i class="zone-swatch"></i>Commute fits here</span>
-            </div>
-          </div>
-          <aside class="map-sidebar" id="map-sidebar" aria-label="Listings on map"></aside>
-        </div>
+        <div id="saved-groups"></div>
+        <details class="sheet subtle-details saved-foot" id="saved-foot">
+          <summary>Recent activity, and check that ads are still up</summary>
+          <button class="btn btn-quiet btn-sm" id="recheck-btn" type="button">Check the ads now</button>
+          <ul class="events-list" id="events-list"></ul>
+        </details>
       </section>
 
       <!-- ============================================================ TAB 3: COMPARE -->
       <section class="tab-panel" id="panel-compare" data-panel="compare" hidden>
         <div class="panel-head">
           <div>
-            <h2>Compare finalists</h2>
-            <p class="sub-copy">Up to four apartments side by side: what each costs, the room, every commute both ways, and what to check on the tour.</p>
+            <h1 class="page-title">Compare</h1>
+            <p class="sub-copy">Up to four homes side by side. Tick Compare on a saved home to choose which.</p>
           </div>
           <div class="panel-head-actions">
-            <button class="btn btn-quiet btn-sm" id="compare-top3-btn" type="button">Load top 3</button>
+            <button class="btn btn-quiet btn-sm" id="compare-fill-btn" type="button">Use my saved homes</button>
             <button class="btn btn-quiet btn-sm" id="compare-clear-btn" type="button">Clear</button>
           </div>
         </div>
         <div class="compare-wrap" id="compare-wrap"></div>
-      </section>
-
-      <!-- ============================================================ TAB 4: PIPELINE & TOURS -->
-      <section class="tab-panel" id="panel-pipeline" data-panel="pipeline" hidden>
-        <div class="panel-head">
-          <div>
-            <h2>Pipeline</h2>
-            <p class="sub-copy" id="pipeline-sub">Replies, booked tours and follow-ups in one place. Goldblum never sends an email or an application for you.</p>
-          </div>
-          <div class="panel-head-actions">
-            <button class="btn btn-quiet btn-sm" id="recheck-btn" type="button">Recheck live URLs</button>
-            <a class="btn btn-quiet btn-sm" href="/api/share.html" download="goldblum-shortlist.html">Export for roommates</a>
-          </div>
-        </div>
-
-        <div class="pipeline-board" id="pipeline-board"></div>
-
-        <section class="events-section">
-          <h3>Recent activity</h3>
-          <ul class="events-list" id="events-list"></ul>
-        </section>
       </section>
 
       <!-- ============================================================ TAB 5: BRIEF & SOURCES -->
@@ -419,6 +352,12 @@
         </div>
       </section>
     </main>
+
+    <div class="pop" id="pop" role="dialog" aria-modal="false" aria-labelledby="pop-title" hidden>
+      <div class="pop-head"><h2 id="pop-title"></h2><button class="icon-btn" id="pop-close" type="button" aria-label="Close"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button></div>
+      <div class="pop-body" id="pop-body"></div>
+      <div class="pop-foot"><button class="btn btn-ink" id="pop-done" type="button">Done</button></div>
+    </div>
 
     <footer class="site-footer">
       <p>Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.</p>
