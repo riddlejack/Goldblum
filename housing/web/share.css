@@ -21,7 +21,7 @@ h1 { font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -0.02
 .list { display: grid; gap: 10px; margin-top: 14px; }
 .card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; padding: 13px 16px 12px; background: #fff; border: 1px solid var(--rule-strong); border-radius: 8px; }
 .card.is-mine { border-color: var(--navy); outline: 1px solid var(--navy); }
-h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.01em; }
+h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.01em; }
 .hood { font-size: 14px; font-weight: 400; letter-spacing: 0; color: var(--ink-2); }
 .where a { color: var(--ink-3); text-decoration-color: var(--rule-strong); }
 .where, .meta { color: var(--ink-3); }
@@ -40,7 +40,6 @@ h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.01
 .like { margin-top: 8px; min-width: 76px; min-height: 36px; padding: 0 14px; border: 1px solid var(--rule-strong); border-radius: 6px; background: #fff; font-weight: 600; }
 .like[aria-pressed="true"] { border-color: var(--navy); background: var(--navy); color: #fff; }
 .fans { font-weight: 600; color: var(--navy); }
-.hood, .standing { margin-left: 4px; }
 .empty { padding: 28px 0; color: var(--ink-2); }
 .end { margin-top: 20px; font-size: 13px; color: var(--ink-3); }
 .bar { position: fixed; inset: auto 0 0; background: #fff; border-top: 1px solid var(--rule-strong); }
@@ -53,5 +52,9 @@ h2 { font-size: 17px; line-height: 23px; font-weight: 600; letter-spacing: -0.01
   main { padding: 22px 12px 150px; }
   .mast > div, .bar > div { padding-left: 12px; padding-right: 12px; }
   .card { padding: 12px 14px; column-gap: 12px; }
+  .main { display: contents; }
+  .main > * { grid-column: 1 / -1; }
+  .main > h2, .main > .where, .main > .facts { grid-column: 1; }
+  .side { grid-column: 2; grid-row: 1 / 4; }
   .bar input { font-size: 16px; }
 }
