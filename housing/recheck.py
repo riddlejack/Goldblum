@@ -32,8 +32,9 @@ BLOCKED_MARKERS = (
 class Visitor:
     """Opens ad pages under the collectors' rules: robots.txt, the chosen user agent and a pause between requests to a site."""
 
-    def __init__(self, config: dict[str, Any] | None = None, timeout: int = 15) -> None:
+    def __init__(self, config: dict[str, Any] | None = None, timeout: int = 15, pause: float = 0.0) -> None:
         config = config or {}
+        self.pause = max(pause, collectors.PAGE_DELAY)
         self.settings = config.get("collection")
         self.sources = {source["id"]: source for source in config.get("sources") or []}
         self.timeout = timeout
@@ -42,7 +43,7 @@ class Visitor:
 
     def _pause(self, site: str, delay: float = 0.0) -> None:
         if site in self.visited:
-            collectors._sleep(max(delay, collectors.PAGE_DELAY))
+            collectors._sleep(max(delay, self.pause))
         self.visited.add(site)
 
     def fetch(self, url: str, source_id: str | None = None) -> tuple[int, str]:
@@ -83,6 +84,54 @@ def check_listing_url(url: str, *, visitor: Visitor | None = None, source_id: st
     if any(marker in low for marker in UNAVAILABLE_MARKERS):
         return {"live_status": "unavailable", "http_status": status, "detail": "Page text indicates listing is no longer available"}
     return {"live_status": "active", "http_status": status, "detail": "Listing page responded HTTP 200"}
+
+
+AD_PAUSE = 3.0  # Seconds between two ads: a person reading them is no faster.
+MAX_ADS = 40
+MAX_FAILURES = 3
+
+
+def read_craigslist_ad(html: str) -> dict[str, Any] | None:
+    """The street address, how closely the pin was placed and the first photo from an ad's page; None if it isn't an ad."""
+    page = collectors._document(html)
+    pin = collectors._first(page, lambda node: "data-accuracy" in node.attrs)
+    places = list(collectors._nodes(page, collectors._has_class("mapaddress")))
+    if pin is None and not places and collectors._first(page, lambda node: node.attrs.get("id") in ("postingbody", "titletextonly")) is None:
+        return None
+    named = (re.sub(r"\W*\b(?:google|yahoo) maps?\b\W*", " ", collectors._text(node), flags=re.I).strip(" ,") for node in places)
+    photo = re.search(r"https://images\.craigslist\.org/[\w-]+?_\d+x\d+\w?\.jpg", html)
+    return {
+        "address": next((text[:200] for text in named if text), None),
+        "pin_accuracy": collectors._coerce_number(pin.attrs["data-accuracy"]) if pin is not None else None,
+        "photo_url": re.sub(r"_\d+x\d+\w?\.jpg$", "_600x450.jpg", photo.group()) if photo else None,
+    }
+
+
+def open_ads(store, rows: list[dict[str, Any]], progress=lambda done, total: None) -> dict[str, Any]:
+    """Open each Craigslist ad once, slowly, for what the search results leave out. The first refusal ends it."""
+    rows = rows[:MAX_ADS]
+    visitor = Visitor(load_config(store.workspace), pause=AD_PAUSE)
+    outcome = {"wanted": len(rows), "opened": 0, "gone": 0, "failed": 0, "refused": None}
+    for number, row in enumerate(rows):
+        progress(number, len(rows))
+        status, body = visitor.fetch(row["url"], row["source"])
+        ad = read_craigslist_ad(body) if status == 200 else None
+        if ad:
+            store.save_ad_page(row["id"], **ad)
+            outcome["opened"] += 1
+            continue
+        low = " ".join(body.lower().split())
+        if status in (401, 403, 429) or status == 0 and body.startswith("Not opened: robots") or any(marker in low for marker in BLOCKED_MARKERS):
+            outcome["refused"] = body if status == 0 else f"HTTP {status}"
+            break
+        if status in (404, 410) or any(marker in low for marker in UNAVAILABLE_MARKERS):
+            store.update_pipeline(row["id"], live_status="unavailable", last_checked_at=now())
+            outcome["gone"] += 1
+            continue
+        outcome["failed"] += 1
+        if outcome["failed"] == MAX_FAILURES:
+            break
+    return outcome
 
 
 def recheck_listings(store, *, listing_ids: list[str] | None = None, limit: int = 20, timeout: int = 15) -> dict[str, Any]:
@@ -141,4 +190,4 @@ def recheck_listings(store, *, listing_ids: list[str] | None = None, limit: int 
     }
 
 
-__all__ = ["Visitor", "check_listing_url", "recheck_listings"]
+__all__ = ["Visitor", "check_listing_url", "open_ads", "read_craigslist_ad", "recheck_listings"]

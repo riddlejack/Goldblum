@@ -978,8 +978,9 @@
   }
 
   const streetOf = (l) => `${String(l.address || "Address not given").split(",")[0]}${l.unit ? `, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}` : ""}`;
+  const NO_STREET = { unopened: "address not in the search results", no_address: "no street address in the ad" };
   // An ad that gives only an area says so, because its pin and its commutes are then only roughly right
-  const whereOf = (item) => (item.approximate ? [String(item.listing.address || "").split(",")[0], "no street address in the ad"].filter(Boolean).join(", ") : streetOf(item.listing));
+  const whereOf = (item) => (item.approximate ? [String(item.listing.address || "").split(",")[0], NO_STREET[item.approximate]].filter(Boolean).join(", ") : streetOf(item.listing));
 
   // Who sent back that they like this one, wherever it is advertised
   function fansOf(item) {
@@ -1119,7 +1120,11 @@
       });
       table.append(body);
       section("Commutes, in minutes", table, el("p", "sec-note", "Door to door from published timetables. A bad day is the slowest trip around your usual time, such as when you just miss the bus."),
-        item.approximate ? el("p", "home-note is-tight", "Approximate. The ad gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.") : null);
+        item.approximate ? el("p", "home-note is-tight", {
+          unopened: "Approximate. The search results don’t show a street address, so these start from a map pin that may only mark the neighborhood. The ad itself may give the address.",
+          no_address: "Approximate. The ad gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.",
+          loose_pin: "Approximate. The ad’s map pin is only near its address.",
+        }[item.approximate]) : null);
     }
 
     const months = num(l.concession_months);

@@ -16,7 +16,7 @@ Realtor.com joins the US and Canadian list when its optional extra is installed 
 
 ## Supported HTTP adapters
 **City portals**
-- **`craigslist`** — search pages with map coordinates, within 12 miles of the city center. A full page is split by price to reach more posts. Older `https://<city>.craigslist.org/search/apa` links still work.
+- **`craigslist`** — search pages with map coordinates, within 12 miles of the city center. A full page is split by price to reach more posts. Older `https://<city>.craigslist.org/search/apa` links still work. The result pages leave out photos and street addresses, so after ranking, Goldblum opens up to 40 ads that fit or might fit, three seconds apart and once each, and stops at the first refusal.
 - **`apartmentlist`** (US) — one row per building and bedroom count, priced by that size's own listed home. When the site shows an all-in price it is saved as the total monthly cost, not as base rent.
 - **`rentable`** (US) — building cards. A price range is used only when the card covers a single bedroom count; the starting price is saved and the range is kept in the notes.
 - **`affordablehousing`** (US) — low-rent, income-restricted and voucher-friendly homes. Buildings that show one price range across several sizes keep the price unknown.

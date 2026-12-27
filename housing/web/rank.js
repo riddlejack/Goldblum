@@ -234,7 +234,7 @@
       tier: !pipeline.tier || pipeline.tier === "auto" ? suggested : pipeline.tier,
       ...verdict,
       held: Boolean(base.held),
-      approximate: Boolean(base.approximate),
+      approximate: base.approximate || null,
       available_on: base.available_on ?? null,
       effective_monthly_cost: cost,
       cost_per_person: each,
@@ -267,7 +267,7 @@
     // Homes that fit, then those that might, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
     const chosen = (x) => ((x.listing.pipeline || {}).tier || "auto") !== "auto";
     const group = (x) => (x.passes || chosen(x) ? 0 : mightFit(x) ? 1 : x.eligible ? 2 : 3);
-    const vague = (x) => Number(x.approximate && !chosen(x)); // an approximate commute never outranks one from an address
+    const vague = (x) => Number(Boolean(x.approximate) && !chosen(x)); // an approximate commute never outranks one from an address
     out.sort((a, b) =>
       Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
       || Number(a.held) - Number(b.held)

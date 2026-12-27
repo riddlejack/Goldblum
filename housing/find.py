@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from typing import Callable
 from urllib import error, request
 from urllib.parse import urlencode
@@ -14,14 +15,16 @@ from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import _fmt_money
 from .reach import API, USER_AGENT, commute_date
-from .search import LISTING_FLAGS, income_restricted, listing_flags, might_fit
+from .recheck import open_ads
+from .search import APPROXIMATE, LISTING_FLAGS, income_restricted, listing_flags, might_fit
 
 STAGES = (
     ("brief", "Your search"),
     ("workplaces", "Workplaces"),
-    ("collect", "Collecting homes"),
-    ("locate", "Placing homes on the map"),
+    ("collect", "Collecting apartments"),
+    ("locate", "Placing them on the map"),
     ("commute", "Timing commutes"),
+    ("ads", "Opening Craigslist ads"),
     ("rank", "Ranking"),
 )
 MODE_WORDS = {
@@ -141,7 +144,12 @@ def match_label(place: str, match: str, city: str) -> str:
     a campus, so a match that shares no word with what was typed is shown beside it and not in its place."""
     words = lambda text: set(re.findall(r"[^\W_]+", text.casefold())) - _PLAIN_WORDS  # noqa: E731
     if words(place) & words(match) - words(city):
-        return match
+        name, *rest = (part.strip() for part in match.split(","))
+        if re.match(r"\d", place) or re.match(r"\d", name) or not words(place) & words(name) - words(city):
+            return match
+        # A name needs only its street after it. The rest is house numbers without one, areas and counties.
+        street = next((at for at, part in enumerate(rest[:2]) if cli.names_a_street(re.sub(r"\d+", "", part))), None)
+        return ", ".join([name, " ".join(rest[: street + 1])] if street is not None else [name])
     return f"{place} (the map calls this spot {match.split(',')[0].strip()})"
 
 
@@ -377,7 +385,7 @@ def home_rows(value: dict) -> list[dict]:
         rows.append({
             "id": listing["id"], "rank": scored.get("rank"), "score": scored.get("score"), "passes": bool(scored.get("passes")),
             "untimed": bool(scored.get("eligible")) and "commute" in unknown, "to_check": might_fit(scored),
-            "approximate": bool(scored.get("approximate")),
+            "approximate": bool(scored.get("approximate")), "approximate_reason": APPROXIMATE.get(scored.get("approximate")),
             "title": listing.get("title"), "address": listing.get("address"), "url": listing.get("url"), "source": listing.get("source"),
             "currency": config.get("currency", "USD"), "rent_each": scored.get("cost_per_person"),
             "rent_total": scored.get("effective_monthly_cost"),
@@ -448,12 +456,12 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
                 problem("collect", f"{name}: {str(summary.get('message') or summary['status'])[:300]}")
             else:
                 outcome["sources_ok"].add(source["id"])
-                progress("collect", "running", f"{name}: {_plural(summary['homes'], 'home')}")
+                progress("collect", "running", f"{name}: {_plural(summary['homes'], 'apartment')}")
 
         cli.collect(store, progress=heard)
         if not enabled:
             problem("collect", f"There is no ready-made source for {config['city']} yet. Add a local property manager or a listings page in the app under Brief & sources.")
-        progress("collect", "done", f"{_plural(len(store.listings()), 'home')} saved in total")
+        progress("collect", "done", f"{_plural(len(store.listings()), 'apartment')} saved in total")
     except (ValueError, OSError, RuntimeError) as exc:
         problem("collect", f"Collecting stopped: {exc}")
 
@@ -461,17 +469,17 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
     unplaced = [r for r in listings if r.get("lat") is None]
     missing = [r for r in unplaced if cli.names_a_street(r.get("address"))]
     if missing:
-        progress("locate", "running", f"Looking up addresses for {_plural(len(missing), 'home')}, about one a second ...")
+        progress("locate", "running", f"Looking up addresses for {_plural(len(missing), 'apartment')}, about one a second ...")
         try:
             result = cli.geocode_listings(store, geocode_limit)
-            text = f"{result['listings_updated']} of {_plural(len(missing), 'home')} placed"
+            text = f"{result['listings_updated']} of {_plural(len(missing), 'apartment')} placed"
             if result["over_limit"]:
                 text += f"; {result['over_limit']} left for next time ({geocode_limit} lookups per run)"
             progress("locate", "done", text)
         except (ValueError, OSError, RuntimeError) as exc:
             problem("locate", f"Address lookup stopped: {exc}")
     else:
-        progress("locate", "done", "Every home with a street address already has a location" if listings else "Nothing to place")
+        progress("locate", "done", "Every apartment with a street address already has a location" if listings else "Nothing to place")
     if len(unplaced) > len(missing):
         progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'ad')} without a street address, so no commute for those")
 
@@ -480,7 +488,7 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
     if not people:
         progress("commute", "skipped", 'No workplaces yet. Add one with --work "Alex: 500 W 2nd St, 35 min, transit"')
     elif not located:
-        progress("commute", "skipped", "No homes with a location to time")
+        progress("commute", "skipped", "No apartments with a location to time")
     else:
         progress("commute", "running", f"Timing trips there and back for {_plural(len(people), 'person', 'people')} ...")
         try:
@@ -494,17 +502,44 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
 
             payload = cli.route(store, only_new=True, progress=moved)
             if not any(r.get("outbound_minutes") is not None for r in payload["results"]):
-                problem("commute", "The router returned no trips. Homes are ranked without commutes; run find again to retry.")
+                problem("commute", "The router returned no trips. Apartments are ranked without commutes. Search again to retry.")
             else:
                 from .routing import rank_listings
                 ranked = rank_listings([r for r in store.listings() if r.get("lat") is not None], people, payload)
                 timed = sum(r["complete"] for r in ranked)
                 for warning in payload.get("warnings") or []:
                     problem("commute", str(warning))
-                progress("commute", "done", f"{timed} of {_plural(located, 'home')} timed for everyone")
+                progress("commute", "done", f"{timed} of {_plural(located, 'apartment')} timed for everyone")
         except Exception as exc:  # The shortlist is still useful without commutes.
-            problem("commute", f"Commutes could not be timed: {exc}. Homes are ranked without them; run find again to retry.")
+            problem("commute", f"Commutes could not be timed: {exc}. Apartments are ranked without them. Search again to retry.")
+    read_ads(store, progress, problem)
     return outcome
+
+
+def read_ads(store, progress: Progress, problem) -> None:
+    """Open the Craigslist ads that fit or might, since its search results leave out photos and street addresses."""
+    config = load_config(store.workspace)
+    sites = {s["id"] for s in config.get("sources", []) if s.get("enabled") and s.get("adapter") == "craigslist"}
+    unread = {row["id"] for row in store.listings() if not row.get("ad_opened") and row.get("source") in sites and row.get("url")}
+    if not unread:
+        progress("ads", "skipped", "No new Craigslist ads to read")
+        return
+    rows = [r for r in home_rows(cli.state(store)) if r["id"] in unread and (r["passes"] or r["to_check"]) and not r["copy_of"] and not r["ruled_out"]]
+    if not rows:
+        progress("ads", "skipped", "No new Craigslist ads that fit")
+        return
+    try:
+        result = open_ads(store, rows, lambda done, total: progress("ads", "running", f"{done} of {total} read, a few seconds apart ..."))
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+        problem("ads", f"Craigslist ads could not be read: {exc}")
+        return
+    done = f"{result['opened']} of {_plural(len(rows), 'ad')} read for their photo and address"
+    if result["gone"]:
+        done += f"; {result['gone']} no longer up"
+    if result["refused"] or result["failed"]:
+        why = f"Craigslist refused ({result['refused']}), so Goldblum stopped" if result["refused"] else f"{_plural(result['failed'], 'ad')} did not open"
+        problem("ads", f"{why}. The ads not read show no photo or address.")
+    progress("ads", "done", done)
 
 
 def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False) -> dict:
@@ -574,9 +609,10 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     save_config(store.workspace, config)
     if prepare:
         return {"prepared": True, "city": config["city"], "search": config["search"], "workplaces": matched, "problems": problems, "notes": notes,
+                "people": config["search"]["residents"], "works_from_home": config["at_home"],
                 "sites": sorted({s.get("name") or s["id"] for s in config.get("sources", []) if s.get("enabled")})}
     if ask["work"]:
-        progress("workplaces", "done", "If a match is wrong, run again with a fuller address or lat,lon")
+        progress("workplaces", "done", "If one is in the wrong place, change it and give a fuller address")
     elif config["people"]:
         progress("workplaces", "done", "Using saved workplaces for " + ", ".join(str(p.get("name") or p["id"]) for p in config["people"]))
     else:
@@ -592,7 +628,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     passing = [r for r in homes if r["passes"] and not r["ruled_out"]]
     counts = tally(rows)
     untimed = counts["untimed"]
-    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} fit every limit" + (f"; {might_fit_too(counts['to_check'])}" if counts["to_check"] else "") + (f"; {not_timed_yet(untimed)}" if untimed else ""))
+    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'apartment')} fit every limit" + (f"; {might_fit_too(counts['to_check'])}" if counts["to_check"] else "") + (f"; {not_timed_yet(untimed)}" if untimed else ""))
     top, shown = [], set()
     to_check = [r for r in homes if r["to_check"] and not r["ruled_out"]]
     to_check.sort(key=lambda r: (ROOM_TAG in r["flags"], r["income_restricted"]))  # Whole homes open to everybody first.
@@ -675,7 +711,7 @@ def table(result: dict) -> str:
         if silent:
             remarks.append("not stated: " + ", ".join(silent))
         if row["approximate"] and any(c["minutes"] is not None for c in row["commutes"]):
-            remarks.append("no street address in the ad, so commutes are approximate")
+            remarks.append(row["approximate_reason"].rstrip("."))
         for words, status in (("no trip found for ", "no_trip"), ("not timed for ", "unknown")):
             who = [c["name"] for c in row["commutes"] if c["status"] == status]
             if who:

@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 
 from .picks import code_of
 from .ranking import limit_band, score_all
-from .search import LISTING_FLAGS, listing_flags
+from .search import APPROXIMATE, LISTING_FLAGS, listing_flags
 
 
 def _currency_symbol(code: str) -> str:
@@ -30,7 +30,7 @@ def _link(url: Any, text: str) -> str:
     return f'<a href="{escape(str(url))}" target="_blank" rel="noopener noreferrer">{escape(text)}</a>'
 
 
-def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate: bool = False) -> str:
+def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate: str | None = None) -> str:
     trips, bad = [], []
     for person in (commute or {}).get("people") or []:
         name = labels.get(str(person.get("person_id")), "Someone")
@@ -117,7 +117,7 @@ def render_share_html(
                 copies.append(_link(copy["url"], label))
             extra.append(f'<p class="meta">Also on {", ".join(copies)}</p>')
         if item["approximate"]:
-            extra.append('<p class="meta">The ad gives no street address, so the commutes are approximate.</p>')
+            extra.append(f'<p class="meta">{escape(APPROXIMATE[item["approximate"]])}</p>')
         unsaid = [{"bathrooms": "baths", "pets": "pet policy", "sqft": "size", "available_date": "move-in date"}.get(f, f)
                   for f in item["needs_check"] if f not in ("commute", "income_restricted")]
         doubts = [LISTING_FLAGS[tag] for tag in listing_flags(row)] + (["Ad doesn’t give the " + " or ".join(unsaid)] if unsaid else [])

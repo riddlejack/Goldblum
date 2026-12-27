@@ -206,7 +206,7 @@ def test_find_command_keeps_json_clean_and_never_opens_the_app(tmp_path, world, 
     base = ["--workspace", str(tmp_path / "s"), "find"]
     assert cli.main([*base, "Austin, TX", "--beds", "3", "--budget", "1100", "--work", ASK["work"][0], "--json"]) == 0
     out = capsys.readouterr()
-    assert json.loads(out.out)["counts"]["homes"] == 3 and "[3/6] Collecting homes" in out.err
+    assert json.loads(out.out)["counts"]["homes"] == 3 and "[3/7] Collecting apartments" in out.err
     assert cli.main([*base, "--no-open"]) == 0
     assert "Top 2 of 2" in capsys.readouterr().out
     assert cli.main(["--workspace", str(tmp_path / "t"), "find", "--json"]) == 1
@@ -275,7 +275,7 @@ def test_the_interface_can_start_a_search_and_follow_it(server, world, monkeypat
             break
         time.sleep(0.02)
     assert status["error"] is None and status["result"]["counts"]["passing"] == 2
-    assert [s["status"] for s in status["stages"]] == ["done", "done", "warning", "done", "done", "done"]
+    assert [s["status"] for s in status["stages"]] == ["done", "done", "warning", "done", "done", "skipped", "done"]
     post(server + "/api/find", {"city": "Denver"})  # The lock is free again; the refusal arrives through the status.
     for _ in range(200):
         status = json.load(urlopen(server + "/api/find/status"))
@@ -568,7 +568,72 @@ def test_someone_who_works_from_home_keeps_their_name(tmp_path, world):
 @pytest.mark.parametrize("place, match, label", [
     ("500 W 2nd St", "500 W 2ND ST, AUSTIN, TX", "500 W 2ND ST, AUSTIN, TX"),
     ("UT Austin", "Allandale, Austin", "UT Austin (the map calls this spot Allandale)"),
-    ("Texas State Capitol", "Texas State Capitol, 1100, Congress Avenue", "Texas State Capitol, 1100, Congress Avenue"),
+    ("Texas State Capitol", "Texas State Capitol, 1100, Congress Avenue, Downtown, Austin", "Texas State Capitol, 1100 Congress Avenue"),
+    ("University of Texas at Austin", "University of Texas at Austin, 1, Allandale, Austin, Travis County", "University of Texas at Austin"),
 ])
 def test_a_place_keeps_the_name_it_was_given(place, match, label):
     assert find.match_label(place, match, "Austin, TX") == label
+
+
+AD = """<html><head><meta property="og:image" content="https://images.craigslist.org/00A0A_first_0CI0t2_600x450.jpg"></head><body>
+<span id="titletextonly">Two bed</span><div id="map" data-latitude="30.30" data-longitude="-97.74" data-accuracy="{accuracy}"></div>
+<div class="mapaddress">{address}</div><p class="mapaddress"><small>(<a href="https://maps.google.com/">google map</a>)</small></p>
+<a class="thumb" href="https://images.craigslist.org/00B0B_second_0CI0t2_600x450.jpg"></a></body></html>"""
+
+
+@pytest.fixture
+def craigslist(tmp_path, world, monkeypatch):
+    """The world's one working source is Craigslist, whose results give no address, and its ads can be opened."""
+    from housing import collectors, recheck
+    site = {"opened": [], "pages": {}, "pauses": []}
+    world["homes"][:] = [{"id": key, "title": f"Home {key}", "address": "Austin, TX", "rent": rent, "bedrooms": 3, "bathrooms": 2, "lat": lat, "lon": -97.74,
+                          "url": f"https://austin.craigslist.org/{key}.html"} for key, rent, lat in (("one", 2700, 30.30), ("two", 2800, 30.31), ("far", 2500, 30.45), ("dear", 3600, 30.30))]
+    sources = [{"id": "fake", "name": "Craigslist Austin", "adapter": "craigslist", "url": "https://www.craigslist.org/x", "enabled": True, "catalog_source": True,
+                "permission_note": "test", "max_pages": 1, "max_listings": 50, "search": {}}]
+    monkeypatch.setattr("housing.sources.default_sources", lambda city, search=None: json.loads(json.dumps(sources)))
+    monkeypatch.setattr(collectors, "_sleep", site["pauses"].append)
+    monkeypatch.setattr(collectors, "_robots_permission", lambda *a: (True, "", 0, 0.0))
+
+    def fetch(url, timeout, **_):
+        key = url.rsplit("/", 1)[1].removesuffix(".html")
+        site["opened"].append(key)
+        status, body = site["pages"].get(key, (200, AD.format(accuracy=22, address="78702")))
+        return collectors._Fetch(status, url, body.encode(), "text/html", "")
+
+    monkeypatch.setattr(collectors, "_fetch_url", fetch)
+    site["store"], site["pause"] = Store(tmp_path), recheck.AD_PAUSE
+    return site
+
+
+def test_craigslist_ads_that_fit_are_opened_once_for_their_photo_and_address(craigslist):
+    store = craigslist["store"]
+    craigslist["pages"]["two"] = (200, AD.format(accuracy=10, address="5210 Invented Drive"))
+    top = {r["id"]: r for r in find.run_find(store, ASK)["top"]}
+    assert sorted(craigslist["opened"]) == ["one", "two"]  # Never one that is ruled out.
+    assert craigslist["pauses"] and min(craigslist["pauses"]) >= craigslist["pause"]
+    rows = {row["id"]: row for row in store.listings()}
+    assert rows["fake:two"]["address"] == "5210 Invented Drive, Austin, TX" and rows["fake:one"]["address"] == "Austin, TX 78702"
+    assert rows["fake:two"]["photo_url"] == "https://images.craigslist.org/00A0A_first_0CI0t2_600x450.jpg"
+    assert list(top) == ["fake:two", "fake:one"] and [r["approximate"] for r in top.values()] == [False, True]
+    assert "gives no street address" in top["fake:one"]["approximate_reason"]
+    find.run_find(store, {})
+    assert len(craigslist["opened"]) == 2 and store.listings() == [*rows.values()]  # A new sighting doesn't hide what the ad said.
+    assert {row["change"]["kind"] for row in store.review_listings()} == {"new"}
+
+
+def test_reading_ads_stops_at_the_first_refusal(craigslist):
+    craigslist["pages"].update(one=(403, "no"), two=(403, "no"))
+    result = find.run_find(craigslist["store"], ASK)
+    assert len(craigslist["opened"]) == 1 and any("Craigslist refused (HTTP 403)" in p for p in result["problems"])
+    assert result["counts"]["passing"] == 2 and "search results don’t show a street address" in result["top"][0]["approximate_reason"]
+
+
+def test_an_ad_that_is_gone_leaves_the_list(craigslist):
+    craigslist["pages"]["one"] = (410, "")
+    assert [r["id"] for r in find.run_find(craigslist["store"], ASK)["top"]] == ["fake:two"]
+
+
+def test_a_pin_far_from_its_address_is_still_approximate(craigslist):
+    craigslist["pages"]["one"] = (200, AD.format(accuracy=22, address="12 Invented Drive"))
+    find.run_find(craigslist["store"], ASK)
+    assert {s["listing_id"]: s["approximate"] for s in cli.state(craigslist["store"])["scored"]}["fake:one"] == "loose_pin"

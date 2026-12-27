@@ -851,10 +851,11 @@ textarea.input { height: auto; }
 
 /* a wide list says where it is beside the name, which saves a line on every card */
 @container cards (min-width: 860px) {
-  .home-main { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
-  .home-main > * { grid-column: 1 / -1; }
-  .home-main > .home-name { grid-column: 1; padding-right: 0; }
-  .home-main > .home-where { grid-column: 2; }
+  /* the address sits beside the name when both fit on the line, and under it when they don't */
+  .home-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
+  .home-main > * { flex: 0 0 100%; }
+  .home-main > .home-name { flex: 0 1 auto; max-width: calc(100% - 94px); padding-right: 0; }
+  .home-main > .home-where { flex: 0 1 auto; }
 }
 
 /* ---------------------------------------------------------------- Narrower windows */

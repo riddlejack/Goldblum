@@ -360,7 +360,7 @@ def collect(store, only=None, progress=None):
         site = ".".join((urlsplit(str(source.get("url") or "")).hostname or source["adapter"]).split(".")[-2:])
         by_site.setdefault(site, []).append(source)
     done = {}
-    latest = {row["id"]: row for row in store.listings()} if chosen else {}
+    latest = {row["id"]: row for row in store.listings(ad_pages=False)} if chosen else {}
 
     def record(source, result):
         rows = result.get("listings", [])

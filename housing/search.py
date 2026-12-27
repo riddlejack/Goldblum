@@ -126,12 +126,28 @@ def names_a_street(address) -> bool:
     return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
 
 
-def approximate(row: dict) -> bool:
-    """Whether a home's pin stands for its whole area, as on an ad that gives no street address.
+# Craigslist says how closely it placed an ad's pin. On four Austin ads read on December 26, 2026, the two with a street
+# address said 5 and 10, and the two with only a postcode said 22 and shared one pin.
+LOOSE_PIN = 20
 
-    Craigslist does this. Its ads carry a pin all the same, and commutes from it look as exact as any other.
+# Why a commute is only roughly right, and what to do about it.
+APPROXIMATE = {
+    "unopened": "The search results don’t show a street address, so commutes are approximate. The ad may give one.",
+    "no_address": "The ad gives no street address, so commutes are approximate. Ask for it.",
+    "loose_pin": "The ad’s map pin is only near its address, so commutes are approximate.",
+}
+
+
+def approximate(row: dict) -> str | None:
+    """Why a home's pin may stand for its whole area, as a key of APPROXIMATE, or None when it marks the address.
+
+    Craigslist places every ad, so commutes from an area's shared pin look as exact as any other.
     """
-    return row.get("lat") is not None and not names_a_street(row.get("address"))
+    if row.get("lat") is None:
+        return None
+    if not names_a_street(row.get("address")):
+        return "no_address" if row.get("ad_opened") else "unopened"
+    return "loose_pin" if (row.get("pin_accuracy") or 0) >= LOOSE_PIN else None
 
 
 def validate_search(search):
