@@ -97,7 +97,7 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     store, lines = Store(tmp_path), []
     result = find.run_find(store, ASK, lambda stage, status, message: lines.append((stage, status, message)))
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
-    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "untimed": 0, "income_restricted": 0}
+    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "to_check": 0, "untimed": 0, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
     assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed"}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
@@ -356,7 +356,7 @@ def test_income_limited_homes_come_after_open_ones_unless_asked_for(tmp_path, wo
     assert order(income_restricted="include")[0][0] == "fake:limited"
     assert load_config(tmp_path)["search"]["income_restricted"] == "include"
     ids, result = order(income_restricted="exclude")
-    assert "fake:limited" not in ids and result["counts"]["passing"] == 2
+    assert "fake:limited" not in ids and (result["counts"]["passing"], result["counts"]["to_check"]) == (1, 1)  # The room gives no rent.
     cli.setup(store, "Austin, TX", {"min_bedrooms": 3})  # The app's form does not send the choice.
     assert load_config(tmp_path)["search"]["income_restricted"] == "exclude"
     with pytest.raises(ValueError, match="include, flag or exclude"):
@@ -396,12 +396,12 @@ def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
     router["minutes"] = {"transit": None, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
-    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "untimed": 3}
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "to_check": 0, "untimed": 3}
     assert "did not answer for 3 homes" in value["commute_problem"]
     router["minutes"] = {"transit": 22.0, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
-    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "untimed": 0} and value["commute_problem"] is None
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "to_check": 0, "untimed": 0} and value["commute_problem"] is None
     cli.route(store, only_new=True)
     assert router["asked"] == [3, 3]  # Nothing is asked twice once it is known.
 
@@ -536,3 +536,39 @@ def test_the_plug_in_and_the_package_carry_one_version():
     assert plugin["version"] == housing.__version__
     skill = (root / "skills/apartments/SKILL.md").read_text()
     assert skill.startswith("---\nname: apartments\n")
+
+
+def test_every_count_is_the_same_number(tmp_path, world):
+    world["homes"].append({"id": "norent", "title": "Quiet Place", "address": "Austin, TX", "bedrooms": 3, "bathrooms": 2, "lat": 30.31, "lon": -97.74})
+    store = Store(tmp_path)
+    counts = find.run_find(store, ASK)["counts"]
+    value, search = cli.state(store), cli.doctor(tmp_path)["search"]
+    assert (counts["passing"], counts["to_check"]) == (2, 1)
+    assert (search["passing"], search["to_check"], search["homes"]) == (2, 1, 4)
+    assert (value["search_summary"]["matching"], value["search_summary"]["to_check"]) == (2, 1)
+
+
+def test_an_ad_that_gives_only_an_area_is_marked_and_ranks_after_real_addresses(tmp_path, world):
+    world["homes"][:] = [{**HOMES[0], "id": "area", "address": "Austin, TX", "rent": 1500}, dict(HOMES[0])]
+    result = find.run_find(Store(tmp_path), ASK)
+    assert [(r["id"], r["approximate"], r["passes"]) for r in result["top"]] == [("fake:near", False, True), ("fake:area", True, True)]
+    assert "commutes are approximate" in find.table(result)
+
+
+def test_someone_who_works_from_home_keeps_their_name(tmp_path, world):
+    store = Store(tmp_path)
+    find.run_find(store, {**ASK, "people": None, "budget": 1000, "work": ["Jo: works from home", "Alex: 500 W 2nd St, 35 min"]}, prepare=True)
+    config = load_config(tmp_path)
+    assert config["at_home"] == ["Jo"] and [p["name"] for p in config["people"]] == ["Alex"] and config["search"]["residents"] >= 2
+    find.run_find(store, {"work": ["Jo: 500 W 2nd St", "Alex: home"]}, prepare=True)  # They swapped.
+    config = load_config(tmp_path)
+    assert config["at_home"] == ["Alex"] and [p["name"] for p in config["people"]] == ["Jo"]
+
+
+@pytest.mark.parametrize("place, match, label", [
+    ("500 W 2nd St", "500 W 2ND ST, AUSTIN, TX", "500 W 2ND ST, AUSTIN, TX"),
+    ("UT Austin", "Allandale, Austin", "UT Austin (the map calls this spot Allandale)"),
+    ("Texas State Capitol", "Texas State Capitol, 1100, Congress Avenue", "Texas State Capitol, 1100, Congress Avenue"),
+])
+def test_a_place_keeps_the_name_it_was_given(place, match, label):
+    assert find.match_label(place, match, "Austin, TX") == label

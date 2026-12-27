@@ -157,7 +157,7 @@ def test_a_running_search_shows_matched_workplaces_and_can_be_stopped(app, monke
     monkeypatch.setattr(find, "gather", gather)
     post(url + "/api/find", {"city": "Austin, TX", "beds": 2, "people": 2, "work": ["Alex: 500 W 2nd St, 40 min, transit or bike"]})
     status = until(url, lambda s: s["stage"] == "collect")
-    assert status["workplaces"] == [{"name": "Alex", "place": "500 W 2nd St", "matched": "500 W 2nd St, AUSTIN, TX", "cap": 40, "modes": ["transit", "bike", "walk"]}]
+    assert status["workplaces"] == [{"name": "Alex", "place": "500 W 2nd St", "matched": "500 W 2nd St, AUSTIN, TX", "lat": 30.26, "lon": -97.75, "cap": 40, "modes": ["transit", "bike", "walk"]}]
     post(url + "/api/find/stop", {})
     status = until(url, lambda s: not s["running"])
     assert status["error"].startswith("Stopped") and status["result"] is None

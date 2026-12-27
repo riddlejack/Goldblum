@@ -109,6 +109,31 @@ def income_restricted(row: dict) -> bool:
     return bool({"Income-restricted", "Waiting list"} & set(listing_flags(row)))
 
 
+_STREET_WORD = re.compile(
+    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
+    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
+
+
+def names_a_street(address) -> bool:
+    """Whether an address says where the home is, rather than only its town, area or postcode district.
+
+    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
+    """
+    text = str(address or "")
+    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
+        return True
+    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
+    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
+
+
+def approximate(row: dict) -> bool:
+    """Whether a home's pin stands for its whole area, as on an ad that gives no street address.
+
+    Craigslist does this. Its ads carry a pin all the same, and commutes from it look as exact as any other.
+    """
+    return row.get("lat") is not None and not names_a_street(row.get("address"))
+
+
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
@@ -181,14 +206,23 @@ def assess(row, search, commute_rank: dict | None = None):
             excluded.append("available_date")
     if search.get("income_restricted") == "exclude" and income_restricted(row):
         excluded.append("income_restricted")
+    elif search.get("income_restricted") != "include" and income_restricted(row):
+        unknown.append("income_restricted")  # Whether this household qualifies, or the list is open, is still to be asked.
     if commute_rank is not None:
         # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
         if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):
             excluded.append("commute")
         elif not commute_rank.get("complete"):
             unknown.append("commute")
-    # Eligible means nothing rules it out. It passes only once every commute asked for is timed as well.
-    return {"eligible": not excluded, "passes": not excluded and "commute" not in unknown, "excluded": excluded, "needs_check": unknown}
+    # Eligible means nothing rules it out. It passes only when the ad also answers every limit and every commute is timed.
+    # A missing move-in date alone doesn't hold a home back: most sites leave it off their result pages.
+    return {"eligible": not excluded, "passes": not excluded and not set(unknown) - {"available_date"},
+            "excluded": excluded, "needs_check": unknown}
+
+
+def might_fit(verdict: dict) -> bool:
+    """Every commute is within its limit, but the ad leaves out something else that a limit needs."""
+    return bool(verdict["eligible"]) and not verdict["passes"] and "commute" not in verdict["needs_check"]
 
 
 def summarize(rows, search, rankings: list[dict] | None = None):
@@ -209,7 +243,8 @@ def summarize(rows, search, rankings: list[dict] | None = None):
     return {
         "total": len(rows),
         "matching": sum(v["passes"] for v in values),
-        "untimed": sum(v["eligible"] and not v["passes"] for v in values),
+        "to_check": sum(might_fit(v) for v in values),
+        "untimed": sum(v["eligible"] and "commute" in v["needs_check"] for v in values),
         "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
         "excluded": sum(not v["eligible"] for v in values),
         "sieve": {

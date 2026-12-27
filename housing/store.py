@@ -463,6 +463,8 @@ class Store:
             "pipeline_stages": pipeline_counts,
             "recent_runs": runs,
             "runs": runs,
+            # Sites that had more ads than one search reads, so the list is not everything they carry.
+            "stopped_early": sorted(source for source, details in latest if json.loads(details or "{}").get("stopped_early")),
             # Ads each site showed last time that were far outside the limits, so they were counted and not saved.
             "not_saved": {source: n for source, details in latest
                           if (n := (json.loads(details or "{}").get("coverage") or {}).get("filtered_known_mismatches"))},
@@ -644,7 +646,7 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Four kinds of evidence count, strongest first:
+    Five kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
@@ -655,8 +657,11 @@ def duplicate_groups(rows):
 
     4. The same site carrying one home several times: exactly the same pin, equal bedrooms and nearly equal rents (see
        adverts.near_rent), with nothing (unit, floor, house number, size, baths) that differs.
+    5. The same street address on two sites, where one advertises the building's homes of one size and the other does the
+       same or names no unit. Bedrooms are equal, baths agree and rents are within 20%, or one gives none.
 
-    For 2 and 3 the match has to be the only candidate on that site, and 3 also skips buildings with several homes. Floorplans never group, and whole buildings only by 4.
+    For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
+    Floorplans group only by 5, and whole buildings only by 4.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -716,6 +721,20 @@ def duplicate_groups(rows):
                 if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
                     continue
                 if _same_place(a, b):
+                    edges.append((i, j))
+
+    # One size of home in a building, advertised as a floorplan. Two sites often spell the building's name differently.
+    plans: dict = {}
+    for i, home in enumerate(facts):
+        if home["street"] and home["bedrooms"] is not None and not home["unit"] and home["grain"] != "property":
+            plans.setdefault((home["street"], home["bedrooms"]), []).append(i)
+    for members in plans.values():
+        for x, i in enumerate(members):
+            for j in members[x + 1:]:
+                a, b = facts[i], facts[j]
+                if a["source"] == b["source"] or "floorplan" not in (a["grain"], b["grain"]):
+                    continue
+                if _rent_within(a, b, 0.20) is not False and _within(a["bathrooms"], b["bathrooms"], 0) is not False and _same_place(a, b):
                     edges.append((i, j))
 
     # Listings without a street address, matched on their pin and an otherwise identical set of facts.

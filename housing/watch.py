@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from . import __version__, cli
 from .config import load_config
-from .find import _plural, gather, home_rows, not_timed_yet, repost_key, tally
+from .find import _plural, gather, home_rows, might_fit_too, not_timed_yet, repost_key, tally
 from .ranking import _fmt_money
 from .store import now
 
@@ -54,11 +54,11 @@ def describe_home(event: dict) -> str:
         facts.append(f"{figure(home['bedrooms'])} bed" + (f" / {figure(home['bathrooms'])} bath" if home["bathrooms"] is not None else ""))
     lines = [("Price drop: " if event["kind"] == "price_drop" else "New: ") + " ".join(str((home["address"] if cli.names_a_street(home["address"]) else home["title"] or home["address"]) or "Apartment").split())[:160],
              ", ".join(facts)]
-    trips = [f"{c['name']} {c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
+    trips = [f"{c['name']} {'about ' if home['approximate'] else ''}{c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
     if trips:
         lines.append(", ".join(trips))
     if home["unknown"]:
-        lines.append("Ask about: " + ", ".join(x.replace("_", " ") for x in home["unknown"]))
+        lines.append("Ask about: " + ", ".join("income limits or a waiting list" if x == "income_restricted" else x.replace("_", " ") for x in home["unknown"]))
     if home["url"]:
         lines.append(home["url"])
     return "\n".join(lines)
@@ -150,11 +150,13 @@ def _write(path, value) -> None:
 
 
 def verdict(home: dict) -> bool | None:
-    """True if the home passes every limit, False if it breaks one, None while a deciding fact is missing."""
+    """True if the home is worth a message, False if it breaks a limit, None while a deciding fact is missing.
+
+    A missing bathroom count or pet policy doesn't hold a message back, and the message says what the ad leaves out."""
     if home["over_limits"] or home["ruled_out"]:
         return False
     unknown = set(home["unknown"])
-    if home["rent_each"] is None or not home["passes"] or "bedrooms" in unknown:
+    if home["rent_each"] is None or home["untimed"] or "bedrooms" in unknown:
         return None
     return True
 
@@ -238,7 +240,9 @@ def check(store, notify: str | None, say) -> dict:
         memory["started_at"] = now()
     _write(path, memory)
     counts = tally(homes)
-    summary = f"{counts['passing']:,} of {_plural(counts['homes'], 'home')} pass every limit"
+    summary = f"{counts['passing']:,} of {_plural(counts['homes'], 'home')} fit every limit"
+    if counts["to_check"]:
+        summary += f", {might_fit_too(counts['to_check'])}"
     if counts["untimed"]:
         summary += f", {not_timed_yet(counts['untimed'])}"
     if first:

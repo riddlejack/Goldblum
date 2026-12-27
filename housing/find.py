@@ -14,7 +14,7 @@ from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import _fmt_money
 from .reach import API, USER_AGENT, commute_date
-from .search import LISTING_FLAGS, income_restricted, listing_flags
+from .search import LISTING_FLAGS, income_restricted, listing_flags, might_fit
 
 STAGES = (
     ("brief", "Your search"),
@@ -69,11 +69,19 @@ def _modes(text: str) -> list[str] | None:
     return modes + ["walk"] if "transit" in modes and "walk" not in modes else modes
 
 
+_AT_HOME = re.compile(r"(?:(?:works?|working|studies|studying)\s+)?(?:(?:from|at)\s+)?home|remote(?:ly)?|wfh|no (?:commute|workplace)", re.I)
+
+
 def parse_work(text: str) -> dict:
-    """Read "Alex: 500 W 2nd St, 35 min, transit" into a name, place, limit and modes."""
+    """Read "Alex: 500 W 2nd St, 35 min, transit" into a name, place, limit and modes.
+
+    "Jo: works from home" names someone who shares the rent and has no commute, so their place is None.
+    """
     raw = " ".join(str(text or "").split())
     named = re.match(r"^([^:,]{1,40}):\s*(.+)$", raw)
     name, rest = (named.group(1).strip(), named.group(2)) if named else (None, raw)
+    if name and _AT_HOME.fullmatch(rest.strip(" .")):
+        return {"name": name, "place": None, "minutes": None, "modes": None, "days": None}
     parts = [p.strip() for p in rest.split(",") if p.strip()]
     minutes = modes = days = None
     while len(parts) > 1:
@@ -125,6 +133,18 @@ def _public_routing(config: dict) -> bool:
     return routing.get("engine", "transitous") == "transitous" and not routing.get("network_dir")
 
 
+_PLAIN_WORDS = {"the", "of", "at", "and", "in", "on", "st", "street", "ave", "avenue", "rd", "road", "north", "south", "east", "west"}
+
+
+def match_label(place: str, match: str, city: str) -> str:
+    """What to show for a place that was found. A map service may name only the area around it, such as "Allandale" for
+    a campus, so a match that shares no word with what was typed is shown beside it and not in its place."""
+    words = lambda text: set(re.findall(r"[^\W_]+", text.casefold())) - _PLAIN_WORDS  # noqa: E731
+    if words(place) & words(match) - words(city):
+        return match
+    return f"{place} (the map calls this spot {match.split(',')[0].strip()})"
+
+
 def locate(place: str, store, config: dict) -> dict:
     """Match a workplace near the search city. Raises ValueError with advice when nothing fits."""
     from .geocode import geocode_any
@@ -149,7 +169,7 @@ def locate(place: str, store, config: dict) -> dict:
             continue
         for match in found.get("matches", []):
             if near(match):
-                return {"lat": match["lat"], "lon": match["lon"], "matched": match["address"], "provider": found.get("provider", "")}
+                return {"lat": match["lat"], "lon": match["lon"], "matched": match_label(place, match["address"], city), "provider": found.get("provider", "")}
             far = far or match["address"]
     if center and _public_routing(config):  # Better at campus and company names than the address services.
         for item in _transitous("geocode", text=place, place=f"{center[0]},{center[1]}", placeBias=3):
@@ -160,7 +180,7 @@ def locate(place: str, store, config: dict) -> dict:
             areas = [a.get("name") for a in item.get("areas") or [] if isinstance(a, dict) and a.get("default")]
             if near(match):
                 label = ", ".join(str(x) for x in [item.get("name"), *areas] if x)
-                return {**match, "matched": label, "provider": "Transitous / OpenStreetMap"}
+                return {**match, "matched": match_label(place, label, city), "provider": "Transitous / OpenStreetMap"}
     advice = "Use a full street address or lat,lon (right-click the spot in any online map to copy it)."
     if far:
         raise ValueError(f'"{place}" only matched somewhere far from {city}: {far}. {advice}')
@@ -258,7 +278,7 @@ def save_brief(store, ask: dict) -> tuple[dict, list[str]]:
     if ask.get("income_restricted"):
         search["income_restricted"] = str(ask["income_restricted"])
     workers = ask.get("work") or []
-    named = {str(p.get("name") or p["id"]).lower() for p in config.get("people", [])} | {(w["name"] or "").lower() for w in workers}
+    named = {str(p.get("name") or p["id"]).lower() for p in config.get("people", [])} | {n.lower() for n in config.get("at_home") or []} | {(w["name"] or "").lower() for w in workers}
     had = search.get("residents")
     if ask.get("people") not in (None, ""):
         search["residents"] = int(_number(ask["people"], "People"))
@@ -356,7 +376,8 @@ def home_rows(value: dict) -> list[dict]:
         over, unknown = list(scored.get("excluded") or []), list(scored.get("needs_check") or [])
         rows.append({
             "id": listing["id"], "rank": scored.get("rank"), "score": scored.get("score"), "passes": bool(scored.get("passes")),
-            "untimed": bool(scored.get("eligible")) and not scored.get("passes"),
+            "untimed": bool(scored.get("eligible")) and "commute" in unknown, "to_check": might_fit(scored),
+            "approximate": bool(scored.get("approximate")),
             "title": listing.get("title"), "address": listing.get("address"), "url": listing.get("url"), "source": listing.get("source"),
             "currency": config.get("currency", "USD"), "rent_each": scored.get("cost_per_person"),
             "rent_total": scored.get("effective_monthly_cost"),
@@ -371,9 +392,7 @@ def home_rows(value: dict) -> list[dict]:
             "reasons": list(scored.get("reasons") or []), "warnings": list(scored.get("warnings") or []),
             "also_on": [{"id": c.get("listing_id"), "source": c.get("source"), "url": c.get("url")} for c in scored.get("also_on") or []],
             "copy_of": scored["group_lead"] if scored.get("group_lead") not in (None, scored["listing_id"]) else None,
-            "ruled_out": (listing.get("annotation") or {}).get("status") == "rejected"
-                         or (listing.get("pipeline") or {}).get("stage") == "dropped"
-                         or (listing.get("pipeline") or {}).get("live_status") == "unavailable",
+            "ruled_out": cli.off_the_list(listing),
         })
     return rows
 
@@ -382,11 +401,16 @@ def tally(rows: list[dict]) -> dict:
     """The counts that find, watch and the app all report. One home on two sites counts once."""
     homes = [r for r in rows if not r["copy_of"]]
     return {"homes": len(homes), "passing": sum(r["passes"] and not r["ruled_out"] for r in homes),
+            "to_check": sum(r["to_check"] and not r["ruled_out"] for r in homes),
             "untimed": sum(r["untimed"] and not r["ruled_out"] for r in homes)}
 
 
 def not_timed_yet(count: int) -> str:
     return f"{count:,} more {'has' if count == 1 else 'have'} no commute time yet"
+
+
+def might_fit_too(count: int) -> str:
+    return f"{count:,} more might, but the ad leaves something out"
 
 
 def repost_key(home: dict) -> str | None:
@@ -502,6 +526,14 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     for note in notes:
         progress("brief", "note", note)
 
+    # People with no commute keep their names, so the form shows everyone who was mentioned.
+    placed = {(w["name"] or "").lower() for w in ask["work"] if w["place"]}
+    staying = [w["name"] for w in ask["work"] if not w["place"]]
+    at_home = {name.lower(): name for name in [*(config.get("at_home") or []), *staying] if name.lower() not in placed}
+    config["at_home"] = list(at_home.values())
+    config["people"] = [p for p in config.get("people", []) if str(p.get("name") or p["id"]).lower() not in {name.lower() for name in staying}]
+    ask["work"] = [w for w in ask["work"] if w["place"]]
+
     matched = []
     for item in ask["work"]:
         progress("workplaces", "running", f"Finding {item['place']} ...")
@@ -521,7 +553,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     if ask.get("people") in (None, "") and any(m["matched"] is None for m in matched):
         # The brief counted everyone who was named. Only people whose workplace was found share the rent.
         search = config["search"]
-        search["residents"], note = _split_between(search, had, len(config["people"]))
+        search["residents"], note = _split_between(search, had, len(config["people"]) + len(at_home))
         if ask.get("max_rent") in (None, "") and search.get("budget_per_person"):
             search["max_rent"] = search["budget_per_person"] * search["residents"]
         progress("workplaces", "note", describe_brief(config))
@@ -558,13 +590,14 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     rows = home_rows(value)
     homes = [r for r in rows if not r["copy_of"]]  # One home on two sites counts once.
     passing = [r for r in homes if r["passes"] and not r["ruled_out"]]
-    untimed = tally(rows)["untimed"]
-    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} pass every known limit" + (f"; {not_timed_yet(untimed)}" if untimed else ""))
+    counts = tally(rows)
+    untimed = counts["untimed"]
+    progress("rank", "done", f"{len(passing)} of {_plural(len(homes), 'home')} fit every limit" + (f"; {might_fit_too(counts['to_check'])}" if counts["to_check"] else "") + (f"; {not_timed_yet(untimed)}" if untimed else ""))
     top, shown = [], set()
-    after = config["search"].get("income_restricted") != "include"
-    passing.sort(key=lambda r: (ROOM_TAG in r["flags"], after and r["income_restricted"]))  # Whole homes open to everybody first.
+    to_check = [r for r in homes if r["to_check"] and not r["ruled_out"]]
+    to_check.sort(key=lambda r: (ROOM_TAG in r["flags"], r["income_restricted"]))  # Whole homes open to everybody first.
     waiting = [r for r in homes if r["untimed"] and not r["ruled_out"]]
-    for row in passing + waiting if passing else [r for r in homes if not r["ruled_out"]]:
+    for row in passing + to_check + waiting if passing or to_check else [r for r in homes if not r["ruled_out"]]:
         key = repost_key(row)
         if len(top) < 10 and (key is None or key not in shown):
             top.append(row)
@@ -573,8 +606,8 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
         "workspace": str(store.workspace), "city": config["city"], "currency": config["currency"], "search": config["search"],
         "status": "empty" if not rows else "partial" if problems else "ok",
         "workplaces": matched, "problems": problems, "notes": notes,
-        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing), "untimed": untimed,
-                   "income_restricted": sum(r["income_restricted"] for r in passing)},
+        "counts": {"homes": len(homes), "new": len([r for r in homes if r["id"] not in before]), "passing": len(passing), "to_check": counts["to_check"], "untimed": untimed,
+                   "income_restricted": sum(r["income_restricted"] for r in passing + to_check)},
         "top": top,
     }
 
@@ -613,11 +646,12 @@ def table(result: dict) -> str:
     letters = {"transit": "t", "bike": "b", "walk": "w", "drive": "d"}
     widths = [max(6, min(10, len(n))) for n in names]
     several = (result["search"].get("residents") or 1) > 1
-    shown = sum(r["passes"] for r in rows)
-    lines = [f"Top {shown} of {_plural(result['counts']['passing'], 'home')} that pass every known limit"
-             + (f", then {len(rows) - shown} with no commute time yet" if len(rows) > shown else "") if shown
-             else "No home is known to pass every limit. These come closest:" if result["counts"]["untimed"]
-             else "No home passes every limit. These come closest:", ""]
+    shown, checking, untimed = (sum(bool(r[key]) for r in rows) for key in ("passes", "to_check", "untimed"))
+    lines = [f"Top {shown} of {_plural(result['counts']['passing'], 'home')} that fit every limit"
+             + (f", then {checking} that might" if checking else "") + (f", then {untimed} with no commute time yet" if untimed else "") if shown
+             else f"No home is known to fit every limit. {_plural(result['counts']['to_check'], 'home')} might, once you check what the ad leaves out:" if checking
+             else "No home is known to fit every limit. These come closest:" if result["counts"]["untimed"]
+             else "No home fits every limit. These come closest:", ""]
     head = f"{'#':>2}  {'score':>5}  {'each' if several else 'rent':>7}  {'bd/ba':<7}" + "".join(f"  {_clip(n, w):>{w}}" for n, w in zip(names, widths)) + "  home"
     lines += [head, "-" * min(96, max(78, len(head) + 18))]
     room = max(24, 96 - len(head) + 4)
@@ -637,9 +671,11 @@ def table(result: dict) -> str:
         remarks = [LISTING_FLAGS[flag] for flag in row["flags"]]
         if row["over_limits"]:
             remarks.append("over your limit on " + ", ".join(x.replace("_", " ") for x in row["over_limits"]))
-        silent = [x.replace("_", " ") for x in row["unknown"] if x != "commute"]
+        silent = [x.replace("_", " ") for x in row["unknown"] if x not in ("commute", "income_restricted")]
         if silent:
             remarks.append("not stated: " + ", ".join(silent))
+        if row["approximate"] and any(c["minutes"] is not None for c in row["commutes"]):
+            remarks.append("no street address in the ad, so commutes are approximate")
         for words, status in (("no trip found for ", "no_trip"), ("not timed for ", "unknown")):
             who = [c["name"] for c in row["commutes"] if c["status"] == status]
             if who:
@@ -651,7 +687,7 @@ def table(result: dict) -> str:
                       "They are in the app, below the timed ones."]
     held = result["counts"].get("income_restricted", 0) - sum(r["income_restricted"] for r in rows)
     if held > 0:
-        lines += ["", f"{_plural(held, 'more home')} within your limits {'has' if held == 1 else 'have'} income limits or a waiting list. "
+        lines += ["", f"{_plural(held, 'more home')} that might fit {'has' if held == 1 else 'have'} income limits or a waiting list. "
                       "If you might qualify, add --income-restricted include."]
     if names and any(c["minutes"] is not None for r in rows for c in r["commutes"]):
         lines += ["", "Minutes are each person's slower direction: t transit, b bike, w walk, d drive, * a mix, ! over their limit."]

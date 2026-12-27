@@ -193,6 +193,17 @@ def test_unit_missing_on_one_site_groups_only_when_unambiguous():
     assert ids(named, {**bare, "grain": "floorplan"}) == []
 
 
+def test_one_building_on_two_sites_is_one_home_per_size():
+    street = "1200 Invented Ln, Austin, TX"
+    one = home("rentable:1", address=street, title="Mesh", grain="floorplan", bathrooms=None)
+    two = home("aptlist:2", address="1200 Invented Lane, Austin, TX 78757", title="Mesh Apartments", grain="floorplan")
+    assert ids(one, two) == [["aptlist:2", "rentable:1"]]
+    assert ids(one, {**two, "rent": None}) == [["aptlist:2", "rentable:1"]]
+    assert ids(one, {**two, "grain": "unit", "title": street, "unit": None}) == [["aptlist:2", "rentable:1"]]
+    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204"}, {"source": "rentable"}):
+        assert ids(one, {**two, **other}) == []
+
+
 def test_look_alikes_stay_separate():
     a = home("zil:1", address="100 Park Ave, Springfield", unit="2A", grain="unit")
     assert ids(a, {**a, "id": "cl:2", "source": "cl", "address": "100 Park Ave S, Springfield"}) == []

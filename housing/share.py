@@ -12,6 +12,7 @@ from urllib.parse import quote_plus
 
 from .picks import code_of
 from .ranking import limit_band, score_all
+from .search import LISTING_FLAGS, listing_flags
 
 
 def _currency_symbol(code: str) -> str:
@@ -29,7 +30,7 @@ def _link(url: Any, text: str) -> str:
     return f'<a href="{escape(str(url))}" target="_blank" rel="noopener noreferrer">{escape(text)}</a>'
 
 
-def _commute(commute: dict[str, Any] | None, labels: dict[str, str]) -> str:
+def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate: bool = False) -> str:
     trips, bad = [], []
     for person in (commute or {}).get("people") or []:
         name = labels.get(str(person.get("person_id")), "Someone")
@@ -39,7 +40,7 @@ def _commute(commute: dict[str, Any] | None, labels: dict[str, str]) -> str:
             continue
         band = limit_band(worst, limit) or "under"
         limit_words = f", limit {limit:g}" if band != "under" else ""
-        trips.append(f'<span data-band="{band}">{escape(name)} <b>{round(worst)} min</b>{limit_words}</span>')
+        trips.append(f'<span data-band="{band}">{escape(name)} {"about " if approximate else ""}<b>{round(worst)} min</b>{limit_words}</span>')
         slow = person.get("bad_day_leg_minutes")
         if slow is not None and limit is not None and worst <= limit < round(slow):  # a trip that only sometimes breaks the limit
             bad.append(f"{escape(name)} {round(slow)}")
@@ -115,6 +116,13 @@ def render_share_html(
                 label = str(sites.get(copy["source"]) or copy["source"] or "another site") + (f" {money(rent)}" if rent is not None else "")
                 copies.append(_link(copy["url"], label))
             extra.append(f'<p class="meta">Also on {", ".join(copies)}</p>')
+        if item["approximate"]:
+            extra.append('<p class="meta">The ad gives no street address, so the commutes are approximate.</p>')
+        unsaid = [{"bathrooms": "baths", "pets": "pet policy", "sqft": "size", "available_date": "move-in date"}.get(f, f)
+                  for f in item["needs_check"] if f not in ("commute", "income_restricted")]
+        doubts = [LISTING_FLAGS[tag] for tag in listing_flags(row)] + (["Ad doesn’t give the " + " or ".join(unsaid)] if unsaid else [])
+        if doubts:
+            extra.append(f'<p class="warn">{escape(". ".join(doubts))}</p>')
         if item["price_flag"]:
             extra.append(f'<p class="warn">{escape(item["price_flag"]["note"])}</p>')
         note = (row.get("annotation") or {}).get("note")
@@ -129,8 +137,8 @@ def render_share_html(
         <div class="main">
           <h2>{escape(name)}{f' <span class="hood">{escape(hood)}</span>' if hood else ""}{f' <span class="standing">{escape(standing)}</span>' if standing else ""}</h2>
           <p class="where">{where}</p>
-          <p class="facts">{facts}{" · " + _link(row.get("url"), "Open the ad") if row.get("url") else ""}</p>
-          {_commute(commutes.get(item["listing_id"]), labels)}
+          <p class="facts">{facts}{" · " + _link(row.get("url"), "Photos and the ad" if row.get("photo_url") else "Open the ad") if row.get("url") else ""}</p>
+          {_commute(commutes.get(item["listing_id"]), labels, item["approximate"])}
           {"".join(extra)}
           <p class="fans">{escape("Liked by " + ", ".join(given[code])) if given[code] else ""}</p>
         </div>

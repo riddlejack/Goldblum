@@ -76,7 +76,7 @@ class FindJob:
             if stage == "workplaces" and status in ("done", "warning"):  # Shown while the rest runs, so a wrong match is caught early.
                 people = load_config(store.workspace)["people"]
                 places = [{"name": p.get("name") or p["id"], "place": d.get("name"), "matched": d.get("matched_address"),
-                           "cap": p.get("max_minutes"), "modes": p["modes"]} for p in people for d in p["destinations"][:1]]
+                           "lat": d.get("lat"), "lon": d.get("lon"), "cap": p.get("max_minutes"), "modes": p["modes"]} for p in people for d in p["destinations"][:1]]
                 with self._guard:
                     self._status["workplaces"] = places
 

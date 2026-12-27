@@ -13,6 +13,7 @@ def home(ident, rent=1000, source="s", **extra):
             "unknown": [], "ruled_out": False, "also_on": [], "copy_of": None, "commutes": [{"name": "Alex", "minutes": 20, "mode": "bike", "cap": 30, "over": False}], **extra}
     row["passes"] = not row["over_limits"] and "commute" not in row["unknown"]
     row["untimed"] = not row["over_limits"] and not row["passes"]
+    row["to_check"], row["approximate"] = False, False
     return row
 
 

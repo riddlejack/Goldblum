@@ -1326,7 +1326,7 @@ def _coverage(rows: list[dict], *, pages_attempted: int = 0, pages_succeeded: in
 
 def _result(status: str, message: str, requests: int | None, listings: list[dict] | None = None, *,
             partial: bool = False, coverage: dict | None = None, errors: list[str] | None = None,
-            resume_url: str | None = None) -> dict:
+            resume_url: str | None = None, stopped_early: bool = False) -> dict:
     rows = listings or []
     result = {
         "status": status,
@@ -1339,6 +1339,8 @@ def _result(status: str, message: str, requests: int | None, listings: list[dict
     }
     if resume_url:
         result["resume_url"] = resume_url
+    if stopped_early:  # The site had more ads than one search is allowed to read.
+        result["stopped_early"] = True
     return result
 
 
@@ -1503,7 +1505,7 @@ def _collect_homeharvest(source: Mapping[str, object], source_id: str) -> dict:
         )
         if partial:
             message += " Result reached max_listings and may be partial."
-        return _result("success" if rows else "empty", message, None, rows, partial=partial,
+        return _result("success" if rows else "empty", message, None, rows, partial=partial, stopped_early=partial,
                        coverage=_coverage(rows, parsed=len(rows) + filtered, filtered=filtered))
     except Exception as exc:
         return _result("error", f"HomeHarvest failed: {type(exc).__name__}: {exc}", None,
@@ -1728,7 +1730,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             message += f" Partial result: {errors[-1]}"
         resume_url = next_url if partial and not listing_cap_truncated else None
         return _result(status, message, requests_made, filtered_rows, partial=partial,
-                       coverage=coverage, errors=errors, resume_url=resume_url)
+                       coverage=coverage, errors=errors, resume_url=resume_url, stopped_early=cap_partial)
     if cap_partial and not errors:
         return _result(
             "partial",

@@ -1,7 +1,7 @@
 import csv
 import io
 import pytest
-from housing.search import assess, validate_search
+from housing.search import approximate, assess, might_fit, summarize, validate_search
 from housing.store import Store, duplicate_groups, export_csv, validate_listing
 
 
@@ -9,11 +9,31 @@ def test_unknown_size_is_pending_but_known_mismatch_is_excluded():
     search = validate_search({"residents": 3, "budget_per_person": 1000, "min_bedrooms": 3, "min_sqft": 1200})
     assert search["max_rent"] == 3000
     row = {"rent": 2900, "bedrooms": 3, "sqft": None}
-    assert assess(row, search) == {"eligible": True, "passes": True, "excluded": [], "needs_check": ["sqft"]}
+    assert assess(row, search) == {"eligible": True, "passes": False, "excluded": [], "needs_check": ["sqft"]}
     row["sqft"] = 900
     assert assess(row, search)["excluded"] == ["sqft"]
     with pytest.raises(ValueError):
         validate_search({"residents": 0})
+
+
+def test_a_home_fits_only_when_the_ad_answers_every_limit():
+    search = {"max_rent": 3000, "min_bedrooms": 3, "move_in_date": "2027-02-01"}
+    row = {"id": "a", "rent": 2900, "bedrooms": 3}
+    assert assess(row, search)["passes"]  # Few result pages give a date, so a missing one is only pointed out.
+    doubtful = [{**row, "rent": None}, {**row, "bedrooms": None}, {**row, "amenities": ["Waiting list"]}, {**row, "amenities": ["Income-restricted"]}]
+    for other in doubtful:
+        verdict = assess(other, search)
+        assert verdict["eligible"] and not verdict["passes"] and might_fit(verdict)
+        assert not might_fit(assess(other, search, {"complete": False}))  # Not timed yet comes first.
+    assert assess(doubtful[2], {**search, "income_restricted": "include"})["passes"]
+    counts = summarize([row, *doubtful], search)
+    assert (counts["matching"], counts["to_check"], counts["untimed"]) == (1, 4, 0)
+
+
+def test_a_pin_without_a_street_is_approximate():
+    pin = {"lat": 30.3, "lon": -97.7}
+    assert approximate({**pin, "address": "Austin, TX"}) and approximate({**pin, "address": None})
+    assert not approximate({**pin, "address": "1200 Invented Ln, Austin, TX"}) and not approximate({"lat": None, "address": "Austin, TX"})
 
 
 def test_extended_facts_csv_roundtrip():

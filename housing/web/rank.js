@@ -159,13 +159,17 @@
       else if (base.available_on !== "now" && base.available_on > search.move_in_date) excluded.push("available_date");
     }
     if (search.income_restricted === "exclude" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) excluded.push("income_restricted");
+    else if (search.income_restricted !== "include" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) needs.push("income_restricted");
     if (ranking) {
       // A trip too long, or none at all, rules a home out even while another person's is unknown.
       if (ranking.over_cap_count > 0 || (ranking.no_trip_people || []).length) excluded.push("commute");
       else if (!ranking.complete) needs.push("commute");
     }
-    return { excluded, needs_check: needs, eligible: !excluded.length, passes: !excluded.length && !needs.includes("commute") };
+    return { excluded, needs_check: needs, eligible: !excluded.length, passes: !excluded.length && needs.every((f) => f === "available_date") };
   }
+
+  /* search.might_fit: every commute is within its limit, but the ad leaves out something else that a limit needs. */
+  const mightFit = (x) => x.eligible && !x.passes && !x.needs_check.includes("commute");
 
   function household(config, limits) {
     const search = limits || (config && config.search) || {};
@@ -230,6 +234,7 @@
       tier: !pipeline.tier || pipeline.tier === "auto" ? suggested : pipeline.tier,
       ...verdict,
       held: Boolean(base.held),
+      approximate: Boolean(base.approximate),
       available_on: base.available_on ?? null,
       effective_monthly_cost: cost,
       cost_per_person: each,
@@ -259,12 +264,15 @@
       item.commute = ranking;
       return item;
     });
-    // Homes that pass, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
-    const group = (x) => (x.passes || ((x.listing.pipeline || {}).tier || "auto") !== "auto" ? 0 : x.eligible ? 1 : 2);
+    // Homes that fit, then those that might, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
+    const chosen = (x) => ((x.listing.pipeline || {}).tier || "auto") !== "auto";
+    const group = (x) => (x.passes || chosen(x) ? 0 : mightFit(x) ? 1 : x.eligible ? 2 : 3);
+    const vague = (x) => Number(x.approximate && !chosen(x)); // an approximate commute never outranks one from an address
     out.sort((a, b) =>
       Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
       || Number(a.held) - Number(b.held)
       || group(a) - group(b)
+      || vague(a) - vague(b)
       || (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
       || Number(b.eligible) - Number(a.eligible)
       || b.score - a.score
@@ -295,7 +303,7 @@
     return null;
   }
 
-  const api = { WEIGHT_KEYS, SPEC_FIELDS, round, withCaps, commuteStats, rentSplit, household, scoreAll, stretch };
+  const api = { WEIGHT_KEYS, SPEC_FIELDS, round, withCaps, commuteStats, rentSplit, household, scoreAll, mightFit, stretch };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.GoldblumRank = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

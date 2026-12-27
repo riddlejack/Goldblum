@@ -22,7 +22,7 @@ from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
-from .search import assess, effective_monthly_cost, summarize, validate_search
+from .search import assess, effective_monthly_cost, names_a_street, summarize, validate_search
 from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
 from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
@@ -85,6 +85,19 @@ def current_routes(listings, config, routes) -> dict:
     return {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
 
 
+def off_the_list(listing: dict) -> bool:
+    """Taken out by hand, or gone from its site."""
+    pipeline = listing.get("pipeline") or {}
+    return ((listing.get("annotation") or {}).get("status") == "rejected" or pipeline.get("stage") == "dropped"
+            or pipeline.get("live_status") == "unavailable")
+
+
+def _open_homes(listings: list[dict], scored: list[dict]) -> list[dict]:
+    """One listing for each home still in the running, so that every count in the app and the commands is of homes, not ads."""
+    leads = {item["listing_id"] for item in scored if item["group_lead"] == item["listing_id"]}
+    return [row for row in listings if str(row["id"]) in leads and not off_the_list(row)]
+
+
 def state(store):
     config = load_config(store.workspace)
     listings = store.review_listings()
@@ -112,7 +125,7 @@ def state(store):
         "events": store.events(limit=40),
         "picks": load_picks(store),
         "status": store.status(),
-        "search_summary": summarize(listings, config.get("search", {}), rankings),
+        "search_summary": summarize(_open_homes(listings, scored), config.get("search", {}), rankings),
         "duplicate_groups": duplicate_groups(listings),
         "source_catalog": source_catalog(city) if city else [],
         "collection_plan": plan(store),
@@ -169,23 +182,6 @@ def setup(store, city, search, include_sources=True, *, timezone=None, currency=
 def _km_apart(a, b) -> float:
     lat = math.radians((a[0] + b[0]) / 2)
     return 111.32 * math.hypot(a[0] - b[0], (a[1] - b[1]) * math.cos(lat))
-
-
-_STREET_WORD = re.compile(
-    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
-    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
-
-
-def names_a_street(address) -> bool:
-    """Whether an address says where the home is, rather than only its town, area or postcode district.
-
-    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
-    """
-    text = str(address or "")
-    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
-        return True
-    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
-    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
 
 
 def geocode_listings(store, limit=25, provider="auto"):
@@ -520,10 +516,11 @@ def doctor(workspace: Path) -> dict:
     for run in value["status"]["runs"]:
         runs.setdefault(run["source"], run)
     enabled = [s for s in config.get("sources", []) if s.get("enabled")]
+    from .find import home_rows, tally
     report["search"] = {
         "city": config.get("city", ""),
-        "homes": len(value["listings"]),
-        "passing": sum(bool(row.get("eligible")) for row in value["scored"]),
+        "ads": len(value["listings"]),
+        **tally(home_rows(value)),
         "without_location": sum(row.get("lat") is None for row in value["listings"]),
         "people": [str(p.get("name") or p["id"]) for p in config.get("people", [])],
         "commutes": value["routes"].get("status"),
@@ -552,7 +549,8 @@ def doctor_text(report: dict) -> str:
     lines = [f"Goldblum {report['version']} is installed and working (Python {report['python']}). It needs no keys or accounts."]
     search = report["search"]
     if search:
-        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} homes saved, {search['passing']} within every known limit.")
+        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} homes saved, {search['passing']} fit every limit"
+                     + (f" and {search['to_check']} more might, if you check what the ad leaves out." if search["to_check"] else "."))
         lines.append(f"Kept in {report['workspace']}, on this computer only.")
         lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
             "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",

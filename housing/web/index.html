@@ -50,6 +50,7 @@
           <h2 id="run-title">Finding your apartments</h2>
           <span class="run-time" id="run-time"></span>
           <button class="btn btn-quiet btn-sm" id="run-stop" type="button">Stop</button>
+          <button class="btn btn-quiet btn-sm" id="run-more" type="button" aria-expanded="false" aria-controls="run-places run-steps" hidden>Details</button>
           <button class="btn btn-quiet btn-sm" id="run-change" type="button" hidden>Change the search</button>
           <button class="btn btn-quiet btn-sm" id="run-close" type="button" hidden>Close</button>
         </div>
@@ -128,6 +129,7 @@
               <div>
                 <h1 class="page-title" id="count-line" aria-live="polite">Loading apartments…</h1>
                 <p class="list-sub"><span id="found-line"></span> <button class="text-btn is-link" id="top-refresh-btn" type="button">Search again</button></p>
+                <p class="list-sub" id="early-line" hidden></p>
               </div>
               <div class="sort">
                 <label class="select-field"><span>Sort by</span><select id="sort-select">

@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import LISTING_FLAGS, assess, effective_monthly_cost, income_restricted, listing_flags, move_in
+from .search import LISTING_FLAGS, approximate, assess, effective_monthly_cost, income_restricted, listing_flags, might_fit, move_in
 from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
@@ -323,8 +323,9 @@ def score_listing(
     if live_status == "unavailable":
         warnings.append("Live recheck flagged listing unavailable")
 
-    if sieve["needs_check"]:
-        pretty = ", ".join(f.replace("_", " ") for f in sieve["needs_check"][:4])
+    unsaid = [f.replace("_", " ") for f in sieve["needs_check"] if f != "income_restricted"]  # That one has its own warning above.
+    if unsaid:
+        pretty = ", ".join(unsaid[:4])
         warnings.append(f"Verify: {pretty}")
 
     # Suggested tier
@@ -335,7 +336,7 @@ def score_listing(
         suggested_tier = "ruled_out"
     elif not sieve["eligible"]:
         suggested_tier = "watch" if rounded_score >= 42 else "ruled_out"
-    elif not sieve["passes"]:  # Nobody should chase a home before its commute is known.
+    elif not sieve["passes"]:  # Nobody should chase a home before its commute and everything else they need is known.
         suggested_tier = "watch"
     elif rounded_score >= 76 and (cstats is None or cstats["over_cap_count"] == 0):
         suggested_tier = "contact_now"
@@ -354,6 +355,7 @@ def score_listing(
         "suggested_tier": suggested_tier,
         # Homes not everybody can rent rank after the ones anybody can, unless the search or the person says otherwise.
         "held": income_restricted(listing) and search.get("income_restricted") != "include" and explicit_tier == "auto",
+        "approximate": approximate(listing),
         "eligible": sieve["eligible"],
         "passes": sieve["passes"],
         "excluded": sieve["excluded"],
@@ -477,8 +479,8 @@ def _find_beaten(
     """Point each eligible home at another one that is no worse on anything compared and clearly better on something.
 
     A comparison needs both numbers, so a home with an unknown rent, commute, bedroom or bathroom count is
-    never called beaten. An unknown size is left out and said so. A home that is flagged, off the market or
-    has more facts left to check than this one is never held up as the better choice.
+    never called beaten. An unknown size is left out and said so. A home that is flagged, off the market,
+    placed by its area only or has more facts left to check than this one is never held up as the better choice.
     """
     names = {str(p.get("id")): str(p.get("name") or p.get("id")) for p in people}
 
@@ -524,7 +526,7 @@ def _find_beaten(
 
     rivals = [
         fact for item in leads
-        if item["tier"] != "ruled_out" and not item["price_flag"] and (fact := facts(item)) is not None
+        if item["tier"] != "ruled_out" and not item["price_flag"] and not item["approximate"] and (fact := facts(item)) is not None
     ]
     # Anything that beats a home is itself matched by a member of this front, so only the front needs checking.
     rivals.sort(key=lambda f: (f["lower_is_better"], -(f["sqft"] or 0), len(f["unknown"])))
@@ -642,8 +644,11 @@ def score_all(
         key=lambda item: (
             item["tier"] == "ruled_out",
             item["held"],
-            # Homes that pass, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
-            0 if item["passes"] or item["listing_id"] in chosen else 1 if item["eligible"] else 2,
+            # Homes that fit, then those that might, then those with no commute time yet, then those over a limit.
+            # A tier you set yourself wins.
+            0 if item["passes"] or item["listing_id"] in chosen else 1 if might_fit(item) else 2 if item["eligible"] else 3,
+            # An ad that gives only an area has an approximate commute, so it never outranks one with an address.
+            item["approximate"] and item["listing_id"] not in chosen,
             tier_order.get(item["tier"], 2),
             not item["eligible"],
             -item["score"],

@@ -827,6 +827,13 @@ textarea.input { height: auto; }
 .run .sec-note { margin: 6px 0 0; }
 .run-places { margin-top: 20px; }
 .run-places ul { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 22px; }
+/* over: one line across the list, with the rest behind Details */
+.run.is-done { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; max-width: none; padding: 8px 8px 8px 16px; }
+.run.is-done .run-head { order: 1; gap: 8px; }
+.run.is-done .run-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.run.is-done .run-time, .run.is-done:not(.is-open) :is(#run-change, .run-places, .subtle-details) { display: none; }
+.run.is-done .run-line { flex: 1 1 240px; margin: 0; font-size: 14px; line-height: 20px; }
+.run.is-done .run-places, .run.is-done .subtle-details { order: 2; flex: 1 0 100%; margin-top: 4px; padding-right: 8px; }
 .run .subtle-details { margin-top: 12px; border-bottom: 0; padding-bottom: 0; }
 .run-stages { margin: 10px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
 .run-stage { display: grid; grid-template-columns: 190px minmax(0, 1fr) auto; gap: 2px 16px; padding: 10px 0; border-bottom: 1px solid var(--rule); font-size: 14px; line-height: 20px; }
@@ -879,7 +886,8 @@ textarea.input { height: auto; }
   .side-pane { display: none; }
   .is-map .side-pane { display: block; }
   .is-map .list-pane { display: none; }
-  .view-toggle { display: inline-flex; position: fixed; z-index: 750; left: 50%; bottom: 20px; width: 96px; margin-left: -48px; height: 44px; border-radius: 22px; }
+  .view-toggle { display: inline-flex; position: fixed; z-index: 750; left: 0; right: 0; bottom: 0; height: calc(48px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); border: 0; border-top: 1px solid var(--rule); border-radius: 0; background: var(--bg); color: var(--ink); }
+  [data-tab="homes"] .shell { padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px)); } /* the last card ends above the bar */
   .has-detail .side-pane { display: block; position: fixed; inset: 0; z-index: 940; height: auto; }
   .has-detail .view-toggle { display: none; }
   .compare-wrap { overflow-x: auto; }
