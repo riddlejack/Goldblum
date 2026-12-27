@@ -325,6 +325,7 @@ def _listing(
     total_monthly_cost: int | float | None = None,
     concession_months: float | None = None,
     concession_text: str | None = None,
+    photo_url: str | None = None,
 ) -> dict:
     row = {
         "id": f"{source}:{provider_id}",
@@ -348,6 +349,7 @@ def _listing(
         "lon": None,
         "observed_at": observed_at,
         "historical": False,
+        "photo_url": photo_url or None,
     }
     if notes:
         row["notes"] = notes
@@ -1240,13 +1242,17 @@ def max_rent(search: Mapping[str, object]) -> float | None:
     return limit
 
 
+# A home up to a tenth over the rent limit is kept, so it can be shown as a close call.
+CLOSE_RENT = 1.1
+
+
 def _filter_listings(rows: list[dict], search: Mapping[str, object]) -> tuple[list[dict], int]:
     """Apply known-fact filters; unknown values stay in the review queue."""
 
     bounds = {
         "rent": (
             _search_number(search, "rent_min", "price_min"),
-            max_rent(search),
+            (max_rent(search) or 0) * CLOSE_RENT or None,
         ),
         "bedrooms": (
             _search_number(search, "bedrooms_min", "min_bedrooms", "beds_min"),
@@ -1320,7 +1326,7 @@ def _coverage(rows: list[dict], *, pages_attempted: int = 0, pages_succeeded: in
 
 def _result(status: str, message: str, requests: int | None, listings: list[dict] | None = None, *,
             partial: bool = False, coverage: dict | None = None, errors: list[str] | None = None,
-            resume_url: str | None = None) -> dict:
+            resume_url: str | None = None, stopped_early: bool = False) -> dict:
     rows = listings or []
     result = {
         "status": status,
@@ -1333,6 +1339,8 @@ def _result(status: str, message: str, requests: int | None, listings: list[dict
     }
     if resume_url:
         result["resume_url"] = resume_url
+    if stopped_early:  # The site had more ads than one search is allowed to read.
+        result["stopped_early"] = True
     return result
 
 
@@ -1497,7 +1505,7 @@ def _collect_homeharvest(source: Mapping[str, object], source_id: str) -> dict:
         )
         if partial:
             message += " Result reached max_listings and may be partial."
-        return _result("success" if rows else "empty", message, None, rows, partial=partial,
+        return _result("success" if rows else "empty", message, None, rows, partial=partial, stopped_early=partial,
                        coverage=_coverage(rows, parsed=len(rows) + filtered, filtered=filtered))
     except Exception as exc:
         return _result("error", f"HomeHarvest failed: {type(exc).__name__}: {exc}", None,
@@ -1722,7 +1730,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             message += f" Partial result: {errors[-1]}"
         resume_url = next_url if partial and not listing_cap_truncated else None
         return _result(status, message, requests_made, filtered_rows, partial=partial,
-                       coverage=coverage, errors=errors, resume_url=resume_url)
+                       coverage=coverage, errors=errors, resume_url=resume_url, stopped_early=cap_partial)
     if cap_partial and not errors:
         return _result(
             "partial",

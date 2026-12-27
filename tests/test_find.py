@@ -1,5 +1,6 @@
 import io
 import json
+from pathlib import Path
 import threading
 import time
 from functools import partial
@@ -8,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+import housing
 
 from housing import cli, find, reach, routing
 from housing.config import default_config, load_config, save_config
@@ -95,7 +97,7 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     store, lines = Store(tmp_path), []
     result = find.run_find(store, ASK, lambda stage, status, message: lines.append((stage, status, message)))
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
-    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "untimed": 0, "income_restricted": 0}
+    assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "to_check": 0, "untimed": 0, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
     assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed"}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
@@ -204,7 +206,7 @@ def test_find_command_keeps_json_clean_and_never_opens_the_app(tmp_path, world, 
     base = ["--workspace", str(tmp_path / "s"), "find"]
     assert cli.main([*base, "Austin, TX", "--beds", "3", "--budget", "1100", "--work", ASK["work"][0], "--json"]) == 0
     out = capsys.readouterr()
-    assert json.loads(out.out)["counts"]["homes"] == 3 and "[3/6] Collecting homes" in out.err
+    assert json.loads(out.out)["counts"]["homes"] == 3 and "[3/7] Collecting apartments" in out.err
     assert cli.main([*base, "--no-open"]) == 0
     assert "Top 2 of 2" in capsys.readouterr().out
     assert cli.main(["--workspace", str(tmp_path / "t"), "find", "--json"]) == 1
@@ -234,7 +236,7 @@ def test_doctor_speaks_plainly_and_keeps_json_for_agents(tmp_path, world, capsys
     find.run_find(Store(tmp_path), ASK)
     cli.main(["--workspace", str(tmp_path), "doctor"])
     text = capsys.readouterr().out
-    assert "Austin, TX, 3 homes" in text and "Broken failed" in text and "Commutes for: Alex, up to date." in text
+    assert "Austin, TX, 3 apartments" in text and "Broken failed" in text and "Commutes for: Alex, up to date." in text
     cli.main(["--workspace", str(tmp_path), "doctor", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert report["bundled_skills"] and report["search"]["homes"] == 3 and report["next"] == "goldblum"
@@ -273,7 +275,7 @@ def test_the_interface_can_start_a_search_and_follow_it(server, world, monkeypat
             break
         time.sleep(0.02)
     assert status["error"] is None and status["result"]["counts"]["passing"] == 2
-    assert [s["status"] for s in status["stages"]] == ["done", "done", "warning", "done", "done", "done"]
+    assert [s["status"] for s in status["stages"]] == ["done", "done", "warning", "done", "done", "skipped", "done"]
     post(server + "/api/find", {"city": "Denver"})  # The lock is free again; the refusal arrives through the status.
     for _ in range(200):
         status = json.load(urlopen(server + "/api/find/status"))
@@ -354,7 +356,7 @@ def test_income_limited_homes_come_after_open_ones_unless_asked_for(tmp_path, wo
     assert order(income_restricted="include")[0][0] == "fake:limited"
     assert load_config(tmp_path)["search"]["income_restricted"] == "include"
     ids, result = order(income_restricted="exclude")
-    assert "fake:limited" not in ids and result["counts"]["passing"] == 2
+    assert "fake:limited" not in ids and (result["counts"]["passing"], result["counts"]["to_check"]) == (1, 1)  # The room gives no rent.
     cli.setup(store, "Austin, TX", {"min_bedrooms": 3})  # The app's form does not send the choice.
     assert load_config(tmp_path)["search"]["income_restricted"] == "exclude"
     with pytest.raises(ValueError, match="include, flag or exclude"):
@@ -394,12 +396,12 @@ def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
     router["minutes"] = {"transit": None, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
-    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "untimed": 3}
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "to_check": 0, "untimed": 3}
     assert "did not answer for 3 homes" in value["commute_problem"]
     router["minutes"] = {"transit": 22.0, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
-    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "untimed": 0} and value["commute_problem"] is None
+    assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "to_check": 0, "untimed": 0} and value["commute_problem"] is None
     cli.route(store, only_new=True)
     assert router["asked"] == [3, 3]  # Nothing is asked twice once it is known.
 
@@ -513,3 +515,125 @@ def test_a_real_router_that_goes_down_and_comes_back(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_prepare_saves_the_search_and_reads_no_rental_site(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    store = Store(tmp_path)
+    ask = {"city": "Austin, TX", "budget": 1100, "people": 3, "work": ["Alex: 30.2672,-97.7431, 35 min, transit", "Sam: Nowhere Hall, 25 min, bike"]}
+    monkeypatch.setattr(find, "locate", lambda place, *a, real=find.locate: real(place, *a) if place[0].isdigit() else (_ for _ in ()).throw(ValueError("not found")))
+    result = find.run_find(store, ask, prepare=True)
+    assert result["prepared"] and result["workplaces"][0]["name"] == "Alex" and result["sites"]
+    saved = load_config(tmp_path)
+    assert saved["filled_by_agent"] is True and saved["search"]["max_rent"] == 3300
+    # Someone whose place was not found stays on the form with what was typed
+    assert saved["not_placed"] == [{"name": "Sam", "place": "Nowhere Hall", "minutes": 25, "modes": ["bike"]}]
+
+
+def test_the_plug_in_and_the_package_carry_one_version():
+    root = Path(__file__).resolve().parents[1]
+    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    assert plugin["version"] == housing.__version__
+    skill = (root / "skills/apartments/SKILL.md").read_text(encoding="utf-8")
+    assert skill.startswith("---\nname: apartments\n")
+
+
+def test_every_count_is_the_same_number(tmp_path, world):
+    world["homes"].append({"id": "norent", "title": "Quiet Place", "address": "Austin, TX", "bedrooms": 3, "bathrooms": 2, "lat": 30.31, "lon": -97.74})
+    store = Store(tmp_path)
+    counts = find.run_find(store, ASK)["counts"]
+    value, search = cli.state(store), cli.doctor(tmp_path)["search"]
+    assert (counts["passing"], counts["to_check"]) == (2, 1)
+    assert (search["passing"], search["to_check"], search["homes"]) == (2, 1, 4)
+    assert (value["search_summary"]["matching"], value["search_summary"]["to_check"]) == (2, 1)
+
+
+def test_an_ad_that_gives_only_an_area_is_marked_and_ranks_after_real_addresses(tmp_path, world):
+    world["homes"][:] = [{**HOMES[0], "id": "area", "address": "Austin, TX", "rent": 1500}, dict(HOMES[0])]
+    result = find.run_find(Store(tmp_path), ASK)
+    assert [(r["id"], r["approximate"], r["passes"]) for r in result["top"]] == [("fake:near", False, True), ("fake:area", True, True)]
+    assert "commutes are approximate" in find.table(result)
+
+
+def test_someone_who_works_from_home_keeps_their_name(tmp_path, world):
+    store = Store(tmp_path)
+    find.run_find(store, {**ASK, "people": None, "budget": 1000, "work": ["Jo: works from home", "Alex: 500 W 2nd St, 35 min"]}, prepare=True)
+    config = load_config(tmp_path)
+    assert config["at_home"] == ["Jo"] and [p["name"] for p in config["people"]] == ["Alex"] and config["search"]["residents"] >= 2
+    find.run_find(store, {"work": ["Jo: 500 W 2nd St", "Alex: home"]}, prepare=True)  # They swapped.
+    config = load_config(tmp_path)
+    assert config["at_home"] == ["Alex"] and [p["name"] for p in config["people"]] == ["Jo"]
+
+
+@pytest.mark.parametrize("place, match, label", [
+    ("500 W 2nd St", "500 W 2ND ST, AUSTIN, TX", "500 W 2ND ST, AUSTIN, TX"),
+    ("UT Austin", "Allandale, Austin", "UT Austin (the map calls this spot Allandale)"),
+    ("Texas State Capitol", "Texas State Capitol, 1100, Congress Avenue, Downtown, Austin", "Texas State Capitol, 1100 Congress Avenue"),
+    ("University of Texas at Austin", "University of Texas at Austin, 1, Allandale, Austin, Travis County", "University of Texas at Austin"),
+])
+def test_a_place_keeps_the_name_it_was_given(place, match, label):
+    assert find.match_label(place, match, "Austin, TX") == label
+
+
+AD = """<html><head><meta property="og:image" content="https://images.craigslist.org/00A0A_first_0CI0t2_600x450.jpg"></head><body>
+<span id="titletextonly">Two bed</span><div id="map" data-latitude="30.30" data-longitude="-97.74" data-accuracy="{accuracy}"></div>
+<div class="mapaddress">{address}</div><p class="mapaddress"><small>(<a href="https://maps.google.com/">google map</a>)</small></p>
+<a class="thumb" href="https://images.craigslist.org/00B0B_second_0CI0t2_600x450.jpg"></a></body></html>"""
+
+
+@pytest.fixture
+def craigslist(tmp_path, world, monkeypatch):
+    """The world's one working source is Craigslist, whose results give no address, and its ads can be opened."""
+    from housing import collectors, recheck
+    site = {"opened": [], "pages": {}, "pauses": []}
+    world["homes"][:] = [{"id": key, "title": f"Home {key}", "address": "Austin, TX", "rent": rent, "bedrooms": 3, "bathrooms": 2, "lat": lat, "lon": -97.74,
+                          "url": f"https://austin.craigslist.org/{key}.html"} for key, rent, lat in (("one", 2700, 30.30), ("two", 2800, 30.31), ("far", 2500, 30.45), ("dear", 3600, 30.30))]
+    sources = [{"id": "fake", "name": "Craigslist Austin", "adapter": "craigslist", "url": "https://www.craigslist.org/x", "enabled": True, "catalog_source": True,
+                "permission_note": "test", "max_pages": 1, "max_listings": 50, "search": {}}]
+    monkeypatch.setattr("housing.sources.default_sources", lambda city, search=None: json.loads(json.dumps(sources)))
+    monkeypatch.setattr(collectors, "_sleep", site["pauses"].append)
+    monkeypatch.setattr(collectors, "_robots_permission", lambda *a: (True, "", 0, 0.0))
+
+    def fetch(url, timeout, **_):
+        key = url.rsplit("/", 1)[1].removesuffix(".html")
+        site["opened"].append(key)
+        status, body = site["pages"].get(key, (200, AD.format(accuracy=22, address="78702")))
+        return collectors._Fetch(status, url, body.encode(), "text/html", "")
+
+    monkeypatch.setattr(collectors, "_fetch_url", fetch)
+    site["store"], site["pause"] = Store(tmp_path), recheck.AD_PAUSE
+    return site
+
+
+def test_craigslist_ads_that_fit_are_opened_once_for_their_photo_and_address(craigslist):
+    store = craigslist["store"]
+    craigslist["pages"]["two"] = (200, AD.format(accuracy=10, address="5210 Invented Drive"))
+    top = {r["id"]: r for r in find.run_find(store, ASK)["top"]}
+    assert sorted(craigslist["opened"]) == ["one", "two"]  # Never one that is ruled out.
+    assert craigslist["pauses"] and min(craigslist["pauses"]) >= craigslist["pause"]
+    rows = {row["id"]: row for row in store.listings()}
+    assert rows["fake:two"]["address"] == "5210 Invented Drive, Austin, TX" and rows["fake:one"]["address"] == "Austin, TX 78702"
+    assert rows["fake:two"]["photo_url"] == "https://images.craigslist.org/00A0A_first_0CI0t2_600x450.jpg"
+    assert list(top) == ["fake:two", "fake:one"] and [r["approximate"] for r in top.values()] == [False, True]
+    assert "gives no street address" in top["fake:one"]["approximate_reason"]
+    find.run_find(store, {})
+    assert len(craigslist["opened"]) == 2 and store.listings() == [*rows.values()]  # A new sighting doesn't hide what the ad said.
+    assert {row["change"]["kind"] for row in store.review_listings()} == {"new"}
+
+
+def test_reading_ads_stops_at_the_first_refusal(craigslist):
+    craigslist["pages"].update(one=(403, "no"), two=(403, "no"))
+    result = find.run_find(craigslist["store"], ASK)
+    assert len(craigslist["opened"]) == 1 and any("Craigslist refused (HTTP 403)" in p for p in result["problems"])
+    assert result["counts"]["passing"] == 2 and "search results don’t show a street address" in result["top"][0]["approximate_reason"]
+
+
+def test_an_ad_that_is_gone_leaves_the_list(craigslist):
+    craigslist["pages"]["one"] = (410, "")
+    assert [r["id"] for r in find.run_find(craigslist["store"], ASK)["top"]] == ["fake:two"]
+
+
+def test_a_pin_far_from_its_address_is_still_approximate(craigslist):
+    craigslist["pages"]["one"] = (200, AD.format(accuracy=22, address="12 Invented Drive"))
+    find.run_find(craigslist["store"], ASK)
+    assert {s["listing_id"]: s["approximate"] for s in cli.state(craigslist["store"])["scored"]}["fake:one"] == "loose_pin"

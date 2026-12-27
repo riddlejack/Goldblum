@@ -22,7 +22,8 @@ from .cities_meta import resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
-from .search import assess, effective_monthly_cost, summarize, validate_search
+from .search import assess, effective_monthly_cost, names_a_street, summarize, validate_search
+from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
 from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
 
@@ -37,7 +38,7 @@ def _origins(listings) -> dict:
 
 def _saved_routes(store) -> dict:
     path = store.workspace / "routes.json"
-    return json.loads(path.read_text()) if path.exists() else {"results": [], "status": "not_run"}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"results": [], "status": "not_run"}
 
 
 def commute_asked(config) -> bool:
@@ -47,7 +48,7 @@ def commute_asked(config) -> bool:
 
 def _write_private(path, value) -> None:
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if os.name == "posix":
         temp.chmod(0o600)
     temp.replace(path)
@@ -57,7 +58,7 @@ def _commute_problem(store, config, routes) -> str | None:
     """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it."""
     from .routing import config_fingerprint
     try:
-        saved = json.loads((store.workspace / "commute-problem.json").read_text())
+        saved = json.loads((store.workspace / "commute-problem.json").read_text(encoding="utf-8"))
         if saved["config_fingerprint"] == config_fingerprint(config):
             return str(saved["message"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -82,6 +83,19 @@ def current_routes(listings, config, routes) -> dict:
             return {**routes, "results": kept, "status": "partial",
                     "message": f"{waiting} home{'' if waiting == 1 else 's'} not timed yet. Run goldblum route to add them."}
     return {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
+
+
+def off_the_list(listing: dict) -> bool:
+    """Taken out by hand, or gone from its site."""
+    pipeline = listing.get("pipeline") or {}
+    return ((listing.get("annotation") or {}).get("status") == "rejected" or pipeline.get("stage") == "dropped"
+            or pipeline.get("live_status") == "unavailable")
+
+
+def _open_homes(listings: list[dict], scored: list[dict]) -> list[dict]:
+    """One listing for each home still in the running, so that every count in the app and the commands is of homes, not ads."""
+    leads = {item["listing_id"] for item in scored if item["group_lead"] == item["listing_id"]}
+    return [row for row in listings if str(row["id"]) in leads and not off_the_list(row)]
 
 
 def state(store):
@@ -109,12 +123,27 @@ def state(store):
         "weight_presets": WEIGHT_PRESETS,
         "pipeline_stages": list(PIPELINE_STAGES),
         "events": store.events(limit=40),
+        "picks": load_picks(store),
         "status": store.status(),
-        "search_summary": summarize(listings, config.get("search", {}), rankings),
+        "search_summary": summarize(_open_homes(listings, scored), config.get("search", {}), rankings),
         "duplicate_groups": duplicate_groups(listings),
         "source_catalog": source_catalog(city) if city else [],
         "collection_plan": plan(store),
     }
+
+
+def picks_command(store, args) -> dict:
+    """Save one or more people's picks, or list what everyone has sent."""
+    if args.name is not None:
+        if args.codes is None:
+            raise ValueError("Give --codes with --name")
+        return {"saved": [save_picks(store, args.name, re.findall(r"[0-9a-f]{6}", args.codes))]}
+    if args.message:
+        text = sys.stdin.read() if args.message == "-" else args.message
+        return {"saved": [save_picks(store, name, codes) for name, codes in read_message(text)]}
+    titles = {str(row["id"]): row.get("title") or row.get("address") for row in store.review_listings()}
+    return {"picks": {name: [{"code": code_of(i), "id": i, "title": titles.get(i, "No longer listed")} for i in ids]
+                      for name, ids in load_picks(store).items()}}
 
 
 def setup(store, city, search, include_sources=True, *, timezone=None, currency=None):
@@ -153,23 +182,6 @@ def setup(store, city, search, include_sources=True, *, timezone=None, currency=
 def _km_apart(a, b) -> float:
     lat = math.radians((a[0] + b[0]) / 2)
     return 111.32 * math.hypot(a[0] - b[0], (a[1] - b[1]) * math.cos(lat))
-
-
-_STREET_WORD = re.compile(
-    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
-    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
-
-
-def names_a_street(address) -> bool:
-    """Whether an address says where the home is, rather than only its town, area or postcode district.
-
-    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
-    """
-    text = str(address or "")
-    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
-        return True
-    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
-    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
 
 
 def geocode_listings(store, limit=25, provider="auto"):
@@ -255,6 +267,14 @@ def route(store, only_new=False, progress=None):
     return payload
 
 
+def _worth_timing(row, search) -> bool:
+    """Homes inside every limit, and those a little over on rent alone: a short commute may be worth the difference."""
+    from .collectors import CLOSE_RENT
+    verdict = assess(row, search)
+    limit, cost = search.get("max_rent"), effective_monthly_cost(row)
+    return verdict["eligible"] or (verdict["excluded"] == ["rent"] and bool(limit) and cost is not None and cost <= limit * CLOSE_RENT)
+
+
 def _time_homes(store, config, only_new, progress):
     from . import routing
     listings = store.listings()
@@ -267,7 +287,7 @@ def _time_homes(store, config, only_new, progress):
         complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept})
                     if not r["untimed_people"]} - failed
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
-        fits = {str(row["id"]): assess(row, config.get("search", {}))["eligible"] for row in asked}
+        fits = {str(row["id"]): _worth_timing(row, config.get("search", {})) for row in asked}
         asked.sort(key=lambda row: not fits[str(row["id"])])
         asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
@@ -299,7 +319,7 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
     A search checked every half hour would otherwise store every home 48 times a day and hide each price change
     behind the next identical sighting.
     """
-    ignored = {"observed_at", "source_content_sha256", "parser_version"}
+    ignored = {"observed_at", "source_content_sha256", "parser_version", "photo_url"}
     kept = []
     for raw in rows:
         row = validate_listing(raw)
@@ -308,7 +328,8 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
             if row["lat"] is None and old["lat"] is not None and row["address"] == old["address"]:
                 row.update(lat=old["lat"], lon=old["lon"])
             age = datetime.fromisoformat(row["observed_at"]) - datetime.fromisoformat(old["observed_at"])
-            if age.total_seconds() < 12 * 3600 and all(row[k] == old.get(k) for k in row if k not in ignored):
+            first_photo = row["photo_url"] and not old.get("photo_url")
+            if age.total_seconds() < 12 * 3600 and not first_photo and all(row[k] == old.get(k) for k in row if k not in ignored):
                 continue
         kept.append(row)
     return kept
@@ -339,7 +360,7 @@ def collect(store, only=None, progress=None):
         site = ".".join((urlsplit(str(source.get("url") or "")).hostname or source["adapter"]).split(".")[-2:])
         by_site.setdefault(site, []).append(source)
     done = {}
-    latest = {row["id"]: row for row in store.listings()} if chosen else {}
+    latest = {row["id"]: row for row in store.listings(ad_pages=False)} if chosen else {}
 
     def record(source, result):
         rows = result.get("listings", [])
@@ -429,16 +450,18 @@ def install_skills(target_dir: Path) -> dict:
 
 def seed_demo(store: Store) -> dict:
     resources = importlib.resources.files("housing").joinpath("examples")
-    save_config(store.workspace, json.loads(resources.joinpath("household.json").read_text()))
-    summary = store.import_rows(json.loads(resources.joinpath("listings.json").read_text()))
-    (store.workspace / "routes.json").write_text(resources.joinpath("routes.json").read_text())
+    save_config(store.workspace, json.loads(resources.joinpath("household.json").read_text(encoding="utf-8")))
+    summary = store.import_rows(json.loads(resources.joinpath("listings.json").read_text(encoding="utf-8")))
+    (store.workspace / "routes.json").write_text(resources.joinpath("routes.json").read_text(encoding="utf-8"), encoding="utf-8")
     pipeline_path = resources.joinpath("pipeline.json")
     if pipeline_path.is_file():
-        for entry in json.loads(pipeline_path.read_text()):
+        for entry in json.loads(pipeline_path.read_text(encoding="utf-8")):
             lid = entry.get("id")
             if lid:
                 updates = {k: v for k, v in entry.items() if k != "id"}
                 store.update_pipeline(lid, **updates)
+    for name, ids in json.loads(resources.joinpath("picks.json").read_text(encoding="utf-8")).items():
+        save_picks(store, name, [code_of(i) for i in ids])
     return summary
 
 
@@ -493,10 +516,11 @@ def doctor(workspace: Path) -> dict:
     for run in value["status"]["runs"]:
         runs.setdefault(run["source"], run)
     enabled = [s for s in config.get("sources", []) if s.get("enabled")]
+    from .find import home_rows, tally
     report["search"] = {
         "city": config.get("city", ""),
-        "homes": len(value["listings"]),
-        "passing": sum(bool(row.get("eligible")) for row in value["scored"]),
+        "ads": len(value["listings"]),
+        **tally(home_rows(value)),
         "without_location": sum(row.get("lat") is None for row in value["listings"]),
         "people": [str(p.get("name") or p["id"]) for p in config.get("people", [])],
         "commutes": value["routes"].get("status"),
@@ -511,7 +535,7 @@ def doctor(workspace: Path) -> dict:
     if not enabled:
         report["problems"].append("No sources are switched on. Add one in the app under Brief & sources.")
     if value["routes"].get("status") == "stale":
-        report["problems"].append("Saved commutes no longer match the workplaces or homes. Run goldblum find to time them again.")
+        report["problems"].append("Saved commutes no longer match the workplaces or apartments. Run goldblum find to time them again.")
     if not config.get("people"):
         report["problems"].append('Nobody has a workplace yet: goldblum find --work "Alex: 500 W 2nd St, 35 min, transit"')
     if not value["listings"]:
@@ -525,13 +549,14 @@ def doctor_text(report: dict) -> str:
     lines = [f"Goldblum {report['version']} is installed and working (Python {report['python']}). It needs no keys or accounts."]
     search = report["search"]
     if search:
-        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} homes saved, {search['passing']} within every known limit.")
+        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} apartments saved, {search['passing']} fit every limit"
+                     + (f" and {search['to_check']} more might, if you check what the ad leaves out." if search["to_check"] else "."))
         lines.append(f"Kept in {report['workspace']}, on this computer only.")
         lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
             "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",
         }.get(search["commutes"], "."))
         for source in search["sources"]:
-            seen = f"{source['last_status']}, {source['homes']} homes {_ago(source['last_run'])}" if source["last_run"] else "not checked yet"
+            seen = f"{source['last_status']}, {source['homes']} apartments {_ago(source['last_run'])}" if source["last_run"] else "not checked yet"
             lines.append(f"Source: {source['name']} ({seen})")
     elif not report["initialized"]:
         lines.append(f"No search in this folder yet ({report['workspace']}).")
@@ -558,7 +583,10 @@ def find_command(args) -> int:
     for line in ask.get("work") or []:
         parse_work(line)  # Catch a typing mistake before anything is saved or fetched.
     store = Store(workspace)
-    result = run_find(store, ask, **progress)
+    result = run_find(store, ask, **progress, prepare=args.prepare)
+    if args.prepare:
+        print_json(result)
+        return 0
     if args.json:
         print_json(result)
         return 0 if result["counts"]["homes"] else 1
@@ -578,6 +606,8 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
             stream.reconfigure(errors="replace")
+    if hasattr(sys.stdin, "reconfigure"):  # Roommates' picks arrive as UTF-8, whatever the console uses.
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         description="Goldblum: find apartments in any city and compare multi-roommate commutes. Run it alone to open your search.",
         epilog='Start here: goldblum find "Austin, TX" --beds 3 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"',
@@ -585,14 +615,14 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--workspace", type=Path, default=default_workspace(), help="private data directory (default .goldblum; existing .housing reused)")
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("find", help="one command: collect homes, time everyone's commute, rank them and open the shortlist",
-                       description="Collect homes, time everyone's commute, rank them and open the shortlist. "
+    p = sub.add_parser("find", help="one command: collect apartments, time everyone's commute, rank them and open the shortlist",
+                       description="Collect apartments, time everyone's commute, rank them and open the shortlist. "
                                    "Run it again without options to refresh the saved search.")
     p.add_argument("city", nargs="?", help='for example "Austin, TX" or "Leeds, UK"')
     p.add_argument("--beds", "--bedrooms", help="fewest bedrooms")
     p.add_argument("--baths", "--bathrooms", help="fewest bathrooms")
     p.add_argument("--budget", help="most each person can pay a month")
-    p.add_argument("--max-rent", help="most the whole home can cost a month")
+    p.add_argument("--max-rent", help="most the whole apartment can cost a month")
     p.add_argument("--people", "--residents", type=int, help="how many people split the rent (default: one per bedroom)")
     p.add_argument("--work", action="append", metavar='"NAME: PLACE, 35 min, transit"',
                    help="where someone needs to get to; repeat for each person. PLACE is an address, a name or lat,lon")
@@ -605,11 +635,12 @@ def main(argv=None):
                         "after the rest with a warning (the default), or leave them out")
     p.add_argument("--timezone")
     p.add_argument("--currency")
+    p.add_argument("--prepare", action="store_true", help="save the search and match the workplaces, but read no rental site; the app then opens on its filled-in form")
     p.add_argument("--no-open", action="store_true", help="print the shortlist and stop instead of opening the app")
     p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
     p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")
     p.add_argument("--port", type=int, default=8765)
-    p = sub.add_parser("watch", help="keep checking the saved search and message you about new homes and price drops",
+    p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
                                    "that pass every limit and price drops on homes that pass.")
     p.add_argument("--every", default="30m", help="how often to check: 30m, 2h, 1d (default 30m, at least 10m)")
@@ -688,10 +719,14 @@ def main(argv=None):
     p = sub.add_parser("recheck", help="bounded live-URL recheck for active and shortlisted listings")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--id", action="append", dest="listing_ids")
-    p = sub.add_parser("share", help="export a privacy-safe single-file HTML shortlist for roommates")
+    p = sub.add_parser("share", help="make one web page of apartments for roommates, without workplaces, names or notes")
     p.add_argument("--output", type=Path, default=Path("shortlist.html"))
-    p.add_argument("--include-notes", action="store_true")
-    p.add_argument("--include-destinations", action="store_true")
+    p.add_argument("--include-names", "--include-destinations", action="store_true", help="show first names beside the commutes instead of Person 1")
+    p.add_argument("--include-notes", action="store_true", help="show your private notes")
+    p = sub.add_parser("picks", help="save which apartments a roommate likes, from the message or codes the shared page gave them")
+    p.add_argument("message", nargs="?", help='the copied message, or "-" to read it from stdin; leave out to list everyone\'s picks')
+    p.add_argument("--name", help="whose picks, when giving codes instead of a message")
+    p.add_argument("--codes", help='codes separated by commas; "" clears that person\'s picks')
     p = sub.add_parser("export", help="export listing facts without household destinations")
     p.add_argument("--format", choices=("json", "csv"), default="csv")
     p.add_argument("--output", type=Path)
@@ -806,7 +841,7 @@ def main(argv=None):
                     sources[source["id"]] = {**sources.get(source["id"], {}), **source}
                 options = dict(sources.get(args.source, {}).get("browser_options", {}))
                 if args.options:
-                    supplied = json.loads(args.options.read_text())
+                    supplied = json.loads(args.options.read_text(encoding="utf-8"))
                     if not isinstance(supplied, dict):
                         raise ValueError("Browser options must be a JSON object")
                     options.update(supplied)
@@ -850,15 +885,18 @@ def main(argv=None):
                 value["config"],
                 value["rankings"],
                 include_notes=args.include_notes,
-                include_destinations=args.include_destinations,
+                include_names=args.include_names,
+                picks=value["picks"],
             )
             args.output.write_text(html, encoding="utf-8")
-            print_json({"output": str(args.output.resolve()), "listings": len(value["listings"]), "private_destinations_omitted": not args.include_destinations})
+            print_json({"output": str(args.output.resolve()), "listings": len(value["listings"]), "names_shown": args.include_names, "notes_shown": args.include_notes, "workplaces_shown": False})
+        elif args.command == "picks":
+            print_json(picks_command(store, args))
         elif args.command == "export":
             load_config(store.workspace)
             data = export_csv(store.listings()) if args.format == "csv" else json.dumps({"listings": store.listings()}, indent=2) + "\n"
             if args.output:
-                args.output.write_text(data)
+                args.output.write_text(data, encoding="utf-8")
                 print_json({"output": str(args.output.resolve()), "listings": len(store.listings())})
             else:
                 print(data, end="")

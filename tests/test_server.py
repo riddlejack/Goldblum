@@ -63,7 +63,7 @@ def test_interface_assets_and_fonts_are_served_from_the_package(tmp_path):
     url = f"http://127.0.0.1:{server.server_port}"
     try:
         page = urlopen(url + "/").read().decode()
-        for ref in ("/style.css", "/app.js", "/fonts/SchibstedGrotesk.woff2", 'id="sieve-headline"', 'id="caps-items"', 'id="compare-wrap"', 'id="keynums"'):
+        for ref in ("/style.css", "/app.js", "/fonts/SchibstedGrotesk.woff2", 'id="filters"', 'id="listing-stack"', 'id="saved-groups"', 'id="compare-wrap"'):
             assert ref in page
         css = urlopen(url + "/style.css").read().decode()
         assert "font-variant-numeric: tabular-nums" in css

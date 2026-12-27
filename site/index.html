@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org; worker-src blob:; connect-src 'self' https://tiles.openfreemap.org https://api.transitous.org https://photon.komoot.io; base-uri 'none'; form-action 'none'">
-    <title>Where should we live? A map of every home that works for every roommate's commute</title>
+    <title>Where should we live? A map of everywhere that works for every roommate's commute</title>
     <meta name="description" content="Add where each roommate works and how long they'll travel. The map shades the area where everyone's commute fits. Free, no account, open source.">
     <meta property="og:title" content="Where should we live?">
     <meta property="og:description" content="Add where each roommate works and how long they'll travel. The map shades the area where everyone's commute fits.">
@@ -33,8 +33,9 @@
         <span>Goldblum</span>
       </a>
       <nav aria-label="Site">
+        <span class="mast-btn is-here" aria-current="page">Commute map</span>
+        <a class="mast-btn" href="demo/index.html">App demo</a>
         <button class="mast-btn" id="share" type="button">Copy link</button>
-        <a class="mast-btn" href="demo/index.html">Demo</a>
         <a class="mast-btn" href="https://github.com/riddlejack/Goldblum">Code</a>
       </nav>
     </header>
@@ -43,6 +44,7 @@
       <section class="intro">
         <h1>Where should we live?</h1>
         <p class="lede">Add where each of you works and the longest trip you'd put up with. The blue area is where everyone's commute fits.</p>
+        <p class="lede-note">This page shows areas, not apartments. The Goldblum app finds the apartments and ranks them by everyone's commute: <a href="demo/index.html">try it with made-up listings</a>.</p>
         <div class="cities" role="group" aria-label="Example cities" id="cities"></div>
       </section>
 
@@ -73,7 +75,7 @@
         </section>
 
         <section aria-labelledby="areas-title">
-          <h2 id="areas-title">Homes to look at</h2>
+          <h2 id="areas-title">Areas to look at</h2>
           <div class="wants">
             <label>Bedrooms <input id="beds" type="number" inputmode="numeric" min="0" max="9"></label>
             <label>Most each of you can pay a month <input id="budget" type="number" inputmode="numeric" min="0" step="50"></label>

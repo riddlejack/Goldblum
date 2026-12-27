@@ -291,7 +291,7 @@
       answer.textContent = "Fill in where you each work, then press Find our area.";
       sub.textContent = "";
     } else if (!zone) {
-      answer.textContent = "These workplaces are too far apart to share a home.";
+      answer.textContent = "These workplaces are too far apart to share an apartment.";
       sub.textContent = "Check that each place is in the right city.";
     } else if (!zone.inside || !areas.length) {
       const miss = R.closestMiss(ready, state.places);
@@ -360,7 +360,7 @@
     const spot = { lat: area.lat, lon: area.lon, name: area.area || area.stop, city: state.city, country: state.country, redfin: city && city.redfin };
     const links = Links.rentalLinks(spot, { beds: state.beds, rent: state.budget * state.people.length, km: 1.6 });
     return h("div", { class: "detail" }, bars,
-      h("p", { class: "rentals" }, h("span", {}, "Homes for rent here:"), links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.name))));
+      h("p", { class: "rentals" }, h("span", {}, "Apartments for rent here:"), links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.name))));
   }
 
   function renderAreas() {

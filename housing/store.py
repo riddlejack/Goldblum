@@ -24,8 +24,11 @@ FIELDS = (
     "parser_version", "source_content_sha256",
     "sqft", "available_date", "property_type", "amenities", "pets", "parking",
     "monthly_fees", "one_time_fees", "lease_months",
-    "concession_months", "concession_text",
+    "concession_months", "concession_text", "photo_url",
 )
+
+# The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
+PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org")
 
 PIPELINE_STAGES = (
     "found",
@@ -126,6 +129,9 @@ def validate_listing(row):
         parsed_url = urlparse(result["url"])
         if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
             raise ValueError("Listing URLs must be absolute http or https URLs")
+    photo = urlparse(str(result["photo_url"] or ""))
+    if photo.scheme != "https" or photo.netloc not in PHOTO_HOSTS:
+        result["photo_url"] = None
     for field in ("historical", "synthetic"):
         value = row.get(field, False)
         if isinstance(value, str):
@@ -210,6 +216,8 @@ class Store:
                 payload_json TEXT NOT NULL
               );
               CREATE INDEX IF NOT EXISTS events_time ON events(occurred_at DESC);
+              CREATE TABLE IF NOT EXISTS ad_pages (
+                listing_id TEXT PRIMARY KEY, opened_at TEXT NOT NULL, address TEXT, pin_accuracy REAL, photo_url TEXT);
               PRAGMA user_version=3;
             """)
             if "details" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
@@ -263,12 +271,35 @@ class Store:
                 inserted += cursor.rowcount
         return {"received": len(normalized), "observations_added": inserted, "listings": len(self.listings())}
 
-    def listings(self):
+    def save_ad_page(self, listing_id: str, *, address: str | None = None, pin_accuracy: float | None = None, photo_url: str | None = None) -> None:
+        """Keep what an ad's own page says. It stays apart from the sightings, which come from result pages that say less."""
+        photo = urlparse(photo_url or "")
+        if photo.scheme != "https" or photo.netloc not in PHOTO_HOSTS:
+            photo_url = None
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO ad_pages VALUES(?,?,?,?,?)", (listing_id, now(), address, pin_accuracy, photo_url))
+
+    def _add_ad_pages(self, rows: list[dict]) -> list[dict]:
+        with self.connect() as db:
+            pages = {r[0]: r[1:] for r in db.execute("SELECT listing_id,address,pin_accuracy,photo_url FROM ad_pages")}
+        for row in rows:
+            if row["id"] in pages:
+                address, accuracy, photo = pages[row["id"]]
+                row["ad_opened"], row["pin_accuracy"] = True, accuracy
+                row["photo_url"] = row.get("photo_url") or photo
+                area = str(row.get("address") or "")
+                if address and address.casefold() not in area.casefold():
+                    row["address"] = f"{area} {address}".strip() if re.fullmatch(r"\d{5}(?:-\d{4})?", address) else ", ".join(filter(None, (address, area)))
+        return rows
+
+    def listings(self, *, ad_pages: bool = True):
+        """The latest sighting of every ad, with what its own page added unless ``ad_pages`` is off."""
         with self.connect() as db:
             rows = db.execute("""SELECT data FROM (SELECT data, listing_id,
                 ROW_NUMBER() OVER (PARTITION BY listing_id ORDER BY observed_at DESC,seq DESC) rn
                 FROM observations) WHERE rn=1 ORDER BY listing_id""").fetchall()
-        return tidy([json.loads(row[0]) for row in rows])
+        rows = tidy([json.loads(row[0]) for row in rows])
+        return self._add_ad_pages(rows) if ad_pages else rows
 
     def annotate(self, listing_id, status="none", note=""):
         if status not in ("none", "shortlist", "rejected") or not isinstance(note, str) or len(note) > 10000:
@@ -402,7 +433,7 @@ class Store:
         tidy([rows[1] for rows in versions.values() if len(rows) > 1] + [dict(rows[0]) for rows in versions.values()])
         tidy([rows[0] for rows in versions.values()])
         result = []
-        ignored = {"observed_at", "source_content_sha256", "parser_version"}
+        ignored = {"observed_at", "source_content_sha256", "parser_version", "photo_url"}
         for listing_id, rows in versions.items():
             row = rows[0]
             previous = rows[1] if len(rows) > 1 else None
@@ -419,7 +450,7 @@ class Store:
                 "previous_rent": previous.get("rent") if previous else None,
             }
             result.append(row)
-        return result
+        return self._add_ad_pages(result)
 
     def record_run(self, source, result):
         with self.connect() as db:
@@ -437,6 +468,8 @@ class Store:
         with self.connect() as db:
             total = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
             recent = db.execute("SELECT source,captured_at,status,count,message,requests,details FROM runs ORDER BY id DESC LIMIT 20").fetchall()
+            latest = db.execute("""SELECT source,details FROM (SELECT source,details,
+                ROW_NUMBER() OVER (PARTITION BY source ORDER BY id DESC) rn FROM runs WHERE count>0) WHERE rn=1""").fetchall()
             pipeline_counts = dict(db.execute("SELECT stage, COUNT(*) FROM pipeline GROUP BY stage").fetchall())
         rows = self.listings()
         exceptions = []
@@ -455,6 +488,11 @@ class Store:
             "pipeline_stages": pipeline_counts,
             "recent_runs": runs,
             "runs": runs,
+            # Sites that had more ads than one search reads, so the list is not everything they carry.
+            "stopped_early": sorted(source for source, details in latest if json.loads(details or "{}").get("stopped_early")),
+            # Ads each site showed last time that were far outside the limits, so they were counted and not saved.
+            "not_saved": {source: n for source, details in latest
+                          if (n := (json.loads(details or "{}").get("coverage") or {}).get("filtered_known_mismatches"))},
         }
 
 
@@ -633,7 +671,7 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Four kinds of evidence count, strongest first:
+    Five kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
@@ -644,8 +682,12 @@ def duplicate_groups(rows):
 
     4. The same site carrying one home several times: exactly the same pin, equal bedrooms and nearly equal rents (see
        adverts.near_rent), with nothing (unit, floor, house number, size, baths) that differs.
+    5. The same street address and bedrooms, where one ad is for all the building's homes of that size and the other names
+       no unit of its own. On two sites baths agree and rents are within 20%, or one gives none. On one site both are
+       such ads, at the same pin and rent.
 
-    For 2 and 3 the match has to be the only candidate on that site, and 3 also skips buildings with several homes. Floorplans never group, and whole buildings only by 4.
+    For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
+    Floorplans group only by 5, and whole buildings only by 4 and 5.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -705,6 +747,22 @@ def duplicate_groups(rows):
                 if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
                     continue
                 if _same_place(a, b):
+                    edges.append((i, j))
+
+    # One size of home in a building, advertised as a floorplan. Two sites often spell the building's name differently.
+    plans: dict = {}
+    for i, home in enumerate(facts):
+        if home["street"] and home["bedrooms"] is not None and not home["unit"]:
+            plans.setdefault((home["street"], home["bedrooms"]), []).append(i)
+    for members in plans.values():
+        for x, i in enumerate(members):
+            for j in members[x + 1:]:
+                a, b = facts[i], facts[j]
+                if a["source"] == b["source"] and a["grain"] == b["grain"] == "floorplan" and a["asked"] == b["asked"] and _repost(a, b):
+                    join(i, j)
+                if a["source"] == b["source"] or "floorplan" not in (a["grain"], b["grain"]):
+                    continue
+                if _rent_within(a, b, 0.20) is not False and _within(a["bathrooms"], b["bathrooms"], 0) is not False and _same_place(a, b):
                     edges.append((i, j))
 
     # Listings without a street address, matched on their pin and an otherwise identical set of facts.

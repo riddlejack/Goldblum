@@ -1,0 +1,15 @@
+Stock photos for the demo's invented apartments. They show other buildings, not real listings.
+Free to use under the Unsplash License, https://unsplash.com/license. Resized; not covered by this repository's MIT licence.
+
+brandon-griggs-wR11KBaB86U.jpg
+  Photo by Brandon Griggs on Unsplash, https://unsplash.com/photos/wR11KBaB86U
+krzysztof-hepner-978RAXoXnH4.jpg
+  Photo by Krzysztof Hepner on Unsplash, https://unsplash.com/photos/978RAXoXnH4
+bernard-hermant-CLKGGwIBTaY.jpg
+  Photo by Bernard Hermant on Unsplash, https://unsplash.com/photos/CLKGGwIBTaY
+saru-robert-9rP3mxf8qWI.jpg
+  Photo by Saru Robert on Unsplash, https://unsplash.com/photos/9rP3mxf8qWI
+phil-hearing-IYfp2Ixe9nM.jpg
+  Photo by Phil Hearing on Unsplash, https://unsplash.com/photos/IYfp2Ixe9nM
+i-do-nothing-but-love-lAyXdl1-Wmc.jpg
+  Photo by I Do Nothing But Love on Unsplash, https://unsplash.com/photos/lAyXdl1-Wmc

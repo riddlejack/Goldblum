@@ -109,10 +109,51 @@ def income_restricted(row: dict) -> bool:
     return bool({"Income-restricted", "Waiting list"} & set(listing_flags(row)))
 
 
+_STREET_WORD = re.compile(
+    r"\b(?:st|street|ave|avenue|rd|road|ln|lane|blvd|boulevard|dr|drive|way|ct|court|pl|place|ter|terrace|pkwy|parkway|hwy|highway|cir|circle|"
+    r"trl|trail|row|close|crescent|gardens|mews|rue|via|calle|carrer|avenida|rua|laan)\b|(?:stra(?:ss|ß)e|str\.|straat|gade|gatan|vej)\b|&", re.I)
+
+
+def names_a_street(address) -> bool:
+    """Whether an address says where the home is, rather than only its town, area or postcode district.
+
+    Many ads give just "Austin, TX". Looking that up returns the middle of town and a wonderful, false commute.
+    """
+    text = str(address or "")
+    if re.search(r"\b[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}\b", text):  # A full UK postcode covers about one street.
+        return True
+    text = re.sub(r"\b[A-Z]{1,2}\d{1,2}[A-Z]?\b|\b\d{5}(?:-\d{4})?\b(?!\s+[A-Za-z]+\s+(?:st|street|ave|avenue|rd|road|blvd|dr|drive|ln|lane|way|hwy|pkwy)\b)", " ", text)
+    return bool(re.search(r"\d", text) or _STREET_WORD.search(text))
+
+
+# Craigslist says how closely it placed an ad's pin. On four Austin ads read on December 26, 2026, the two with a street
+# address said 5 and 10, and the two with only a postcode said 22 and shared one pin.
+LOOSE_PIN = 20
+
+# Why a commute is only roughly right, and what to do about it.
+APPROXIMATE = {
+    "unopened": "The search results don’t show a street address, so commutes are approximate. The ad may give one.",
+    "no_address": "The ad gives no street address, so commutes are approximate. Ask for it.",
+    "loose_pin": "The ad’s map pin is only near its address, so commutes are approximate.",
+}
+
+
+def approximate(row: dict) -> str | None:
+    """Why a home's pin may stand for its whole area, as a key of APPROXIMATE, or None when it marks the address.
+
+    Craigslist places every ad, so commutes from an area's shared pin look as exact as any other.
+    """
+    if row.get("lat") is None:
+        return None
+    if not names_a_street(row.get("address")):
+        return "no_address" if row.get("ad_opened") else "unopened"
+    return "loose_pin" if (row.get("pin_accuracy") or 0) >= LOOSE_PIN else None
+
+
 def validate_search(search):
     if not isinstance(search, dict):
         raise ValueError("search must be an object")
-    for key in ("residents", "budget_per_person", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
+    for key in ("residents", "budget_per_person", "min_rent", "max_rent", "min_bedrooms", "min_bathrooms", "min_sqft",
                 "value_of_time_per_hour"):
         value = search.get(key)
         if value in (None, ""):
@@ -137,14 +178,24 @@ def validate_search(search):
     return search
 
 
+def move_in(row) -> str | None:
+    """When a home can be moved into: "now", an ISO date, or None when the listing doesn't say."""
+    raw = row.get("available_date")
+    text = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", str(raw or "").strip(), flags=re.I).strip().lower()
+    if text in {"now", "immediately", "immediate", "today", "asap"}:
+        return "now"
+    day = parse_available_date(raw)
+    return day.isoformat() if day else None
+
+
 def assess(row, search, commute_rank: dict | None = None):
     excluded, unknown = [], []
     cost = effective_monthly_cost(row)
-    rent_bound = search.get("max_rent")
-    if rent_bound is not None:
+    lowest, highest = search.get("min_rent"), search.get("max_rent")
+    if lowest is not None or highest is not None:
         if cost is None:
             unknown.append("rent")
-        elif cost > rent_bound:
+        elif (highest is not None and cost > highest) or (lowest is not None and cost < lowest):
             excluded.append("rent")
     checks = (("bedrooms", "min_bedrooms", lambda x, y: x >= y),
               ("bathrooms", "min_bathrooms", lambda x, y: x >= y),
@@ -164,27 +215,30 @@ def assess(row, search, commute_rank: dict | None = None):
             elif not row[field]:
                 excluded.append(field)
     if search.get("move_in_date"):
-        raw_avail = row.get("available_date")
-        cleaned_avail = re.sub(r"^(?:available|avail\.?|move[- ]in)\s*:?\s*", "", str(raw_avail or "").strip(), flags=re.I).strip().lower()
-        if cleaned_avail in {"now", "immediately", "immediate", "today", "asap"}:
-            pass
-        else:
-            target = date.fromisoformat(search["move_in_date"])
-            available = parse_available_date(raw_avail)
-            if available is None:
-                unknown.append("available_date")
-            elif available > target:
-                excluded.append("available_date")
+        available = move_in(row)
+        if available is None:
+            unknown.append("available_date")
+        elif available != "now" and available > date.fromisoformat(search["move_in_date"]).isoformat():
+            excluded.append("available_date")
     if search.get("income_restricted") == "exclude" and income_restricted(row):
         excluded.append("income_restricted")
+    elif search.get("income_restricted") != "include" and income_restricted(row):
+        unknown.append("income_restricted")  # Whether this household qualifies, or the list is open, is still to be asked.
     if commute_rank is not None:
         # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
         if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):
             excluded.append("commute")
         elif not commute_rank.get("complete"):
             unknown.append("commute")
-    # Eligible means nothing rules it out. It passes only once every commute asked for is timed as well.
-    return {"eligible": not excluded, "passes": not excluded and "commute" not in unknown, "excluded": excluded, "needs_check": unknown}
+    # Eligible means nothing rules it out. It passes only when the ad also answers every limit and every commute is timed.
+    # A missing move-in date alone doesn't hold a home back: most sites leave it off their result pages.
+    return {"eligible": not excluded, "passes": not excluded and not set(unknown) - {"available_date"},
+            "excluded": excluded, "needs_check": unknown}
+
+
+def might_fit(verdict: dict) -> bool:
+    """Every commute is within its limit, but the ad leaves out something else that a limit needs."""
+    return bool(verdict["eligible"]) and not verdict["passes"] and "commute" not in verdict["needs_check"]
 
 
 def summarize(rows, search, rankings: list[dict] | None = None):
@@ -205,7 +259,8 @@ def summarize(rows, search, rankings: list[dict] | None = None):
     return {
         "total": len(rows),
         "matching": sum(v["passes"] for v in values),
-        "untimed": sum(v["eligible"] and not v["passes"] for v in values),
+        "to_check": sum(might_fit(v) for v in values),
+        "untimed": sum(v["eligible"] and "commute" in v["needs_check"] for v in values),
         "needs_check": sum(v["eligible"] and bool(v["needs_check"]) for v in values),
         "excluded": sum(not v["eligible"] for v in values),
         "sieve": {

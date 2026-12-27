@@ -885,7 +885,7 @@ def _origin_matrix(origins, destinations, jobs, config, settings, output_dir):
         paths[point_id] = folder / f"{key}.json"
         if settings.get("cache") and paths[point_id].is_file():
             try:
-                value = json.loads(paths[point_id].read_text())
+                value = json.loads(paths[point_id].read_text(encoding="utf-8"))
                 if value.get("key") == key and isinstance(value.get("rows"), list):
                     cached[point_id] = value
                     continue
@@ -908,7 +908,7 @@ def _origin_matrix(origins, destinations, jobs, config, settings, output_dir):
             if settings.get("cache"):
                 folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                 temporary = paths[point_id].with_suffix(".tmp")
-                temporary.write_text(json.dumps(value, allow_nan=False))
+                temporary.write_text(json.dumps(value, allow_nan=False), encoding="utf-8")
                 temporary.replace(paths[point_id])
     expanded = []
     for point_id, entries in groups.items():

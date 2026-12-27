@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from housing import adverts, collectors, portals
+from housing import adverts, collectors, portals, store
 from housing.cities_meta import resolve_city_meta
 from housing.sources import default_sources, source_catalog
 
@@ -90,9 +90,9 @@ class SearchUrlTests(unittest.TestCase):
     def test_brief_becomes_each_portals_own_filter(self) -> None:
         cases = {
             ("craigslist", "https://www.craigslist.org/search/area/austin?cat=apa"):
-                "https://www.craigslist.org/search/area/austin?cat=apa&min_bedrooms=3&max_price=3000",
+                "https://www.craigslist.org/search/area/austin?cat=apa&min_bedrooms=3&max_price=3300",
             ("craigslist", "https://austin.craigslist.org/search/apa?availabilityMode=0"):
-                "https://www.craigslist.org/search/area/austin?cat=apa&availabilityMode=0&min_bedrooms=3&max_price=3000",
+                "https://www.craigslist.org/search/area/austin?cat=apa&availabilityMode=0&min_bedrooms=3&max_price=3300",
             ("rentable", "https://www.rentable.co/austin-tx"):
                 "https://www.rentable.co/austin-tx/3-bedroom-apartments-for-rent",
             ("affordablehousing", "https://www.affordablehousing.com/austin-tx/"):
@@ -107,7 +107,7 @@ class SearchUrlTests(unittest.TestCase):
     def test_a_filter_the_user_typed_wins(self) -> None:
         url = "https://www.craigslist.org/search/area/austin?cat=apa&max_price=1800"
         self.assertIn("max_price=1800", portals.search_url("craigslist", url, self.BRIEF))
-        self.assertNotIn("max_price=3000", portals.search_url("craigslist", url, self.BRIEF))
+        self.assertNotIn("max_price=3300", portals.search_url("craigslist", url, self.BRIEF))
 
 
 class PortalParseTests(unittest.TestCase):
@@ -138,8 +138,9 @@ class PortalParseTests(unittest.TestCase):
         self.assertEqual((three["rent"], three["total_monthly_cost"]), (None, 2100), "an all-in price is not base rent")
         self.assertEqual(three["address"], "1 Sample St, Sampleton, TX 70000")
         self.assertEqual(three["available_date"], "2027-02-01")
-        kept, dropped = collectors._filter_listings([studio, three], {"max_rent": 2000})
-        self.assertEqual((len(kept), dropped), (1, 1), "the budget applies to an all-in price")
+        for limit, expected in ((2000, (2, 0)), (1900, (1, 1))):
+            kept, dropped = collectors._filter_listings([studio, three], {"max_rent": limit})
+            self.assertEqual((len(kept), dropped), expected, "an all-in price counts, and up to a tenth over is kept as a close call")
 
     def test_rentable_uses_a_range_only_for_one_size(self) -> None:
         def tile(number: int, price: str, sizes: str) -> str:
@@ -170,6 +171,33 @@ class PortalParseTests(unittest.TestCase):
         self.assertEqual((one["total_monthly_cost"], one["unit"], one["sqft"], one["grain"]), (1200, "2B", 900, "unit"))
         self.assertIn("Section 8", one["notes"])
         self.assertEqual((many["bedrooms"], many["rent"], many.get("total_monthly_cost")), (3, None, None))
+
+    def test_each_card_keeps_its_own_photo_link_and_nothing_else(self) -> None:
+        flight = ('x:{"listing":{"rental_id":"p1","slug":"/tx/sampleton/a","display_name":"A","first_photo":[{"id":"abc123"}]}}'
+                  '{"listing":{"rental_id":"p2","slug":"/tx/sampleton/b","display_name":"B","first_photo":[]}}'
+                  '{"p1":[{"unitType":"3 Bed","price":2100}],"p2":[{"unitType":"3 Bed","price":2200}]}')
+        page = f'<script>self.__next_f.push({json.dumps([1, flight], separators=(",", ":"))})</script>'
+        with_photo, without = collectors.parse("apartmentlist", page, "https://www.apartmentlist.com/tx/sampleton", "al", SEEN)
+        self.assertTrue(with_photo["photo_url"].startswith("https://cdn.apartmentlist.com/image/upload/"))
+        self.assertTrue(with_photo["photo_url"].endswith("/abc123.jpg"))
+        self.assertIsNone(without["photo_url"])
+
+        tile = ('<div id="serp-item-property-id-{0}" class="property-tile"><img src="/logo.png">{1}<a href="/x">Flats</a>'
+                '<a class="prop-page-link" href="/x/sample-{0}"></a></div>')
+        page = tile.format(1, '<amp-img src="https://images.rentable.co/1/front.jpg"></amp-img>') + tile.format(2, "")
+        first, second = collectors.parse("rentable", page, "https://www.rentable.co/x", "r", SEEN)
+        self.assertEqual((first["photo_url"], second["photo_url"]), ("https://images.rentable.co/1/front.jpg", None))
+
+        card = ('<article><img src="https://photouploader.affordablehousing.com/{0}.jpg"><div class="premiumcard--dataholder">'
+                '<a class="listing-card--stretched-link" href="https://www.affordablehousing.com/x/s-{0}/"></a></div></article>')
+        rows = collectors.parse("affordablehousing", card.format(1) + card.format(2), "https://www.affordablehousing.com/x/", "ah", SEEN)
+        self.assertEqual([row["photo_url"][-5:] for row in rows], ["1.jpg", "2.jpg"])
+
+    def test_photos_only_come_from_the_sites_own_hosts(self) -> None:
+        row = {"source": "s", "source_id": "1"}
+        for url, kept in (("https://images.rentable.co/a.jpg", True), ("http://images.rentable.co/a.jpg", False),
+                          ("https://images.rentable.co.example.com/a.jpg", False), ("javascript:alert(1)", False), ("https://tracker.example/a.gif", False)):
+            self.assertEqual(bool(store.validate_listing({**row, "photo_url": url})["photo_url"]), kept, url)
 
     def test_affordable_housing_badges_become_warnings(self) -> None:
         def card(number: int, badge: str, when: str = "Available Now") -> str:

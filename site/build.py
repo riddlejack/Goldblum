@@ -12,8 +12,13 @@ SITE = Path(__file__).parent
 WEB = SITE.parent / "housing" / "web"
 SHARED = ["reach.js", "fonts", "vendor/leaflet"]  # the app's own copies, so there is one of each in the repo
 REPO = "https://github.com/riddlejack/Goldblum"
-DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>Demo.</b> Every home here is invented, and nothing you change is saved.
-      <a href="{REPO}#readme">Install Goldblum</a> to search real listings, or <a href="../index.html">see where your commutes fit</a> on the map.</p></aside>"""
+DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every apartment here is invented, the photos are <a href="photos/CREDITS.txt">stock pictures</a> of other buildings, and nothing you change is saved.
+      <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
+PHOTOS = {  # Stock pictures, credited in demo/photos/CREDITS.txt. The rest say "No photo", as some real ads do.
+    "example-manager:south-loop-4b": "brandon-griggs-wR11KBaB86U", "example-managebuilding:chinatown-4n": "krzysztof-hepner-978RAXoXnH4",
+    "example-showmojo:river-west-2b": "bernard-hermant-CLKGGwIBTaY", "example-appfolio:loop-2207": "saru-robert-9rP3mxf8qWI",
+    "example-craigslist:little-italy-2w-board": "phil-hearing-IYfp2Ixe9nM", "example-showmojo:bronzeville-2c": "i-do-nothing-but-love-lAyXdl1-Wmc",
+}
 SKIP = shutil.ignore_patterns("build.py", "make-examples.mjs", "__pycache__", ".*")
 
 
@@ -30,9 +35,10 @@ def build(out: Path) -> Path:
 
 
 def build_demo(out: Path) -> None:
-    """The app itself on the bundled invented homes, with its server's answers saved to a file."""
+    """The app itself on the bundled invented apartments, with its server's answers saved to a file."""
     sys.path.insert(0, str(SITE.parent))
     from housing.cli import seed_demo, state
+    from housing.picks import code_of
     from housing.share import render_share_html
     from housing.store import Store, export_csv
 
@@ -41,8 +47,12 @@ def build_demo(out: Path) -> None:
         seed_demo(store)
         current = state(store)
         table = export_csv(store.listings())
-    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
     current["routes"].pop("results")
+    current["pick_codes"] = {code_of(row["id"]): row["id"] for row in current["listings"]}
+    for row in current["listings"]:
+        if row["id"] in PHOTOS:
+            row["photo_url"] = f"photos/{PHOTOS[row['id']]}.jpg"
     (out / "state.json").write_text(json.dumps(current, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (out / "shortlist.html").write_text(page, encoding="utf-8")
     (out / "apartments.csv").write_text(table, encoding="utf-8")
@@ -53,7 +63,7 @@ def build_demo(out: Path) -> None:
         ('"/style.css">', '"style.css">\n    <link rel="stylesheet" href="demo.css">'), ('"/rank.js"', '"rank.js"'),
         ('<script src="/app.js"', '<script src="demo.js" defer></script>\n    <script src="app.js"'),
         ('"/api/share.html"', '"shortlist.html"'), ('"/api/export.csv"', '"apartments.csv"'),
-        ("<title>Goldblum</title>", "<title>Goldblum demo: rank homes by everyone's commute</title>"),
+        ("<title>Goldblum</title>", "<title>Goldblum demo: rank apartments by everyone's commute</title>"),
         ("    </header>\n\n    <main", f"    </header>\n    {DEMO_BAR}\n\n    <main"),
         ("Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.",
          f'<a href="{REPO}">Goldblum</a> is free and open source, and runs on your own computer.'),

@@ -26,12 +26,12 @@ def test_limit_band_places_values_against_their_limit():
 
 
 def test_browser_uses_the_same_tight_share_as_python():
-    app = (Path(__file__).resolve().parents[1] / "housing" / "web" / "app.js").read_text()
+    app = (Path(__file__).resolve().parents[1] / "housing" / "web" / "app.js").read_text(encoding="utf-8")
     match = re.search(r"const TIGHT_SHARE = ([0-9.]+);", app)
     assert match and float(match.group(1)) == TIGHT_SHARE
 
 
-def test_share_page_draws_bands_in_the_interface_style(tmp_path):
+def test_share_page_says_commutes_in_words_in_the_interface_style(tmp_path):
     store = Store(tmp_path / "demo")
     seed_demo(store)
     current = state(store)
@@ -39,16 +39,14 @@ def test_share_page_draws_bands_in_the_interface_style(tmp_path):
     # One sans and the site's ink, like the local interface
     assert "Spectral" not in html and "serif;" not in html.replace("sans-serif;", "")
     assert "#0f2e66" in html
-    # Commutes and rent carry their band: Riley's 31 minutes against a 32-minute cap is tight
-    assert 'data-band="under"' in html
-    assert 'data-band="tight"' in html
-    assert "1 min spare" in html
-    assert "under budget" in html
-    assert 'class="cap"' in html
+    # 45 minutes against a 45-minute limit is close to it, so the limit is said; a short commute is only its minutes
+    assert '<span data-band="tight">Person 1 <b>45 min</b>, limit 45</span>' in html
+    assert re.search(r'<span data-band="under">Person \d <b>\d+ min</b></span>', html)
+    assert "meter" not in html
 
 
 def _css():
-    return (Path(__file__).resolve().parents[1] / "housing" / "web" / "style.css").read_text()
+    return (Path(__file__).resolve().parents[1] / "housing" / "web" / "style.css").read_text(encoding="utf-8")
 
 
 def _rule(css, selector, within=None):
@@ -67,40 +65,40 @@ def _rule(css, selector, within=None):
 
 
 def test_layout_holds_between_breakpoints():
-    """Regressions found by sweeping 360 to 2000 px (v0.5.1)."""
     css = _css()
-    # A card's facts wrap between facts: an unbroken row ran "Parking" into the commutes at 1360 and off a 390 phone
-    specs = _rule(css, ".card-specs")
-    assert "flex-wrap: wrap" in specs and "display: flex" in specs
-    # The masthead's one line needs about 1000 px (wordmark, five tabs, two actions): at 720 the wordmark sat on the
-    # Shortlist tab. The tabs take their own row from 1080 down, and the masthead's height says so.
-    mast = _rule(css, ".masthead-inner", within="@media (max-width: 1080px)")
-    assert "flex-wrap: wrap" in mast
-    assert "--mast-h: 104px" in _rule(css, ":root", within="@media (max-width: 1080px)")
-    # On a phone all five tabs fit: "Brief & sources" shows as "Brief" and its tail stays for screen readers
+    # The filter bar scrolls sideways once its boxes no longer fit, rather than wrapping under the sticky masthead
+    assert "overflow-x: auto" in _rule(css, ".filters", within="@media (max-width: 1340px)")
+    # Below 960 there is one column: the map waits behind a button and a home's details cover the window
+    assert "display: none" in _rule(css, ".side-pane", within="@media (max-width: 960px)")
+    assert "position: fixed" in _rule(css, ".has-detail .side-pane", within="@media (max-width: 960px)")
+    # On a phone the tabs take their own row and the masthead's height, which everything sticky hangs from, says so
+    assert "--mast-h: 100px" in _rule(css, ":root", within="@media (max-width: 680px)")
+    # "Brief & sources" shows as "Brief" there and its tail stays for screen readers
     more = _rule(css, ".tab-more", within="@media (max-width: 680px)")
     assert "position: absolute" in more and "display: none" not in more
-    html = (Path(__file__).resolve().parents[1] / "housing" / "web" / "index.html").read_text()
+    html = (Path(__file__).resolve().parents[1] / "housing" / "web" / "index.html").read_text(encoding="utf-8")
     assert '<span class="tab-more"> &amp; sources</span>' in html
-    # A row's status in words takes the foot's spare room and never shrinks to a sliver; the actions wrap under it
-    # rather than crushing it. The stage picker and next action live in the row's details and the Pipeline tab.
-    assert "flex-wrap: wrap" in _rule(css, ".card-foot")
-    status = _rule(css, ".row-status")
-    assert "flex: 1 1 16em" in status and "max-width" not in status
-    # Commute names and notes have room for "Morgan" and "1 min spare" in the narrow ledger
-    line = _rule(css, ".commute-line", within="@media (max-width: 1280px)")
-    widths = [int(w) for w in re.findall(r"(\d+)px", line.split("gap")[0])]
-    assert widths[0] >= 50 and widths[-1] >= 72
 
+
+def test_limits_come_first_and_every_filter_has_a_panel():
+    """People search by limits they can set, such as a rent cap, before any ranking."""
+    web = Path(__file__).resolve().parents[1] / "housing" / "web"
+    html, app = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
+    offered = re.findall(r'data-filter="(\w+)"', html)
+    assert offered[:4] == ["rent", "beds", "baths", "commute"]
+    table = app[app.index("const FILTERS = {"):app.index("const atLeast")]
+    assert set(offered) == set(re.findall(r"^    (\w+): \{", table, flags=re.M))
+    assert html.index('id="filters"') < html.index('id="listing-stack"')
+    assert "weights-grid" not in html  # what matters most is one choice of four, not five sliders
 
 
 def test_compare_corner_pins_like_its_row_and_column():
     """v0.6.1: on a 390 phone the "In rank order" corner slid 104 px down over "Cost and space", showing only "ch"."""
     css = _css()
-    # Below 980 the table scrolls sideways in its own box, so the header row stops pinning under the masthead.
+    # Below 960 the table scrolls sideways in its own box, so the header row stops pinning under the masthead.
     # It must drop the masthead offset with it: a sticky cell keeps `top`, and inside that box it pushes the cell down.
-    assert "overflow-x: auto" in _rule(css, ".compare-wrap", within="@media (max-width: 980px)")
-    head = _rule(css, ".compare-table thead th", within="@media (max-width: 980px)")
+    assert "overflow-x: auto" in _rule(css, ".compare-wrap", within="@media (max-width: 960px)")
+    head = _rule(css, ".compare-table thead th", within="@media (max-width: 960px)")
     assert "position: static" in head and "top: auto" in head
     # On a phone the first column, corner included, pins sideways only, as the row labels do
     first = ".compare-table th:first-child, .compare-table td:first-child:not([colspan])"
@@ -126,6 +124,7 @@ def test_containers_carry_no_edge_stripes_or_resting_shadows():
                 shadow.strip().startswith(("inset", "none"))
                 or "focus-visible" in sel
                 or ".leaflet-" in sel
+                or sel == ".pop"  # a filter's panel floats over the list
                 or shadow.strip().startswith("1px 0 0 ")
             ), (sel, shadow)
     store_free = render_share_html([], {"city": "Chicago"}, [])
@@ -135,8 +134,8 @@ def test_containers_carry_no_edge_stripes_or_resting_shadows():
 def test_colour_on_text_only_where_it_carries_meaning():
     """Jack, v0.5.1: the summary's key numbers are black, not blue. Under a limit is the quiet default."""
     css = _css()
-    assert "color: var(--ink)" in _rule(css, ".keynum-value")
+    assert "color: var(--ink)" in _rule(css, ".price b")
     for sel, body in _rules(css):
         # Nothing styles a value for being under its limit; only tight (amber) and over (red) colour words
         assert 'data-band="under"' not in sel, sel
-    assert "var(--ink-3)" in _rule(css, ".commute-note") and "var(--ink-3)" in _rule(css, ".rent-note")
+    assert "var(--ink-3)" in _rule(css, ".trips")

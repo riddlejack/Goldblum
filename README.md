@@ -1,17 +1,25 @@
 # Goldblum
 
-**Find apartments that work for every roommate's commute.** Goldblum pulls rentals from many sites, times the door-to-door trip for each person, and ranks what's left by commute and real monthly cost. It's free, it runs on your computer, and there's no account.
+**Find apartments that work for every roommate's commute.** Goldblum pulls rentals from many sites, times the door-to-door trip for each person, and shows what fits everyone's commute, rent and size. It's free, it runs on your computer, and there's no account.
 
 *Life, uh, finds a lease.*
 
 [![Dragging one roommate's commute limit on a map of Chicago. The blue area, where all three roommates' commutes fit, grows and shrinks as the limit moves.](docs/assets/map.gif)](https://riddlejack.github.io/Goldblum/)
 
-**[Open the map](https://riddlejack.github.io/Goldblum/)** to see where all of you could live. Nothing to install.
+**[Open the commute map](https://riddlejack.github.io/Goldblum/)** to see which areas suit all of you. Nothing to install.
 **[Try the app](https://riddlejack.github.io/Goldblum/demo/)** on invented Chicago apartments, also in your browser.
 
 ## Search your own city
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also takes care of Python:
+**With Claude Code**, install the plug-in and say you're looking for an apartment. Claude asks who's moving in and where everyone works, fills in the form, and opens it in your browser:
+
+```
+/plugin install goldblum --marketplace riddlejack/Goldblum
+```
+
+It needs Claude Code 2.1.275 or later. Ask it to "make a link for my roommates" and they can open the list, without an account, and tap the ones they like.
+
+**Without it**, install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also takes care of Python:
 
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh                                         # Mac, Linux
@@ -29,11 +37,13 @@ goldblum find "Austin, TX" --beds 3 --baths 2 --budget 1100 \
   --work "Jo: Austin Central Library, 45 min, transit"
 ```
 
-`--budget` is per person. The first run takes a few minutes, then opens a ranked shortlist in your browser. If you'd rather fill in a form, run `goldblum` on its own.
+`--budget` is per person. The first run takes a few minutes, then opens the list in your browser at `localhost:8765`, or the next free number if that one is taken. The page works for as long as the terminal is running; press Ctrl-C to stop it, and run `goldblum` in the same folder to open it again. If you'd rather fill in a form, run `goldblum` on its own.
 
-That exact search, on December 22, 2026, took 3 minutes 35 seconds and saved 710 listings. With copies and reposts merged, that day's listings come to 635 homes. 28 pass every limit we could check. 50 more have no commute time, because Goldblum could not place them on the map.
+That exact search, on December 27, 2026, took 4 minutes 11 seconds from a fresh install. It came to 648 apartments: 10 fit every limit, and 12 might, because the ad left something out or had an income limit or a waiting list. Another 57 had no commute time.
 
-![The shortlist: apartments ranked for three roommates, with each person's commute drawn against their limit and the rent each against the budget.](docs/assets/demo-shortlist.png)
+![The app: limits for rent, bedrooms and each person's commute along the top, apartments that fit on the left with a photo, rent and everyone's minutes, and a map of them on the right.](docs/assets/app.png)
+
+*Invented apartments, stock photos ([credits](site/demo/photos/CREDITS.txt)).*
 
 ## Why I built it
 
@@ -43,13 +53,13 @@ So I collected everything I could find: 32,242 listing captures, which came down
 
 ## What it does
 
-**Everyone's commute, both ways.** Each person has their own workplace, limit and way of travelling: transit, bike, walk or drive. Goldblum checks several departure times, so you see a typical trip and a bad day rather than one lucky connection. Drag a limit and the list re-ranks.
+**Everyone's commute, both ways.** Each person has their own workplace, limit and way of travelling: transit, bike, walk or drive. Goldblum checks several departure times, so you see a typical trip and a bad day rather than one lucky connection. Change a limit and the list updates at once.
 
-**What it really costs.** Rent is worked out after free months and monthly fees. Tell it what an hour of commuting is worth to you and it adds that too, so a cheap place an hour away stops looking cheap. It can also suggest a rent split where the person with the longest trip pays less.
+**What it really costs.** Rent is worked out after free months and monthly fees, for the whole place and for each of you. Places up to 10% over your limit are kept as close calls, so $50 more for a much shorter trip doesn't disappear.
 
-**Fewer bad leads.** The same home on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another home beats this one on everything known, and when a rent is low enough to check for a scam. Missing facts stay visible as things to ask about; they never quietly rule a place out, and a home with no commute time is listed but not counted as passing.
+**Fewer bad leads.** The same apartment on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another apartment beats this one on everything known, and when a rent is low enough to check for a scam. When an ad leaves something out, the place is listed under "might fit" with what to ask. When an ad gives no street address, its commutes say "about".
 
-**It keeps looking.** Get a message when a new home passes everyone's limits or a price drops:
+**It keeps looking.** Get a message when a new apartment fits everyone's limits or a price drops:
 
 ```sh
 goldblum watch --every 30m --notify https://ntfy.sh/your-secret-topic
@@ -57,7 +67,11 @@ goldblum watch --every 30m --notify https://ntfy.sh/your-secret-topic
 
 ntfy, Discord, Slack, Telegram and plain webhooks are supported.
 
-**The rest of the hunt.** Compare up to four finalists side by side, track tours from first message to signed lease, and send roommates a single HTML file that leaves out your workplaces and notes.
+**The rest of the hunt.** Compare up to four finalists side by side and track tours from first message to signed lease.
+
+**Roommates join in without installing anything.** Send them one page. They tap the ones they like and paste their picks back to you, and everyone's likes show on your list. The page leaves out workplaces and your notes, and it doesn't say whose commute is whose unless you ask it to.
+
+![The page roommates open: saved apartments with rent, minutes for each person and a Like button.](docs/assets/roommates.png)
 
 ## Does it work in my city?
 
@@ -80,9 +94,9 @@ Any US city should work the same way. Elsewhere you may only get Craigslist, plu
 
 **Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world.
 
-## With Claude Code, Codex or another agent
+## With Codex or another agent
 
-You don't need one. If you use one, it can hunt down local property managers and read the browser-only sites for you:
+You don't need one. If you use one, it can hunt down local property managers and read the browser-only sites for you. In Claude Code this comes on top of the plug-in:
 
 ```sh
 mkdir my-search && cd my-search && goldblum skills install
@@ -92,9 +106,9 @@ Then ask it to *use setup-search to find us a 3-bedroom in Austin*. Agents draft
 
 ## How the commute maths works
 
-Asking a router for one trip at a time means homes × people × directions. For 300 homes and three people that is 1,800 requests, more than twice the daily amount Transitous asks projects to stay under.
+Asking a router for one trip at a time means apartments × people × directions. For 300 apartments and three people that is 1,800 requests, more than twice the daily amount Transitous asks projects to stay under.
 
-Goldblum asks the reverse question instead: from this workplace, how long to each of these 100-odd homes? That took 96 requests for the same 300 homes, including several departure times. Answers are cached, so new listings only cost what's new. Against individual trip plans, typical times were off by 1.3 minutes on average, both on 45 random points in Chicago and on 15 in London. The worst was 6.5 minutes, and about one trip in twelve in Chicago was off by more than 3.
+Goldblum asks the reverse question instead: from this workplace, how long to each of these 100-odd apartments? That took 96 requests for the same 300, including several departure times. Answers are cached, so new listings only cost what's new. Against individual trip plans, typical times were off by 1.3 minutes on average, both on 45 random points in Chicago and on 15 in London. The worst was 6.5 minutes, and about one trip in twelve in Chicago was off by more than 3.
 
 The map uses one request per workplace, which returns the travel time to every stop in reach. The overlap is worked out in your browser, so dragging a limit needs no server. [Routing details](docs/routing.md), including how to run your own router.
 
@@ -102,9 +116,9 @@ These are timetable estimates. Driving times ignore traffic. Check your finalist
 
 ## Privacy and scraping
 
-Your search lives in a `.goldblum/` folder on your computer. Rounded coordinates go to the routing service and addresses to the geocoder; nothing goes to me. The map keeps workplaces in the part of the link after `#`, which browsers don't send to the site, but anyone you share the link with can see them.
+Your search lives in a `.goldblum/` folder on your computer. Rounded coordinates go to the routing service and addresses to the geocoder; nothing goes to me. Photos load from the rental site that has the ad, so that site sees your computer asking for them; Goldblum keeps the link, not the picture. The map keeps workplaces in the part of the link after `#`, which browsers don't send to the site, but anyone you share the link with can see them.
 
-By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms don't allow automated reading. Which sources you run, and how, is your decision: every source can be switched on or off, and [the settings are documented](docs/collection.md).
+By default the collectors read `robots.txt`, go slowly, and stop when a site says no. Craigslist's results leave out photos and addresses, so Goldblum also opens up to 40 of the ads that fit or might, three seconds apart. Checking whether a saved ad is still up follows the same rules. The optional HomeHarvest source makes its own requests and does not check `robots.txt`. Some sites' terms ban automated reading, [Craigslist's](https://www.craigslist.org/about/terms.of.use.html) and [Rightmove's](https://www.rightmove.co.uk/c/terms-of-use/) among them, and a site could block you for it. Both are on by default, and whether to take that risk is your call: switch any source on or off in the app under **Brief & sources**. The rest of the settings are [documented here](docs/collection.md).
 
 ## Commands
 
@@ -113,7 +127,7 @@ goldblum                         # open the app
 goldblum find "City, ST" ...     # search, time commutes, rank
 goldblum find                    # refresh the saved search
 goldblum watch --notify URL      # tell me about new matches
-goldblum recheck                 # are my shortlisted homes still listed?
+goldblum recheck                 # are my saved apartments still listed?
 goldblum share --output list.html
 goldblum demo --serve            # invented apartments, nothing fetched
 goldblum doctor                  # what's installed and working

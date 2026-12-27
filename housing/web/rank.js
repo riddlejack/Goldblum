@@ -1,8 +1,8 @@
 /* The ranking's arithmetic for the browser, so a slider answers at once. It repeats housing/ranking.py line for line:
  * change one and change the other (tests/test_app.py scores the same homes with both and compares).
  *
- * Only what a slider can move is worked out here: commutes against edited caps, weights, and the value of time. The
- * parts that cannot move (bathrooms, space, evidence, grouping of copies, price checks) come from the server's scores.
+ * Everything a filter or the sort order can move is worked out here: every limit, commutes against edited caps, and
+ * the weights. What cannot move (evidence, grouping of copies, price checks) comes from the server's scores.
  *
  * Loads as a plain script (window.GoldblumRank) or with require(). */
 (function (root) {
@@ -13,10 +13,12 @@
   const DEFAULT_CAP = 40;
   const MIN_CAP = 15;
   const SPEC_FIELDS = ["bedrooms", "bathrooms", "sqft", "pets", "parking", "available_date", "income_restricted"];
+  const LIMITED = ["Income-restricted", "Waiting list"]; // the tags search.income_restricted looks for
   const TIERS = { contact_now: 0, strong_next: 1, watch: 2, ruled_out: 3 };
 
   const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   const clamp = (v) => Math.max(0, Math.min(100, v));
+  const asc = (v, worst, best) => (best <= worst ? (v >= best ? 100 : 0) : clamp(((v - worst) / (best - worst)) * 100));
   const desc = (v, best, worst) => (worst <= best ? (v <= best ? 100 : 0) : clamp(((worst - v) / (worst - best)) * 100));
 
   /* Python's round(): an exact half goes to the even neighbour, anything else to the nearest. */
@@ -129,28 +131,69 @@
     return Object.fromEntries(ids.map((id) => [id, shares[id] / 100]));
   }
 
-  /* search.assess for the commute: a trip too long, or none at all, rules a home out even while another is unknown. */
-  function assess(base, ranking) {
-    const excluded = (base.excluded || []).filter((f) => f !== "commute");
-    const needs = (base.needs_check || []).filter((f) => f !== "commute");
+  /* search.assess: which limits a home breaks, and which facts a limit needs that the listing doesn't give. */
+  function assess(listing, base, search, ranking) {
+    const excluded = [];
+    const needs = [];
+    const cost = num(base.effective_monthly_cost);
+    const lowest = num(search.min_rent);
+    const highest = num(search.max_rent);
+    if (lowest !== null || highest !== null) {
+      if (cost === null) needs.push("rent");
+      else if ((highest !== null && cost > highest) || (lowest !== null && cost < lowest)) excluded.push("rent");
+    }
+    for (const [field, limit] of [["bedrooms", "min_bedrooms"], ["bathrooms", "min_bathrooms"], ["sqft", "min_sqft"]]) {
+      const least = num(search[limit]);
+      if (least === null) continue;
+      const value = num(listing[field]);
+      if (value === null) needs.push(field);
+      else if (value < least) excluded.push(field);
+    }
+    for (const [field, limit] of [["pets", "pets_required"], ["parking", "parking_required"]]) {
+      if (!search[limit]) continue;
+      if (listing[field] === null || listing[field] === undefined) needs.push(field);
+      else if (!listing[field]) excluded.push(field);
+    }
+    if (search.move_in_date) {
+      if (!base.available_on) needs.push("available_date");
+      else if (base.available_on !== "now" && base.available_on > search.move_in_date) excluded.push("available_date");
+    }
+    if (search.income_restricted === "exclude" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) excluded.push("income_restricted");
+    else if (search.income_restricted !== "include" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) needs.push("income_restricted");
     if (ranking) {
+      // A trip too long, or none at all, rules a home out even while another person's is unknown.
       if (ranking.over_cap_count > 0 || (ranking.no_trip_people || []).length) excluded.push("commute");
       else if (!ranking.complete) needs.push("commute");
     }
-    return { excluded, needs_check: needs, eligible: !excluded.length, passes: !excluded.length && !needs.includes("commute") };
+    return { excluded, needs_check: needs, eligible: !excluded.length, passes: !excluded.length && needs.every((f) => f === "available_date") };
   }
 
-  function household(config) {
-    const search = (config && config.search) || {};
+  /* search.might_fit: every commute is within its limit, but the ad leaves out something else that a limit needs. */
+  const mightFit = (x) => x.eligible && !x.passes && !x.needs_check.includes("commute");
+
+  function household(config, limits) {
+    const search = limits || (config && config.search) || {};
     const people = (config && config.people) || [];
     const residents = Math.trunc(num(search.residents) || people.length || 1);
     const budget = num(search.budget_per_person) ?? (num(search.max_rent) !== null ? num(search.max_rent) / residents : null);
-    return { residents, budget, hourValue: num(search.value_of_time_per_hour) };
+    return { residents, budget, hourValue: num(search.value_of_time_per_hour), search };
+  }
+
+  function bathsScore(baths, home) {
+    if (num(baths) === null) return null;
+    const target = num(home.search.min_bathrooms) || Math.max(1, home.residents * 0.75);
+    return round(asc(baths, Math.max(0.5, target * 0.5), Math.max(target, home.residents)));
+  }
+
+  function spaceScore(sqft, home) {
+    if (num(sqft) === null) return null;
+    const least = num(home.search.min_sqft) ? home.search.min_sqft / home.residents : 250;
+    return round(asc(sqft / home.residents, Math.max(150, least * 0.75), Math.max(500, least * 1.5)));
   }
 
   /* ranking.score_listing. `base` is the server's score for the same listing. */
   function scoreListing(listing, base, ranking, weights, home) {
-    const verdict = assess(base, ranking);
+    const verdict = assess(listing, base, home.search, ranking);
     const cost = num(base.effective_monthly_cost);
     const each = cost !== null ? round(cost / home.residents, 2) : null;
     const stats = commuteStats(ranking);
@@ -162,8 +205,8 @@
     const components = {
       rent: each === null ? null : home.budget !== null && home.budget > 0 ? round(desc(each, home.budget * 0.72, home.budget * 1.35)) : round(desc(each, 800, 2400)),
       commute: stats ? round(clamp(stats.household_score - 20 * stats.over_cap_count)) : null,
-      bathrooms: parts.bathrooms ?? null,
-      space: parts.space ?? null,
+      bathrooms: bathsScore(listing.bathrooms, home),
+      space: spaceScore(listing.sqft, home),
       evidence: parts.evidence ?? null,
     };
     const known = WEIGHT_KEYS.filter((k) => components[k] !== null);
@@ -191,6 +234,8 @@
       tier: !pipeline.tier || pipeline.tier === "auto" ? suggested : pipeline.tier,
       ...verdict,
       held: Boolean(base.held),
+      approximate: base.approximate || null,
+      available_on: base.available_on ?? null,
       effective_monthly_cost: cost,
       cost_per_person: each,
       components,
@@ -208,10 +253,10 @@
 
   /* ranking.score_all: every listing scored and in rank order. data is the payload of /api/state. */
   function scoreAll(data, options) {
-    const { weights, caps = {} } = options;
+    const { weights, caps = {}, search = null } = options; // search: limits edited on the page, in place of the saved ones
     const byId = new Map((data.scored || []).map((s) => [String(s.listing_id), s]));
     const trips = new Map((data.rankings || []).map((r) => [String(r.listing_id), r]));
-    const home = household(data.config);
+    const home = household(data.config, search);
     const out = (data.listings || []).map((listing) => {
       const ranking = withCaps(trips.get(String(listing.id)), caps);
       const item = scoreListing(listing, byId.get(String(listing.id)) || {}, ranking, weights, home);
@@ -219,12 +264,15 @@
       item.commute = ranking;
       return item;
     });
-    // Homes that pass, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
-    const group = (x) => (x.passes || ((x.listing.pipeline || {}).tier || "auto") !== "auto" ? 0 : x.eligible ? 1 : 2);
+    // Homes that fit, then those that might, then those with no commute time yet, then those over a limit. A tier you set yourself wins.
+    const chosen = (x) => ((x.listing.pipeline || {}).tier || "auto") !== "auto";
+    const group = (x) => (x.passes || chosen(x) ? 0 : mightFit(x) ? 1 : x.eligible ? 2 : 3);
+    const vague = (x) => Number(Boolean(x.approximate) && !chosen(x)); // an approximate commute never outranks one from an address
     out.sort((a, b) =>
       Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
       || Number(a.held) - Number(b.held)
       || group(a) - group(b)
+      || vague(a) - vague(b)
       || (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
       || Number(b.eligible) - Number(a.eligible)
       || b.score - a.score
@@ -255,7 +303,7 @@
     return null;
   }
 
-  const api = { WEIGHT_KEYS, SPEC_FIELDS, round, withCaps, commuteStats, rentSplit, household, scoreAll, stretch };
+  const api = { WEIGHT_KEYS, SPEC_FIELDS, round, withCaps, commuteStats, rentSplit, household, scoreAll, mightFit, stretch };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.GoldblumRank = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

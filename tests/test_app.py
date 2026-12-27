@@ -8,8 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
@@ -21,6 +23,7 @@ from housing.config import default_config, save_config
 from housing.ranking import WEIGHT_PRESETS, score_all
 from housing.routing import rank_listings
 from housing.server import Handler
+from housing.picks import read_message, save_picks
 from housing.share import render_share_html
 from housing.store import Store
 
@@ -31,7 +34,7 @@ def cases(store):
     """The demo homes scored by Python after each kind of change a slider makes in the browser."""
     saved = state(store)
 
-    def case(name, *, weights="balanced", caps=None, hour=None, unknown=(), limited=(), broken=None):
+    def case(name, *, weights="balanced", caps=None, hour=None, limits=None, unknown=(), limited=(), broken=None):
         start = copy.deepcopy(saved)
         for row in start["listings"]:
             if row["id"] in limited:
@@ -46,6 +49,7 @@ def cases(store):
         start["rankings"] = rank_listings(start["listings"], config["people"], start["routes"])
         start["scored"] = score_all(start["listings"], config, start["rankings"])
         edited = copy.deepcopy(config)
+        edited["search"].update(limits or {})
         for person in edited["people"]:
             person["max_minutes"] = (caps or {}).get(person["id"], person["max_minutes"])
         after = rank_listings(start["listings"], edited["people"], start["routes"])
@@ -54,7 +58,7 @@ def cases(store):
         standing = {r["listing_id"]: [p["status"] for p in r["people"]] for r in after}
         if broken:
             assert {"timed", "over", "no_trip", "unknown"} <= {s for row in standing.values() for s in row}, standing
-        return {"name": name, "standing": standing, "state": start, "weights": weights, "caps": caps or {},
+        return {"name": name, "standing": standing, "state": start, "weights": weights, "caps": caps or {}, "search": edited["search"],
                 "expected": score_all(start["listings"], edited, after, weights=weights)}
 
     first, second = saved["listings"][0]["id"], saved["listings"][1]["id"]
@@ -66,8 +70,14 @@ def cases(store):
         *(case(f"preset {name}", weights=name) for name in WEIGHT_PRESETS),
         case("tight caps", caps={"riley": 18, "morgan": 12, "sam": 25}),
         case("loose caps and a priced hour", caps={"riley": 60, "sam": 75}, hour=15.5),
+        case("a lower rent and a floor", limits={"max_rent": 3300, "budget_per_person": 1100, "min_rent": 2400}),
+        case("fewer rooms, no dates", limits={"min_bedrooms": 2, "min_bathrooms": 1, "min_sqft": None, "move_in_date": None}),
+        case("more rooms, pets, parking, sooner", limits={"min_bedrooms": 4, "min_bathrooms": 2.5, "min_sqft": 1500, "pets_required": True,
+                                                          "parking_required": True, "move_in_date": "2027-01-10"}),
+        case("no limits but the commute", limits={k: None for k in ("max_rent", "budget_per_person", "min_bedrooms", "min_bathrooms", "min_sqft", "move_in_date")}),
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
         case("income limits", limited={first, second}),
+        case("income limits left out", limited={first, second}, limits={"income_restricted": "exclude"}),
         case("a busy router, one trip that does not exist", broken=broken),
         case("a busy router and looser caps", caps={"riley": 90, "sam": 12}, broken=broken),
         case("a busy router and tighter caps", caps={"riley": 15, "morgan": 9, "sam": 9}, broken=broken),
@@ -84,7 +94,7 @@ def test_browser_and_python_agree_on_the_demo(tmp_path):
     # Same words, different evidence ages: freeze the clock-dependent part by handing the browser Python's own components.
     path = tmp_path / "cases.json"
     path.write_text(json.dumps(cases(store)), encoding="utf-8")
-    done = subprocess.run([node, "--test", str(ROOT / "tests/app.test.mjs")], capture_output=True, text=True,
+    done = subprocess.run([node, "--test", str(ROOT / "tests/app.test.mjs")], capture_output=True, text=True, encoding="utf-8",
                           env={**os.environ, "GOLDBLUM_CASES": str(path)})
     assert done.returncode == 0, done.stdout[-5000:] + done.stderr[-1000:]
 
@@ -148,11 +158,31 @@ def test_a_running_search_shows_matched_workplaces_and_can_be_stopped(app, monke
     monkeypatch.setattr(find, "gather", gather)
     post(url + "/api/find", {"city": "Austin, TX", "beds": 2, "people": 2, "work": ["Alex: 500 W 2nd St, 40 min, transit or bike"]})
     status = until(url, lambda s: s["stage"] == "collect")
-    assert status["workplaces"] == [{"name": "Alex", "place": "500 W 2nd St", "matched": "500 W 2nd St, AUSTIN, TX", "cap": 40, "modes": ["transit", "bike", "walk"]}]
+    assert status["workplaces"] == [{"name": "Alex", "place": "500 W 2nd St", "matched": "500 W 2nd St, AUSTIN, TX", "lat": 30.26, "lon": -97.75, "cap": 40, "modes": ["transit", "bike", "walk"]}]
     post(url + "/api/find/stop", {})
     status = until(url, lambda s: not s["running"])
     assert status["error"].startswith("Stopped") and status["result"] is None
     assert post(url + "/api/config", json.load(urlopen(url + "/api/state"))["config"])["saved"]  # The lock is free again.
+
+
+def test_a_source_can_be_switched_off_and_stays_off(app):
+    store, url = app
+    save_config(store.workspace, default_config())
+    post(url + "/api/setup", {"city": "Austin, TX", "search": {}})
+
+    def on():
+        return {s["adapter"] for s in json.load(urlopen(url + "/api/state"))["config"]["sources"] if s["enabled"]}
+
+    assert "rentable" in on()
+    assert post(url + "/api/sources/switch", {"id": "rentable-austin-tx", "enabled": False})["source"]["enabled"] is False
+    assert "rentable" not in on()
+    post(url + "/api/setup", {"city": "Austin, TX", "search": {"min_bedrooms": 2}})  # Every refresh saves the search again.
+    assert "rentable" not in on()
+    post(url + "/api/sources/switch", {"id": "rentable-austin-tx", "enabled": True})
+    assert "rentable" in on()
+    for wrong in ({"id": "nobody", "enabled": True}, {"id": "rentable-austin-tx", "enabled": "yes"}):
+        with pytest.raises(HTTPError):
+            post(url + "/api/sources/switch", wrong)
 
 
 def test_share_page_shows_one_row_per_home_with_its_other_sites(tmp_path):
@@ -160,9 +190,9 @@ def test_share_page_shows_one_row_per_home_with_its_other_sites(tmp_path):
     seed_demo(store)
     current = state(store)
     html = render_share_html(current["listings"], current["config"], current["rankings"])
-    assert html.count("Printing House Loft") == 1 and "3 Bed Loft Near the Loop" not in html
+    assert html.count("<h2>Printing House Loft") == 1 and "3 Bed Loft Near the Loop" not in html
     assert "Also on example-portal $3,750, example-craigslist $3,690" in html
-    assert "Bad day: Person 1 46" in html
+    assert "On a bad day: Person 1 46" in html
     assert html.count("Check this price") == 1  # Said once, in full
 
 
@@ -173,8 +203,41 @@ def test_a_shared_file_says_what_it_leaves_out(tmp_path):
     current = state(store)
     args = current["listings"], current["config"], current["rankings"]
     without, included = render_share_html(*args), render_share_html(*args, include_notes=True)
-    assert "any private notes are left out" in without and "boiler" not in without
-    assert "Private notes on these homes are included" in included and "notes are left out" not in included and "boiler" in included
+    assert "so are private notes" in without and "boiler" not in without
+    assert "so are private notes" not in included and "Where everyone works is left out." in included and "boiler" in included
+    assert "Riley" not in without and "Riley" in render_share_html(*args, include_names=True)
+
+
+def test_a_roommates_picks_come_back_from_the_shared_page(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    current = state(store)
+    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    code = re.search(r'data-code="([0-9a-f]{6})" data-name="Skyline 3BR"', page)[1]
+    message = f"see below!\nPriya’s picks\n- Skyline 3BR, $1,180 [{code}]\n- Gone, $900 [ffffff]\n\nsam's picks\n"
+    saved = [save_picks(store, name, codes) for name, codes in read_message(message)]
+    assert saved == [{"name": "Priya", "likes": 1, "not_found": 1}, {"name": "Sam", "likes": 0, "not_found": 0}]  # "sam" replaces Sam
+    current = state(store)
+    assert current["picks"]["Priya"] == ["example-appfolio:loop-2207"] and current["picks"]["Sam"] == []
+    page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
+    assert "Liked by Morgan, Priya" in page
+    with pytest.raises(ValueError, match="picks from the shared page"):
+        read_message("hey what about this one")
+
+
+def test_picks_read_from_a_file_keep_their_curly_quotes(tmp_path):
+    seed_demo(Store(tmp_path / "s"))
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}  # What a Windows console uses.
+    done = subprocess.run([sys.executable, "-c", "import sys; from housing.cli import main; sys.exit(main())", "--workspace", str(tmp_path / "s"), "picks", "-"], cwd=ROOT, env=env,
+                          input="Zoë’s picks\n- Loft [ffffff]\n".encode(), capture_output=True)
+    assert json.loads(done.stdout)["saved"] == [{"name": "Zoë", "likes": 0, "not_found": 1}], done.stderr
+
+
+def test_the_shared_page_cannot_be_broken_by_an_ad(tmp_path):
+    rows = [{"id": "x:1", "source": "x", "title": "</script><img src=x onerror=alert(1)>", "address": '1 "A" St', "url": "javascript:alert(1)", "rent": 900}]
+    page = render_share_html(rows, {"city": "</script><b>"}, [], picks={"</script><i>": ["x:1"]})
+    assert "<img src=x" not in page and "javascript:alert" not in page and "<i>" not in page.split('id="data">')[1]
+    assert page.count("</script>") == 2
 
 
 def test_the_first_form_asks_for_an_optional_move_in_date():

@@ -193,6 +193,34 @@ def test_unit_missing_on_one_site_groups_only_when_unambiguous():
     assert ids(named, {**bare, "grain": "floorplan"}) == []
 
 
+def test_one_building_on_two_sites_is_one_home_per_size():
+    street = "1200 Invented Ln, Austin, TX"
+    one = home("rentable:1", address=street, title="Loft", grain="floorplan", bathrooms=None)
+    two = home("aptlist:2", address="1200 Invented Lane, Austin, TX 78757", title="Loft Apartments", grain="floorplan")
+    assert ids(one, two) == [["aptlist:2", "rentable:1"]]
+    assert ids(one, {**two, "rent": None}) == [["aptlist:2", "rentable:1"]]
+    assert ids(one, {**two, "grain": "unit", "title": street, "unit": None}) == [["aptlist:2", "rentable:1"]]
+    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204"}, {"source": "rentable"}):
+        assert ids(one, {**two, **other}) == []
+
+
+def test_one_building_advertised_twice_on_one_site():
+    pin = {"address": "1200 Invented Ln, Austin, TX", "grain": "floorplan", "bathrooms": None, "sqft": None, "rent": 1681, "lat": 30.3, "lon": -97.7}
+    one, two = home("rentable:1099-3bed", title="Loft", **pin), home("rentable:1147-3bed", title="Loft Apartments", **pin)
+    assert ids(one, two) == [["rentable:1099-3bed", "rentable:1147-3bed"]]
+    other_site = home("aptlist:9", title="Loft Apartments", **{**pin, "rent": 1750, "bathrooms": 2})
+    assert ids(one, two, other_site) == [["aptlist:9", "rentable:1099-3bed", "rentable:1147-3bed"]]
+    for other in ({"rent": 1700}, {"bedrooms": 2}, {"lat": 30.4}, {"address": "1202 Invented Ln, Austin, TX"}):
+        assert ids(one, {**two, **other}) == []
+
+
+def test_a_whole_building_ad_with_no_rent_is_its_floorplan_on_another_site():
+    plan = home("aptlist:1", address="1200 W Invented Ln, Austin, TX 78756", title="June Loft", grain="floorplan", rent=1928)
+    whole = home("affordable:2", address="1200 W Invented Ln, 101, Austin, TX 78756", title="1200 W Invented Ln, 101", grain="property", rent=None, bathrooms=None, sqft=None)
+    assert ids(plan, whole) == [["affordable:2", "aptlist:1"]]
+    assert ids(plan, {**whole, "bedrooms": None}) == [] and ids(plan, {**whole, "rent": 900}) == []
+
+
 def test_look_alikes_stay_separate():
     a = home("zil:1", address="100 Park Ave, Springfield", unit="2A", grain="unit")
     assert ids(a, {**a, "id": "cl:2", "source": "cl", "address": "100 Park Ave S, Springfield"}) == []

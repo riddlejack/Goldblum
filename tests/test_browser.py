@@ -76,7 +76,7 @@ try {{
 }}
 """
     completed = subprocess.run(
-        [shutil.which("node"), "-e", program], capture_output=True, text=True, check=False,
+        [shutil.which("node"), "-e", program], capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert completed.returncode == 0, completed.stderr
 
@@ -108,7 +108,7 @@ def run_in_chrome(script, body, folder):
         f'<script>document.getElementById("out").textContent = JSON.stringify(({script})());</script>', encoding="utf-8")
     done = subprocess.run([CHROME, "--headless=new", "--no-sandbox", f"--user-data-dir={folder / 'profile'}", "--no-first-run",
                            "--host-resolver-rules=MAP * ~NOTFOUND", "--dump-dom", page.as_uri()],
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, encoding="utf-8", timeout=60)
     return json.loads(html.unescape(done.stdout.split('<pre id="out">')[1].split("</pre>")[0]))
 
 

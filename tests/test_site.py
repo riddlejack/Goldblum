@@ -21,7 +21,7 @@ def test_page_maths_and_links():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    done = subprocess.run([node, "--test", str(ROOT / "tests/site.test.mjs")], capture_output=True, text=True)
+    done = subprocess.run([node, "--test", str(ROOT / "tests/site.test.mjs")], capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-1000:]
 
 
@@ -61,18 +61,21 @@ def test_saved_examples_match_their_cities():
             assert abs(sum(flat[0::4]) / 1e4 - person["lat"]) < 1.5  # the steps add up to the last stop's latitude
 
 
-def test_hosted_demo_is_the_app_on_invented_homes(tmp_path):
+def test_hosted_demo_is_the_app_on_invented_apartments(tmp_path):
     out = build(tmp_path / "page") / "demo"
     html = (out / "index.html").read_text(encoding="utf-8")
     for ref in re.findall(r'(?:src|href)="([^"#]+)"', html):
         if "://" not in ref:
             assert not ref.startswith("/") and (out / ref).resolve().is_file(), ref
-    assert html.index("demo.js") < html.index('src="app.js"') and "Every home here is invented" in html
+    assert html.index("demo.js") < html.index('src="app.js"') and "Every apartment here is invented" in html
     assert '"/api/' not in html and 'url("/' not in (out / "style.css").read_text(encoding="utf-8")
     assert (out / "app.js").read_bytes() == (ROOT / "housing/web/app.js").read_bytes()
     state = json.loads((out / "state.json").read_text(encoding="utf-8"))
     assert all(row["synthetic"] for row in state["listings"]) and "results" not in state["routes"]
     assert str(tmp_path) not in json.dumps(state)
+    photos = [row["photo_url"] for row in state["listings"] if row.get("photo_url")]
+    credits = (out / "photos/CREDITS.txt").read_text(encoding="utf-8")
+    assert len(photos) == 6 and all((out / photo).is_file() and photo.split("/")[1] in credits for photo in photos)
     homes = [row for row in state["scored"] if row["group_lead"] == row["listing_id"]]
     # every feature the demo is there to show
     assert any(len(row["also_on"]) == 2 for row in homes) and sum(bool(row["price_flag"]) for row in homes) == 1

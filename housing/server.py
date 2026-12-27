@@ -17,7 +17,7 @@ from .config import load_config, save_config
 from .ranking import WEIGHT_KEYS, WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
 from .share import render_share_html
-from .store import export_csv, now
+from .store import PHOTO_HOSTS, export_csv, now
 
 _FAVICON_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -76,7 +76,7 @@ class FindJob:
             if stage == "workplaces" and status in ("done", "warning"):  # Shown while the rest runs, so a wrong match is caught early.
                 people = load_config(store.workspace)["people"]
                 places = [{"name": p.get("name") or p["id"], "place": d.get("name"), "matched": d.get("matched_address"),
-                           "cap": p.get("max_minutes"), "modes": p["modes"]} for p in people for d in p["destinations"][:1]]
+                           "lat": d.get("lat"), "lon": d.get("lon"), "cap": p.get("max_minutes"), "modes": p["modes"]} for p in people for d in p["destinations"][:1]]
                 with self._guard:
                     self._status["workplaces"] = places
 
@@ -133,7 +133,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+            "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com "
+            + " ".join(f"https://{host}" for host in PHOTO_HOSTS) + "; "
             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         if self.path == "/api/export.csv":
@@ -153,6 +154,12 @@ class Handler(BaseHTTPRequestHandler):
     def job(self) -> FindJob:
         return self._jobs.setdefault(self.server, FindJob())
 
+    def add_picks(self, body) -> dict:
+        from .picks import read_message, save_picks
+        if not isinstance(body, dict) or not isinstance(body.get("message"), str):
+            raise ValueError("Expected {message: the text a roommate sent}")
+        return {"saved": [save_picks(self.store, name, codes) for name, codes in read_message(body["message"])]}
+
     def do_GET(self):
         if not self.local_request():
             self.send(403, {"error": "Local requests only"})
@@ -168,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, export_csv(self.store.listings()), "text/csv")
             elif path == "/api/share.html":
                 current = state(self.store)
-                html = render_share_html(current["listings"], current["config"], current["rankings"])
+                html = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
                 self.send(200, html, "text/html")
             elif path == "/api/find/status":
                 self.send(200, self.job().status())
@@ -228,9 +235,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, self.job().stop())
                 return
             # Shortlisting and tour notes are single database writes, so they stay available during a long search.
-            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline"):
+            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
                 if not isinstance(body, dict):
-                    raise ValueError("Expected an object with a listing id")
+                    raise ValueError("Expected an object")
+                if self.path == "/api/picks":
+                    self.send(200, self.add_picks(body))
+                    return
                 if self.path == "/api/annotation":
                     self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
                 else:
@@ -248,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict) or not isinstance(body.get("listings"), list):
                         raise ValueError("Expected {listings: [...]}")
                     self.send(200, self.store.import_rows(body["listings"]))
+                elif self.path == "/api/picks":
+                    self.send(200, self.add_picks(body))
                 elif self.path == "/api/assisted-import":
                     from .assisted import ingest
                     self.send(200, ingest(self.store, body))
@@ -322,6 +334,16 @@ class Handler(BaseHTTPRequestHandler):
                     cfg["sources"] = existing + [source]
                     save_config(self.store.workspace, cfg)
                     self.send(200, {"saved": True, "source": source, "sources": cfg["sources"]})
+                elif self.path == "/api/sources/switch":
+                    if not isinstance(body, dict) or not isinstance(body.get("enabled"), bool):
+                        raise ValueError("Expected {id, enabled: true or false}")
+                    cfg = load_config(self.store.workspace)
+                    source = next((s for s in cfg.get("sources", []) if s["id"] == body.get("id")), None)
+                    if source is None:
+                        raise ValueError(f"Unknown source: {body.get('id')}")
+                    source["enabled"] = body["enabled"]
+                    save_config(self.store.workspace, cfg)
+                    self.send(200, {"saved": True, "source": source})
                 elif self.path == "/api/geocode-listings":
                     if not isinstance(body, dict):
                         raise ValueError("Expected geocode options")

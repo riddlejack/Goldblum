@@ -105,6 +105,6 @@ def prepare(workspace, config, *, download=False, refresh=False, city=None):
     settings.setdefault("threads", 2)
     settings.setdefault("max_memory_gb", 4)
     result["downloaded"] = True
-    (folder / "sources.json").write_text(json.dumps(result, indent=2) + "\n")
+    (folder / "sources.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     save_config(workspace, config)
     return result
