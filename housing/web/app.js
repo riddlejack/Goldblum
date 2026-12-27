@@ -133,26 +133,6 @@
     return "under";
   }
 
-  const pct = (v) => `${Math.max(0, Math.min(100, v * 100))}%`;
-
-  // A meter: the value as a bar (grey under the limit, amber within 10% of it, red past it), the limit a dark tick.
-  function meter(value, limit, max, band, cls) {
-    const bar = el("span", `meter${cls ? ` ${cls}` : ""}`);
-    if (band) bar.dataset.band = band;
-    if (value !== null && value !== undefined) {
-      const fill = el("span", "meter-fill");
-      fill.style.width = pct(value / max);
-      bar.append(fill);
-    }
-    if (limit !== null && limit !== undefined) {
-      const tick = el("span", "meter-cap");
-      tick.style.left = pct(limit / max);
-      bar.append(tick);
-    }
-    return bar;
-  }
-
-
   function budgetEach() {
     const search = state.config.search || {};
     const res = residentsCount();
@@ -921,30 +901,25 @@
   ].filter(Boolean).join(" · ");
 
   // Everyone's trip against their own limit: the bar is full at the limit
-  function commuteBars(item) {
-    const box = el("div", "trips");
-    const names = personNames();
-    if (!people().length) return box;
+  // Everyone's trip in words. The limit is only said when a trip is close to it or past it.
+  function commuteLine(item) {
+    if (!people().length) return document.createDocumentFragment();
+    const box = el("p", "trips");
     if (!item.commute) {
-      box.append(el("p", "trip-none", num(item.listing.lat) === null ? "No address to time a commute from" : "Commute not timed yet"));
+      box.append(el("span", "trip-none", num(item.listing.lat) === null ? "No address to time a commute from" : "Commute not timed yet"));
       return box;
     }
+    const names = personNames();
     item.commute.people.forEach((p) => {
       const worst = num(p.worst_leg_minutes);
       const cap = num(p.max_minutes);
-      const row = el("div", "trip");
       const band = capBand(worst, cap);
-      if (band) row.dataset.band = band;
-      row.append(el("span", "trip-name", names.get(String(p.person_id)) || p.person_id));
-      row.append(meter(worst, null, cap || 60, band, "trip-bar"));
-      const time = el("span", "trip-min");
-      if (worst === null) time.textContent = p.status === "no_trip" ? "no trip" : "not timed";
-      else {
-        time.append(el("b", "", String(Math.round(worst))));
-        time.append(document.createTextNode(cap === null ? " min" : ` of ${cap} min`));
-      }
-      row.append(time);
-      box.append(row);
+      const trip = el("span", "trip");
+      if (band) trip.dataset.band = band;
+      trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
+      if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
+      else trip.append(el("b", "", `${Math.round(worst)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
+      box.append(trip);
     });
     return box;
   }
@@ -1012,14 +987,15 @@
     open.type = "button";
     open.dataset.key = "open";
     title.append(open);
+    if (best) title.append(el("span", "home-best", "Best match"));
     main.append(title, el("p", "home-where", [hood, streetOf(l)].filter(Boolean).join(", ")), priceLine(item), el("p", "home-facts", factsOf(l)));
     const misses = missesOf(item);
     if (misses.length) main.append(el("p", "home-note is-over", [misses.join(", "), tradeOf(item)].filter(Boolean).join(", ")));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
     else if (item.needs_check.filter((f) => f !== "commute").length) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(item.needs_check.filter((f) => f !== "commute").map((f) => FIELD_LABEL[f] || f.replace(/_/g, " ")))}`));
-    else if (best) main.append(el("p", "home-note", "Best match for your limits"));
-    card.append(photoOf(item), main, commuteBars(item), saveButton(item));
+    main.append(commuteLine(item));
+    card.append(photoOf(item), main, saveButton(item));
     card.addEventListener("click", (e) => { if (!e.target.closest("a, button:not(.home-open)")) openDetail(item.listing_id); });
     card.addEventListener("pointerenter", () => pinHover(item.listing_id, true));
     card.addEventListener("pointerleave", () => pinHover(item.listing_id, false));
@@ -1542,7 +1518,7 @@
     });
 
     if ((state.config.people || []).length) {
-      addSection("Commutes", "The longer of the trip there and back. A full bar is at that person’s limit.");
+      addSection("Commutes", "The longer of the trip there and back.");
       (state.config.people || []).forEach((person) => {
         const cap = capOverrides[person.id] ?? num(person.max_minutes);
         const legs = items.map((it) => {
@@ -1558,9 +1534,8 @@
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
           main.dataset.band = band || "under";
-          main.append(el("span", "cell-figure", `${worst}`), el("span", "commute-cell-mode", cap === null ? " min" : ` of ${cap} min`));
+          main.append(el("span", "cell-figure", `${worst}`), el("span", "commute-cell-mode", band === "tight" || band === "over" ? ` min, limit ${cap}` : " min"));
           frag.append(lines(main));
-          frag.append(meter(worst, null, cap || 60, band, "trip-bar compare-meter"));
           const sub = [pr.best_mode ? `By ${{ transit: "bus or train", drive: "car" }[pr.best_mode] || pr.best_mode}` : null, num(pr.bad_day_leg_minutes) !== null && Math.round(pr.bad_day_leg_minutes) > worst ? `${Math.round(pr.bad_day_leg_minutes)} on a bad day` : null].filter(Boolean).join(" · ");
           if (sub) frag.append(el("span", "cell-sub", sub));
           return frag;
@@ -1644,7 +1619,8 @@
     });
     cmp.append(box, el("span", "", "Compare"));
     status.append(cmp);
-    row.append(photoOf(item), main, commuteBars(item), status);
+    main.append(commuteLine(item));
+    row.append(photoOf(item), main, status);
 
     const foot = el("div", "saved-foot-row");
     const say = el("div", "saved-notes");

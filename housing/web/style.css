@@ -399,15 +399,6 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .commute-table th, .commute-table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--rule); text-align: left; }
 .commute-table th { color: var(--ink-3); font-weight: 400; font-size: 12.5px; }
 .commute-table .is-over { color: var(--over-text); }
-/* a bar against a limit: blue with room, amber within 10% of it, red past it */
-.meter { position: relative; display: block; height: 4px; border-radius: 2px; background: var(--track); }
-.meter-fill { position: absolute; left: 0; top: 0; bottom: 0; max-width: 100%; border-radius: 2px; background: var(--under); transition: width var(--dur-2) var(--ease), background-color var(--dur-1) var(--ease); }
-.meter[data-band="tight"] .meter-fill { background: var(--tight); }
-.meter[data-band="over"] .meter-fill { background: var(--over); }
-.meter-cap { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--ink); }
-.trip-bar { height: 6px; border-radius: 3px; }
-.trip-bar .meter-fill { border-radius: 3px; }
-
 /* ---------------------------------------------------------------- Homes fills the window: filters, then the list beside the map */
 [data-tab="homes"] .shell { max-width: none; padding: 0; }
 [data-tab="saved"] .shell { max-width: 1160px; }
@@ -524,7 +515,7 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 }
 .home {
   display: grid;
-  grid-template-columns: 196px minmax(0, 1fr);
+  grid-template-columns: 160px minmax(0, 1fr);
   gap: 0 18px;
   align-items: start;
   position: relative;
@@ -536,21 +527,20 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 @media (hover: hover) { .home:hover { border-color: var(--g9); } }
 .home.is-selected { border-color: var(--navy); outline: 1px solid var(--navy); }
 .home-main { min-width: 0; }
-.home > .photo { grid-row: 1 / 3; }
-.home > .home-main { margin-top: 14px; }
-.home > .trips { margin: 10px 0 14px; padding-top: 0; }
-.home > .btn-save { position: absolute; top: 14px; right: 16px; }
+.home > .home-main { margin: 11px 0 12px; }
+.home > .btn-save { position: absolute; top: 11px; right: 14px; height: 30px; }
+.home-best { font-size: 13.5px; font-weight: 600; color: var(--navy); }
 .home .home-name, .home .home-where { padding-right: 94px; }
 .photo { overflow: hidden; background: var(--g3); }
 .photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .photo.is-none { display: grid; place-items: center; color: var(--ink-3); font-size: 13px; }
-.home > .photo { align-self: stretch; min-height: 138px; position: relative; }
+.home > .photo { align-self: stretch; min-height: 116px; position: relative; }
 .home > .photo img { position: absolute; inset: 0; }
 .photo.is-wide { height: 260px; margin: -20px -28px 18px; }
 .photo.is-wide.is-none { height: 84px; }
 .photo.is-column { height: 132px; margin-bottom: 12px; border-radius: 6px; }
 .home-where { font-size: 14px; line-height: 20px; color: var(--ink-3); }
-.price { margin-top: 6px; font-size: 14px; line-height: 24px; color: var(--ink-2); }
+.price { margin-top: 3px; font-size: 14px; line-height: 24px; color: var(--ink-2); }
 .price b { font-size: 20px; letter-spacing: -0.015em; color: var(--ink); }
 .price-more { margin-left: 10px; font-size: 13.5px; color: var(--ink-3); }
 .home-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 17px; line-height: 23px; }
@@ -564,14 +554,13 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .btn-save { width: 82px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--rule-strong); color: var(--ink); }
 .btn-save.is-on { --mark: var(--navy); color: var(--navy); background: var(--navy-wash); box-shadow: inset 0 0 0 1px #c3d0e8; }
 
-/* everyone's trip: the bar is full at that person's limit */
-.trips { display: flex; flex-direction: column; gap: 4px; padding-top: 3px; }
-.trip { display: grid; grid-template-columns: 58px minmax(0, 1fr) 82px; align-items: center; gap: 10px; font-size: 13.5px; line-height: 20px; }
-.trip-name { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.trip-min { color: var(--ink-3); white-space: nowrap; text-align: right; }
-.trip-min b { color: var(--ink); }
-.trip[data-band="tight"] .trip-min b { color: var(--tight-text); }
-.trip[data-band="over"] .trip-min b { color: var(--over-text); }
+/* everyone's trip, in words: amber close to that person's limit, red past it */
+.trips { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 5px; font-size: 14px; line-height: 21px; color: var(--ink-3); }
+.trip { white-space: nowrap; }
+.trip-name { color: var(--ink-2); }
+.trip b { color: var(--ink); }
+.trip[data-band="tight"], .trip[data-band="tight"] b { color: var(--tight-text); }
+.trip[data-band="over"], .trip[data-band="over"] b { color: var(--over-text); }
 .trip-none { font-size: 13.5px; color: var(--ink-3); }
 .stack-divider { margin: 18px 0 4px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
 .more-rows { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; font-size: 13.5px; color: var(--ink-3); }
@@ -629,7 +618,7 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .saved-group { margin-bottom: 32px; }
 .saved-group h2 { margin-bottom: 12px; font-size: 17px; line-height: 24px; letter-spacing: -0.01em; }
 .group-count { margin-left: 8px; font-weight: 400; color: var(--ink-3); }
-.saved { display: grid; grid-template-columns: 148px minmax(0, 1fr) 250px 180px; gap: 0 24px; padding: 18px 20px 0; }
+.saved { display: grid; grid-template-columns: 148px minmax(0, 1fr) 180px; gap: 0 24px; padding: 18px 20px 0; }
 .saved > .photo { height: 104px; border-radius: 6px; }
 .saved + .saved { margin-top: 10px; }
 .saved-status { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
@@ -699,7 +688,6 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .band-note { margin-left: 8px; font-size: 13px; white-space: nowrap; }
 .commute-cell[data-band="tight"] .band-note { color: var(--tight-text); }
 .commute-cell[data-band="over"] .band-note { color: var(--over-text); }
-.compare-meter { max-width: 240px; margin: 9px 0 7px; }
 
 .events-list { margin: 0; padding: 0; list-style: none; }
 .events-list li { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
@@ -846,16 +834,12 @@ textarea.input { height: auto; }
 .saved-foot .btn { margin-top: 14px; }
 .saved-foot .events-list { margin-top: 8px; }
 
-/* a list with room for it puts the commutes beside the facts, so more apartments fit on a screen */
-@container cards (min-width: 640px) {
-  .home { grid-template-columns: 148px minmax(0, 1fr) 212px; grid-template-rows: auto 1fr; }
-  .home > .photo { min-height: 0; }
-  .home > .home-main { grid-row: 1 / 3; margin: 11px 0 12px; }
-  .home > .trips { grid-column: 3; margin: 11px 0 6px; gap: 2px; }
-  .home > .btn-save { position: static; grid-column: 3; justify-self: end; align-self: end; height: 28px; margin-bottom: 11px; }
-  .home .home-name, .home .home-where { padding-right: 0; }
-  .home .price { margin-top: 3px; }
-  .home .home-note { margin-top: 3px; }
+/* a wide list says where it is beside the name, which saves a line on every card */
+@container cards (min-width: 860px) {
+  .home-main { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
+  .home-main > * { grid-column: 1 / -1; }
+  .home-main > .home-name { grid-column: 1; padding-right: 0; }
+  .home-main > .home-where { grid-column: 2; }
 }
 
 /* ---------------------------------------------------------------- Narrower windows */
@@ -864,7 +848,6 @@ textarea.input { height: auto; }
   .masthead-inner { gap: 24px; }
   .filter-search { flex-basis: 170px; }
   .filter { padding: 0 28px 0 10px; background-position: right 10px center; }
-  .home { grid-template-columns: 160px minmax(0, 1fr); gap: 0 16px; }
   .split { grid-template-columns: minmax(480px, 1fr) minmax(0, 1fr); }
 }
 
@@ -877,8 +860,6 @@ textarea.input { height: auto; }
 @media (max-width: 1140px) {
   .brief-grid { grid-template-columns: minmax(0, 1fr); }
   .saved { grid-template-columns: 148px minmax(0, 1fr) 180px; gap: 14px 24px; }
-  .saved > .photo { grid-row: 1 / 3; height: auto; }
-  .saved .trips { grid-column: 2 / -1; grid-row: 2; max-width: 420px; }
   .saved-foot-row { margin-top: 0; }
 }
 
@@ -933,7 +914,7 @@ textarea.input { height: auto; }
   .home { grid-template-columns: minmax(0, 1fr); padding: 0 14px; }
   .home > .photo { grid-row: auto; height: 150px; min-height: 0; margin: 0 -14px; }
   .home > .photo.is-none { height: 44px; }
-  .home > .btn-save { top: auto; bottom: auto; position: static; justify-self: start; grid-row: 4; margin-bottom: 14px; }
+  .home > .btn-save { top: auto; bottom: auto; position: static; justify-self: start; margin-bottom: 14px; }
   .home .home-name, .home .home-where { padding-right: 0; }
   .photo.is-wide { height: 210px; margin: -20px -16px 16px; }
   .pool-step { flex: 1 0 45%; }
@@ -942,12 +923,10 @@ textarea.input { height: auto; }
   .start-rent { flex-wrap: wrap; gap: 6px 18px; }
   .saved > .photo { grid-row: auto; height: 150px; margin-bottom: 4px; }
   .price-more { display: block; margin-left: 0; line-height: 18px; }
-  .trip { grid-template-columns: 64px minmax(0, 1fr) 82px; }
   .misses-head { align-items: flex-start; }
   .detail-bar, .detail-head, .detail-sec { padding-left: 16px; padding-right: 16px; }
   .facts { grid-template-columns: 120px minmax(0, 1fr); }
   .saved { grid-template-columns: minmax(0, 1fr); padding: 16px 16px 0; }
-  .saved .trips { grid-row: auto; max-width: none; }
   .saved-status { flex-direction: row; align-items: center; justify-content: space-between; }
   .saved-status .stage-select { width: auto; flex: 1; }
   .saved-foot-row, .saved-form { margin-left: -16px; margin-right: -16px; padding-left: 16px; padding-right: 16px; }

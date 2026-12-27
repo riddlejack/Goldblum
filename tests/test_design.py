@@ -140,4 +140,4 @@ def test_colour_on_text_only_where_it_carries_meaning():
     for sel, body in _rules(css):
         # Nothing styles a value for being under its limit; only tight (amber) and over (red) colour words
         assert 'data-band="under"' not in sel, sel
-    assert "var(--ink-3)" in _rule(css, ".trip-min")
+    assert "var(--ink-3)" in _rule(css, ".trips")
