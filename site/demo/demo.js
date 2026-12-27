@@ -1,9 +1,9 @@
-/* The hosted demo: the app itself, answered from a saved state of the bundled invented homes. Changes live in this
+/* The hosted demo: the app itself, answered from a saved state of the bundled invented apartments. Changes live in this
  * page's memory and go away on reload. site/build.py puts the app's own files beside this one. */
 (function () {
   "use strict";
 
-  const message = "This demo holds a fixed set of invented homes. To search real listings, install Goldblum on your computer.";
+  const message = "This demo holds a fixed set of invented apartments. To search real listings, install Goldblum on your computer.";
   const loaded = fetch("state.json").then((r) => { if (!r.ok) throw new Error("The demo did not load. Try again in a minute."); return r.json(); });
   let area = null;
 
@@ -11,7 +11,7 @@
 
   function home(state, id) {
     const row = state.listings.find((l) => l.id === id);
-    if (!row) throw new Error("That home is not in the demo.");
+    if (!row) throw new Error("That apartment is not in the demo.");
     return row;
   }
 
@@ -51,6 +51,19 @@
       const caps = new Map(body.people.map((p) => [p.id, p.max_minutes]));
       for (const ranking of state.rankings) for (const p of ranking.people) p.max_minutes = caps.get(p.person_id) ?? null;
       return { saved: true };
+    }
+    if (path === "/api/find") { // the setup form: new limits work here, new people or places would need new timetables
+      const { search, people } = state.config;
+      const line = (p) => [p.name, (p.destinations[0] || {}).name].join(": ").toLowerCase();
+      const asked = body.work.map((w) => w.toLowerCase());
+      if (body.people !== people.length || !people.every((p) => asked.some((w) => w.startsWith(`${line(p)}`)))) throw new Error("The demo only has timetables for these three people and workplaces. Change the limits, or install Goldblum to use your own.");
+      people.forEach((p) => {
+        const minutes = /, (\d+) min,/.exec(body.work.find((w) => w.toLowerCase().startsWith(line(p))));
+        p.max_minutes = minutes ? Number(minutes[1]) : null;
+        for (const ranking of state.rankings) for (const row of ranking.people) if (row.person_id === p.id) row.max_minutes = p.max_minutes;
+      });
+      Object.assign(search, { min_bedrooms: body.beds, min_bathrooms: body.baths, budget_per_person: body.budget, max_rent: body.budget === null ? null : body.budget * people.length, move_in_date: body.move_in || null });
+      return { running: false };
     }
     throw new Error(message);
   }

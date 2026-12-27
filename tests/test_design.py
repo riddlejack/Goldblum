@@ -69,7 +69,7 @@ def _rule(css, selector, within=None):
 def test_layout_holds_between_breakpoints():
     css = _css()
     # The filter bar scrolls sideways once its boxes no longer fit, rather than wrapping under the sticky masthead
-    assert "overflow-x: auto" in _rule(css, ".filters", within="@media (max-width: 1140px)")
+    assert "overflow-x: auto" in _rule(css, ".filters", within="@media (max-width: 1340px)")
     # Below 960 there is one column: the map waits behind a button and a home's details cover the window
     assert "display: none" in _rule(css, ".side-pane", within="@media (max-width: 960px)")
     assert "position: fixed" in _rule(css, ".has-detail .side-pane", within="@media (max-width: 960px)")

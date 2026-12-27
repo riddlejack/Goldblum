@@ -28,7 +28,7 @@
         </div>
 
         <nav class="tab-nav" role="tablist" aria-label="Pages">
-          <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab="homes">Homes</button>
+          <button class="tab-btn is-active" type="button" role="tab" aria-selected="true" data-tab="homes">Apartments</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="saved">Saved <span class="tab-count" id="saved-count">0</span></button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="compare">Compare</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="brief"><span>Brief<span class="tab-more"> &amp; sources</span></span></button>
@@ -47,7 +47,7 @@
       <!-- ============================================================ A SEARCH IN PROGRESS -->
       <section class="run" id="run" aria-labelledby="run-title" hidden>
         <div class="run-head">
-          <h2 id="run-title">Finding your homes</h2>
+          <h2 id="run-title">Finding your apartments</h2>
           <span class="run-time" id="run-time"></span>
           <button class="btn btn-quiet btn-sm" id="run-stop" type="button">Stop</button>
           <button class="btn btn-quiet btn-sm" id="run-change" type="button" hidden>Change the search</button>
@@ -68,27 +68,41 @@
 
       <!-- ============================================================ THE FIRST SEARCH -->
       <section class="start" id="start" aria-labelledby="start-title" hidden>
-        <h1 class="page-title" id="start-title">What are you looking for?</h1>
-        <p class="start-lede">Goldblum looks through public rental sites, works out everyone’s commute from every home, and ranks what you can afford. It runs on this computer, and it is free.</p>
+        <h1 class="page-title" id="start-title">Set up your search</h1>
+        <p class="start-lede">Goldblum reads rental sites from this computer, works out everyone’s commute from each apartment, and shows what fits. It’s free.</p>
+        <p class="start-agent" id="start-agent" hidden>Your agent filled this in from what you told it. Check it and change anything.</p>
         <form id="start-form" class="form-stack">
-          <div class="start-basics">
-            <label class="field start-city"><span>City</span><input id="start-city" placeholder="Austin, TX" autocomplete="address-level2" required></label>
-            <label class="field"><span>Bedrooms, at least</span><input id="start-beds" type="number" min="0" max="12" step="1" inputmode="numeric" placeholder="3"></label>
-            <label class="field"><span>Bathrooms, at least</span><input id="start-baths" type="number" min="0" max="12" step="0.5" inputmode="decimal" placeholder="1"></label>
-            <label class="field"><span>Rent each, at most</span><input id="start-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="1100"></label>
-            <label class="field"><span>Move in by (optional)</span><input id="start-move-in" type="date"></label>
-          </div>
-          <fieldset class="start-people-set">
-            <legend>Who is sharing the rent?</legend>
-            <p class="sec-note">One line each. Leave the workplace empty for someone who works from home.</p>
+          <fieldset class="start-set">
+            <legend>Who’s moving in?</legend>
+            <div class="stepper" role="group" aria-label="Number of people">
+              <button class="btn btn-quiet" id="start-fewer" type="button" aria-label="One fewer person">−</button>
+              <output id="start-count">1</output>
+              <button class="btn btn-quiet" id="start-more" type="button" aria-label="One more person">+</button>
+              <span class="sec-note">Leave the workplace empty for anyone who works from home.</span>
+            </div>
             <div id="start-people"></div>
-            <button class="text-btn" id="start-add" type="button">Add a person</button>
+          </fieldset>
+          <fieldset class="start-set">
+            <legend>What can each of you pay?</legend>
+            <div class="start-rent">
+              <label class="field"><span>Rent each, at most</span><input id="start-budget" type="number" min="0" step="1" inputmode="numeric" placeholder="1100"></label>
+              <p id="start-total"></p>
+            </div>
+          </fieldset>
+          <fieldset class="start-set">
+            <legend>What are you looking for?</legend>
+            <div class="start-basics">
+              <label class="field start-city"><span>City</span><input id="start-city" placeholder="Austin, TX" autocomplete="address-level2" required></label>
+              <label class="field"><span>Bedrooms, at least</span><input id="start-beds" type="number" min="0" max="12" step="1" inputmode="numeric" placeholder="3"></label>
+              <label class="field"><span>Bathrooms, at least</span><input id="start-baths" type="number" min="0" max="12" step="0.5" inputmode="decimal" placeholder="1"></label>
+              <label class="field"><span>Move in by (optional)</span><input id="start-move-in" type="date"></label>
+            </div>
           </fieldset>
           <div class="start-foot">
-            <button class="btn btn-ink" type="submit">Find homes</button>
+            <button class="btn btn-ink" type="submit">Find apartments</button>
             <span class="form-status" id="start-status" role="alert"></span>
+            <p class="sec-note">Takes 3 to 5 minutes. Addresses go only to the free lookup and timetable services that place them.</p>
           </div>
-          <p class="sec-note">It takes 3 to 5 minutes. Addresses go to the free lookup and timetable services that place them, and to nobody else.</p>
         </form>
         <p class="start-skip"><span id="start-skip-text">Already have listings, or want to set each source by hand?</span> <button class="text-btn" id="start-skip" type="button">Open the full setup</button></p>
       </section>
@@ -97,6 +111,7 @@
       <section class="tab-panel" id="panel-homes" data-panel="homes">
         <div class="filters" id="filters" role="group" aria-label="Your limits">
           <input class="filter-search" id="search-input" type="search" placeholder="Street or neighborhood" aria-label="Search by street, neighborhood or amenity">
+          <button class="filter" id="people-box" type="button"><span class="filter-name">Moving in</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="rent" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Rent</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="beds" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bedrooms</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="baths" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bathrooms</span><span class="filter-value"></span></button>
@@ -110,8 +125,8 @@
           <section class="list-pane" aria-labelledby="count-line">
             <header class="list-head">
               <div>
-                <h1 class="page-title" id="count-line" aria-live="polite">Loading homes…</h1>
-                <p class="list-sub"><span id="found-line"></span> <button class="text-btn is-link" id="top-refresh-btn" type="button">Look for new homes</button></p>
+                <h1 class="page-title" id="count-line" aria-live="polite">Loading apartments…</h1>
+                <p class="list-sub"><span id="found-line"></span> <button class="text-btn is-link" id="top-refresh-btn" type="button">Search again</button></p>
               </div>
               <div class="sort">
                 <label class="select-field"><span>Sort by</span><select id="sort-select">
@@ -125,6 +140,7 @@
               </div>
             </header>
             <p class="callout" id="route-context" hidden></p>
+            <button class="pool" id="pool" type="button" data-filter="pool" aria-haspopup="dialog" aria-expanded="false" aria-label="What was searched" hidden></button>
             <div class="listing-stack" id="listing-stack"></div>
             <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
             <div class="empty-box" id="empty-state" hidden>
@@ -146,7 +162,7 @@
 
           <aside class="side-pane" id="side-pane" aria-label="Map and details">
             <div class="map-pane" id="map-pane">
-              <div id="listing-map" class="listing-map" aria-label="Map of homes"></div>
+              <div id="listing-map" class="listing-map" aria-label="Map of apartments"></div>
               <div class="map-gate" id="map-gate" hidden>
                 <div>
                   <h3>Load the map from OpenStreetMap?</h3>
@@ -160,7 +176,7 @@
               </div>
               <button class="btn btn-quiet btn-sm map-locate" id="locate-listings-btn" type="button" hidden>Place missing addresses</button>
             </div>
-            <article class="detail" id="detail" aria-label="Home details" tabindex="-1" hidden></article>
+            <article class="detail" id="detail" aria-label="Apartment details" tabindex="-1" hidden></article>
           </aside>
         </div>
         <button class="btn btn-ink view-toggle" id="view-toggle" type="button">Map</button>
@@ -170,7 +186,7 @@
       <section class="tab-panel" id="panel-saved" data-panel="saved" hidden>
         <div class="panel-head">
           <div>
-            <h1 class="page-title" id="saved-title">Saved homes</h1>
+            <h1 class="page-title" id="saved-title">Saved apartments</h1>
             <p class="sub-copy">Set where each one stands and it moves to the right group. Goldblum never contacts anyone for you.</p>
           </div>
           <div class="panel-head-actions">
@@ -191,10 +207,10 @@
         <div class="panel-head">
           <div>
             <h1 class="page-title">Compare</h1>
-            <p class="sub-copy">Up to four homes side by side. Tick Compare on a saved home to choose which.</p>
+            <p class="sub-copy">Up to four side by side. Tick Compare on a saved apartment to choose which.</p>
           </div>
           <div class="panel-head-actions">
-            <button class="btn btn-quiet btn-sm" id="compare-fill-btn" type="button">Use my saved homes</button>
+            <button class="btn btn-quiet btn-sm" id="compare-fill-btn" type="button">Use my saved apartments</button>
             <button class="btn btn-quiet btn-sm" id="compare-clear-btn" type="button">Clear</button>
           </div>
         </div>
