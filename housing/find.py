@@ -674,7 +674,7 @@ def table(result: dict) -> str:
     """The top homes as plain text, readable in an 80-column terminal."""
     rows = result["top"]
     if not rows:
-        return ("No homes were found.\n"
+        return ("No apartments were found.\n"
                 + "\n".join(f"  - {p}" for p in result["problems"])
                 + ("\n" if result["problems"] else "")
                 + "Add a local property manager or listings page in the app under Brief & sources, or loosen the limits and run find again.")

@@ -240,7 +240,7 @@ def check(store, notify: str | None, say) -> dict:
         memory["started_at"] = now()
     _write(path, memory)
     counts = tally(homes)
-    summary = f"{counts['passing']:,} of {_plural(counts['homes'], 'home')} fit every limit"
+    summary = f"{counts['passing']:,} of {_plural(counts['homes'], 'apartment')} fit every limit"
     if counts["to_check"]:
         summary += f", {might_fit_too(counts['to_check'])}"
     if counts["untimed"]:
@@ -255,7 +255,7 @@ def check(store, notify: str | None, say) -> dict:
                 send(notify, title, text, group)
             except RuntimeError as exc:
                 failure = str(exc)
-                say(f"  ! {exc}. These homes will be sent again next time.")
+                say(f"  ! {exc}. These apartments will be sent again next time.")
                 break
         else:
             say(f"{title}\n{text}")

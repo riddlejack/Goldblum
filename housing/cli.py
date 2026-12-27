@@ -535,7 +535,7 @@ def doctor(workspace: Path) -> dict:
     if not enabled:
         report["problems"].append("No sources are switched on. Add one in the app under Brief & sources.")
     if value["routes"].get("status") == "stale":
-        report["problems"].append("Saved commutes no longer match the workplaces or homes. Run goldblum find to time them again.")
+        report["problems"].append("Saved commutes no longer match the workplaces or apartments. Run goldblum find to time them again.")
     if not config.get("people"):
         report["problems"].append('Nobody has a workplace yet: goldblum find --work "Alex: 500 W 2nd St, 35 min, transit"')
     if not value["listings"]:
@@ -549,14 +549,14 @@ def doctor_text(report: dict) -> str:
     lines = [f"Goldblum {report['version']} is installed and working (Python {report['python']}). It needs no keys or accounts."]
     search = report["search"]
     if search:
-        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} homes saved, {search['passing']} fit every limit"
+        lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} apartments saved, {search['passing']} fit every limit"
                      + (f" and {search['to_check']} more might, if you check what the ad leaves out." if search["to_check"] else "."))
         lines.append(f"Kept in {report['workspace']}, on this computer only.")
         lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
             "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",
         }.get(search["commutes"], "."))
         for source in search["sources"]:
-            seen = f"{source['last_status']}, {source['homes']} homes {_ago(source['last_run'])}" if source["last_run"] else "not checked yet"
+            seen = f"{source['last_status']}, {source['homes']} apartments {_ago(source['last_run'])}" if source["last_run"] else "not checked yet"
             lines.append(f"Source: {source['name']} ({seen})")
     elif not report["initialized"]:
         lines.append(f"No search in this folder yet ({report['workspace']}).")
@@ -613,14 +613,14 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--workspace", type=Path, default=default_workspace(), help="private data directory (default .goldblum; existing .housing reused)")
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("find", help="one command: collect homes, time everyone's commute, rank them and open the shortlist",
-                       description="Collect homes, time everyone's commute, rank them and open the shortlist. "
+    p = sub.add_parser("find", help="one command: collect apartments, time everyone's commute, rank them and open the shortlist",
+                       description="Collect apartments, time everyone's commute, rank them and open the shortlist. "
                                    "Run it again without options to refresh the saved search.")
     p.add_argument("city", nargs="?", help='for example "Austin, TX" or "Leeds, UK"')
     p.add_argument("--beds", "--bedrooms", help="fewest bedrooms")
     p.add_argument("--baths", "--bathrooms", help="fewest bathrooms")
     p.add_argument("--budget", help="most each person can pay a month")
-    p.add_argument("--max-rent", help="most the whole home can cost a month")
+    p.add_argument("--max-rent", help="most the whole apartment can cost a month")
     p.add_argument("--people", "--residents", type=int, help="how many people split the rent (default: one per bedroom)")
     p.add_argument("--work", action="append", metavar='"NAME: PLACE, 35 min, transit"',
                    help="where someone needs to get to; repeat for each person. PLACE is an address, a name or lat,lon")
@@ -638,7 +638,7 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
     p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")
     p.add_argument("--port", type=int, default=8765)
-    p = sub.add_parser("watch", help="keep checking the saved search and message you about new homes and price drops",
+    p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
                                    "that pass every limit and price drops on homes that pass.")
     p.add_argument("--every", default="30m", help="how often to check: 30m, 2h, 1d (default 30m, at least 10m)")

@@ -236,7 +236,7 @@ def test_doctor_speaks_plainly_and_keeps_json_for_agents(tmp_path, world, capsys
     find.run_find(Store(tmp_path), ASK)
     cli.main(["--workspace", str(tmp_path), "doctor"])
     text = capsys.readouterr().out
-    assert "Austin, TX, 3 homes" in text and "Broken failed" in text and "Commutes for: Alex, up to date." in text
+    assert "Austin, TX, 3 apartments" in text and "Broken failed" in text and "Commutes for: Alex, up to date." in text
     cli.main(["--workspace", str(tmp_path), "doctor", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert report["bundled_skills"] and report["search"]["homes"] == 3 and report["next"] == "goldblum"
