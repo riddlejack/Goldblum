@@ -533,8 +533,12 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     if any("drive" in p["modes"] for p in config["people"]):
         routing["drive_enabled"] = True
     config.pop("filled_by_agent", None)
+    config.pop("not_placed", None)
     if prepare:
         config["filled_by_agent"] = True
+        # The form shows these people too, with what was typed, so a place that could not be found is put right there.
+        config["not_placed"] = [{key: item.get(key) for key in ("name", "place", "minutes", "modes")} for item, found in zip(ask["work"], matched)
+                                if found["matched"] is None]
     save_config(store.workspace, config)
     if prepare:
         return {"prepared": True, "city": config["city"], "search": config["search"], "workplaces": matched, "problems": problems, "notes": notes,

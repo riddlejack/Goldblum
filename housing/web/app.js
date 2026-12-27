@@ -1933,6 +1933,7 @@
     drop.type = "button";
     drop.addEventListener("click", () => { row.remove(); if (!$("#start-people").children.length) addStartPerson(); countStart(); });
     row.append(wrap, drop);
+    if (person.lost) row.append(el("p", "p-lost", "Couldn’t find this place on the map. Try the full street address."));
     $("#start-people").append(row);
     countStart();
   }
@@ -1945,21 +1946,22 @@
     $("#start-total").textContent = each === null ? "" : n > 1 ? `${fmtMoney(each * n)} a month for the whole place, split ${n} ways` : "a month";
   }
 
+  const howOf = (modes) => (modes.includes("transit") ? (modes.includes("bike") ? "transit or bike" : "transit") : ["bike", "drive", "walk"].find((m) => modes.includes(m)));
   const cityName = () => String(state.config.city || "").replace(/\s*\(.*\)\s*$/, "");
   function openStart() {
     const search = state.config.search || {};
     const people = state.config.people || [];
-    if (!$("#start-people").children.length || people.length) {
+    if (!$("#start-people").children.length || people.length || state.config.filled_by_agent) {
       $("#start-city").value = (demo ? cityName() : state.config.city) || $("#start-city").value;
       [["#start-beds", search.min_bedrooms], ["#start-baths", search.min_bathrooms], ["#start-budget", search.budget_per_person]].forEach(([id, v]) => { if (num(v) !== null) $(id).value = v; });
       if (search.move_in_date) $("#start-move-in").value = search.move_in_date;
       $("#start-people").replaceChildren();
       const rows = people.map((p) => {
-        const modes = p.modes || [];
-        const how = modes.includes("transit") ? (modes.includes("bike") ? "transit or bike" : "transit") : ["bike", "drive", "walk"].find((m) => modes.includes(m));
+        const how = howOf(p.modes || []);
         return { name: p.name || p.id, place: ((p.destinations || [])[0] || {}).name, minutes: p.max_minutes, how };
       });
-      const count = Math.max(1, people.length ? num(search.residents) || 0 : 0, rows.length);
+      (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true }));
+      const count = Math.max(1, rows.length ? num(search.residents) || 0 : 0, rows.length);
       while (rows.length < count) rows.push({});
       rows.forEach(addStartPerson);
     }
@@ -1968,7 +1970,7 @@
     // Named before the first read, since the choice of sites is the reader's
     const sites = demo ? [] : (state.config.sources || []).filter((s) => s.enabled).map((s) => String(s.name || s.id).split(` ${cityName().split(",")[0]}`)[0]);
     $("#start-sites").hidden = !sites.length;
-    $("#start-sites").textContent = `It will read ${[...new Set(sites)].join(", ").replace(/, ([^,]*)$/, " and $1")}. You can switch any of them off under Brief & sources.`;
+    $("#start-sites").textContent = `It will read ${[...new Set(sites)].join(", ").replace(/, ([^,]*)$/, " and $1")}. To leave one out, open the full setup below.`;
     $("#start-skip-text").textContent = state.listings.length ? "Nothing to change?" : "Already have listings, or want to set each source by hand?";
     $("#start-skip").textContent = state.listings.length ? "Back to the apartments" : "Open the full setup";
     document.body.classList.add("is-starting");

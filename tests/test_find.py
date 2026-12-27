@@ -520,12 +520,14 @@ def test_a_real_router_that_goes_down_and_comes_back(tmp_path, monkeypatch):
 def test_prepare_saves_the_search_and_reads_no_rental_site(tmp_path, world, monkeypatch):
     monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
     store = Store(tmp_path)
-    ask = {"city": "Austin, TX", "budget": 1100, "people": 3, "work": ["Alex: 30.2672,-97.7431, 35 min, transit"]}
+    ask = {"city": "Austin, TX", "budget": 1100, "people": 3, "work": ["Alex: 30.2672,-97.7431, 35 min, transit", "Sam: Nowhere Hall, 25 min, bike"]}
+    monkeypatch.setattr(find, "locate", lambda place, *a, real=find.locate: real(place, *a) if place[0].isdigit() else (_ for _ in ()).throw(ValueError("not found")))
     result = find.run_find(store, ask, prepare=True)
     assert result["prepared"] and result["workplaces"][0]["name"] == "Alex" and result["sites"]
     saved = load_config(tmp_path)
     assert saved["filled_by_agent"] is True and saved["search"]["max_rent"] == 3300
-    monkeypatch.undo()
+    # Someone whose place was not found stays on the form with what was typed
+    assert saved["not_placed"] == [{"name": "Sam", "place": "Nowhere Hall", "minutes": 25, "modes": ["bike"]}]
 
 
 def test_the_plug_in_and_the_package_carry_one_version():

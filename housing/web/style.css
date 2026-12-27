@@ -808,6 +808,7 @@ textarea.input { height: auto; }
 .start-rent { display: flex; align-items: end; gap: 18px; }
 .start-rent .field { width: 170px; }
 .start-rent p { padding-bottom: 8px; font-size: 15px; color: var(--ink-2); }
+.p-lost { grid-column: 1 / -1; font-size: 13.5px; color: var(--tight-text); }
 .start-agent { margin-top: 14px; padding: 10px 14px; border-radius: var(--r-2); background: var(--navy-wash); font-size: 14px; line-height: 20px; }
 .start-person { display: grid; grid-template-columns: 1fr 2.4fr 118px 160px auto; gap: 12px; align-items: end; padding: 12px 0 14px; border-bottom: 1px solid var(--rule); }
 .start-person .p-drop { height: 36px; }
