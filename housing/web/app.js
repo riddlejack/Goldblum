@@ -40,7 +40,8 @@
   let markerLayer = null;
   let landmarkLayer = null;
   let mapReady = false;
-  let mapFitted = false;
+  let mapFitted = false; // the opening view is set, and holds until the homes or the shading are switched
+  let mapMoved = false; // someone dragged or zoomed, so a resize leaves the view alone
   let zone = null; // the commute area: {people, grid, fields, overlay}, asked for once and only when switched on
   let draftPeople = [];
   const PAGE = 40; // rows drawn at a time: a full search holds hundreds of homes
@@ -1194,23 +1195,49 @@
     });
     const missing = computeHomes().filter((x) => num(x.listing.lat) === null && x.listing.address).length;
     $("#locate-listings-btn").hidden = !missing || Boolean(demo);
-    const works = [];
     if ($("#zone-select").value) {
       people().forEach((p) => (p.destinations || []).forEach((d) => {
         if (num(d.lat) === null || num(d.lon) === null) return;
-        works.push([d.lat, d.lon]);
         const tag = el("span", "", `${p.name || p.id}’s work`);
         landmarkLayer.addLayer(window.L.marker([d.lat, d.lon], { zIndexOffset: 500, icon: window.L.divIcon({ className: "work-pin", iconSize: null, html: tag }), interactive: false, keyboard: false }));
       }));
     }
     drawZone();
-    if (!mapFitted && placed.length) {
-      const fit = placed.filter((x) => x.passes);
-      mapFitted = true;
-      leafletMap.invalidateSize();
-      leafletMap.fitBounds((fit.length > 2 ? fit : placed).map((x) => [num(x.listing.lat), num(x.listing.lon)]).concat(works), { paddingTopLeft: [40, 110], paddingBottomRight: [40, 40], maxZoom: 14 });
-    }
+    if (!mapFitted) fitMap();
     spreadPins();
+  }
+
+  // Every home on the map, every workplace and the whole shaded area, whatever the size of the pane
+  function fitMap() {
+    leafletMap.invalidateSize({ pan: false });
+    const size = leafletMap.getSize();
+    if (!size.x || !size.y) return;
+    let homes = [...pins.values()].map((pin) => pin.getLatLng());
+    if (!homes.length) return;
+    // One address placed in the wrong state must not zoom the map out to the whole country
+    const middle = (key) => homes.map((at) => at[key]).sort((a, b) => a - b)[Math.floor(homes.length / 2)];
+    const center = window.L.latLng(middle("lat"), middle("lng"));
+    homes = homes.filter((at) => center.distanceTo(at) < 80000);
+    const bounds = window.L.latLngBounds(homes);
+    people().forEach((p) => (p.destinations || []).forEach((d) => { if (num(d.lat) !== null && num(d.lon) !== null) bounds.extend([d.lat, d.lon]); }));
+    if (zone && zone.overlay && zone.bounds) bounds.extend(zone.bounds);
+    // The shading box sits over the top left corner, and prices stick out past the homes they mark
+    const top = $("#map-tools").hidden ? 40 : Math.min($("#map-tools").offsetHeight + 40, size.y / 3);
+    leafletMap.fitBounds(bounds, { paddingTopLeft: [40, top], paddingBottomRight: [40, 30], maxZoom: 14, animate: false });
+    mapFitted = true;
+    mapMoved = false;
+  }
+
+  function watchMapSize() {
+    const box = $("#listing-map");
+    ["pointerdown", "wheel", "keydown"].forEach((type) => box.addEventListener(type, () => { mapMoved = true; }, { passive: true }));
+    new ResizeObserver(() => {
+      if (!box.offsetWidth || !box.offsetHeight) return;
+      if (!mapReady) { if (state.listings.length) ensureMap(); return; }
+      if (mapMoved) { leafletMap.invalidateSize(); return; }
+      fitMap();
+      spreadPins();
+    }).observe(box);
   }
 
   // ------------------------------------------------------------------ The commute area (GET /api/reach, drawn with reach.js)
@@ -1266,13 +1293,21 @@
     canvas.height = grid.rows;
     const image = new ImageData(grid.cols, grid.rows);
     const inside = (i) => mix.longest[i] !== Infinity;
+    const box = { top: grid.rows, bottom: -1, left: grid.cols, right: -1 };
     for (let i = 0; i < mix.longest.length; i += 1) {
       if (!inside(i)) continue;
+      const row = Math.floor(i / grid.cols);
+      const col = i % grid.cols;
+      box.top = Math.min(box.top, row);
+      box.bottom = Math.max(box.bottom, row);
+      box.left = Math.min(box.left, col);
+      box.right = Math.max(box.right, col);
       const edge = !inside(i - 1) || !inside(i + 1) || !inside(i - grid.cols) || !inside(i + grid.cols);
       image.data.set([29, 74, 158, edge ? 190 : 62], i * 4);
     }
     canvas.getContext("2d").putImageData(image, 0, 0);
     zone.overlay = window.L.imageOverlay(canvas.toDataURL(), [[grid.south, grid.west], [grid.north, grid.east]], { pane: "zone", interactive: false }).addTo(leafletMap);
+    zone.bounds = mix.inside ? [[grid.latAt(box.bottom), grid.lonAt(box.left)], [grid.latAt(box.top), grid.lonAt(box.right)]] : null;
     const lost = who === "all" ? zone.people.filter((p) => !p.stops.length).map((p) => p.name) : [];
     const cut = people.filter((p, i) => caps[i] > p.max_minutes).map((p) => `${p.name}’s is drawn to ${p.max_minutes} min`);
     note.textContent = [
@@ -1309,6 +1344,7 @@
         return;
       } finally { $("#zone-select").disabled = false; }
     }
+    if ($("#zone-select").value) mapFitted = false; // new shading comes into view whole; switching it off moves nothing
     updateMapMarkers();
   }
 
@@ -1999,7 +2035,7 @@
       const first = $$("#listing-stack .home-open")[next];
       if (first) first.focus({ preventScroll: true });
     });
-    $("#misses-btn").addEventListener("click", () => { view.misses = !view.misses; renderHomes(); });
+    $("#misses-btn").addEventListener("click", () => { view.misses = !view.misses; mapFitted = false; renderHomes(); });
     $("#view-toggle").addEventListener("click", () => {
       const map = document.body.classList.toggle("is-map");
       $("#view-toggle").textContent = map ? "List" : "Map";
@@ -2012,6 +2048,7 @@
 
     $("#load-map-btn").addEventListener("click", () => { remembers("goldblum-map", "yes"); mapAllowed = true; ensureMap(); });
     $("#zone-select").addEventListener("change", switchZone);
+    watchMapSize();
     $("#locate-listings-btn").addEventListener("click", async () => {
       const btn = $("#locate-listings-btn");
       btn.disabled = true; btn.textContent = "Locating…";
