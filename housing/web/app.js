@@ -710,6 +710,11 @@
   // One limit missed, and by no more than a tenth of it. A missing bedroom is never close.
   const isClose = (item) => item.excluded.length === 1 && gapOf(item) <= 0.1;
   // What you'd get for bending: the side of the trade the missed limit doesn't show
+  function noteOf(item) {
+    const said = item.excluded.length === 1 && item.excluded[0] === "commute" && !(item.commute.no_trip_people || []).length;
+    const trade = tradeOf(item);
+    return said ? trade && trade.replace(/^but /, "") : [...missesOf(item), trade].filter(Boolean).join(", ");
+  }
   function tradeOf(item) {
     if (!isClose(item)) return "";
     if (item.excluded[0] === "rent") {
@@ -721,9 +726,12 @@
   }
 
   // ---- how a pile of ads became this list, from the ads this search really saved
+  const notSaved = () => (state.status && state.status.not_saved) || {};
+  const farOutside = () => Object.values(notSaved()).reduce((sum, n) => sum + n, 0);
   const siteCounts = () => {
     const count = new Map();
     state.listings.forEach((l) => count.set(l.source, (count.get(l.source) || 0) + 1));
+    Object.entries(notSaved()).forEach(([id, n]) => count.set(id, (count.get(id) || 0) + n));
     return [...count].sort((a, b) => b[1] - a[1]);
   };
   function renderPool(scored) {
@@ -731,8 +739,8 @@
     const count = (test) => live.filter(test).length;
     $("#pool").hidden = !state.listings.length;
     $("#pool").replaceChildren(...[
-      [state.listings.length, `ads on ${plural(siteCounts().length, "site")}`],
-      [scored.length, "apartments"],
+      [state.listings.length + farOutside(), `ads on ${plural(siteCounts().length, "site")}`],
+      [scored.length, farOutside() ? "apartments worth a look" : "apartments"],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
       [count((x) => x.eligible && !x.passes), "not timed yet"],
@@ -753,7 +761,7 @@
       box.append(el("h3", "", title), dl);
     };
     const copies = state.listings.length - scored.length;
-    table("Ads read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
+    table("Ads read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
     const why = [["rent", "Over the rent limit"], ["commute", "Someone’s commute is too long"], ["bedrooms", "Too few bedrooms"], ["bathrooms", "Too few bathrooms"], ["sqft", "Too small"], ["available_date", "Free too late"], ["pets", "No pets"], ["parking", "No parking"], ["income_restricted", "Has income limits"]]
       .map(([f, words]) => [words, out.filter((x) => x.excluded.includes(f)).length]).filter(([, n]) => n);
     if (why.length) table("Ruled out", why);
@@ -966,9 +974,10 @@
   function photoOf(item, cls) {
     const l = item.listing;
     const box = el("div", `photo ${cls || ""}`);
-    if (l.photo_url) {
+    const photo = l.photo_url || (item.also_on || []).map((c) => (state.listings.find((x) => x.id === c.listing_id) || {}).photo_url).find(Boolean);
+    if (photo) {
       const img = document.createElement("img");
-      Object.assign(img, { src: l.photo_url, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" });
+      Object.assign(img, { src: photo, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" });
       img.addEventListener("error", () => { box.classList.add("is-none"); box.replaceChildren(el("span", "", "Photo didn’t load")); });
       box.append(img);
     } else { box.classList.add("is-none"); box.append(el("span", "", "No photo")); }
@@ -989,8 +998,7 @@
     title.append(open);
     if (best) title.append(el("span", "home-best", "Best match"));
     main.append(title, el("p", "home-where", [hood, streetOf(l)].filter(Boolean).join(", ")), priceLine(item), el("p", "home-facts", factsOf(l)));
-    const misses = missesOf(item);
-    if (misses.length) main.append(el("p", "home-note is-over", [misses.join(", "), tradeOf(item)].filter(Boolean).join(", ")));
+    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
     else if (item.needs_check.filter((f) => f !== "commute").length) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(item.needs_check.filter((f) => f !== "commute").map((f) => FIELD_LABEL[f] || f.replace(/_/g, " ")))}`));
@@ -1598,8 +1606,7 @@
     title.append(open);
     if (hood) title.append(el("span", "hood", hood));
     main.append(priceLine(item), title, el("p", "home-facts", factsOf(l)));
-    const misses = missesOf(item);
-    if (misses.length) main.append(el("p", "home-note is-over", misses.join(", ")));
+    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
 
     const status = el("div", "saved-status");
     const pick = el("select", "stage-select");

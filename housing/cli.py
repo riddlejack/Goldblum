@@ -255,6 +255,14 @@ def route(store, only_new=False, progress=None):
     return payload
 
 
+def _worth_timing(row, search) -> bool:
+    """Homes inside every limit, and those a little over on rent alone: a short commute may be worth the difference."""
+    from .collectors import CLOSE_RENT
+    verdict = assess(row, search)
+    limit, cost = search.get("max_rent"), effective_monthly_cost(row)
+    return verdict["eligible"] or (verdict["excluded"] == ["rent"] and bool(limit) and cost is not None and cost <= limit * CLOSE_RENT)
+
+
 def _time_homes(store, config, only_new, progress):
     from . import routing
     listings = store.listings()
@@ -267,7 +275,7 @@ def _time_homes(store, config, only_new, progress):
         complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept})
                     if not r["untimed_people"]} - failed
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
-        fits = {str(row["id"]): assess(row, config.get("search", {}))["eligible"] for row in asked}
+        fits = {str(row["id"]): _worth_timing(row, config.get("search", {})) for row in asked}
         asked.sort(key=lambda row: not fits[str(row["id"])])
         asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
@@ -299,7 +307,7 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
     A search checked every half hour would otherwise store every home 48 times a day and hide each price change
     behind the next identical sighting.
     """
-    ignored = {"observed_at", "source_content_sha256", "parser_version"}
+    ignored = {"observed_at", "source_content_sha256", "parser_version", "photo_url"}
     kept = []
     for raw in rows:
         row = validate_listing(raw)
@@ -308,7 +316,8 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
             if row["lat"] is None and old["lat"] is not None and row["address"] == old["address"]:
                 row.update(lat=old["lat"], lon=old["lon"])
             age = datetime.fromisoformat(row["observed_at"]) - datetime.fromisoformat(old["observed_at"])
-            if age.total_seconds() < 12 * 3600 and all(row[k] == old.get(k) for k in row if k not in ignored):
+            first_photo = row["photo_url"] and not old.get("photo_url")
+            if age.total_seconds() < 12 * 3600 and not first_photo and all(row[k] == old.get(k) for k in row if k not in ignored):
                 continue
         kept.append(row)
     return kept

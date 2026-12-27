@@ -24,8 +24,11 @@ FIELDS = (
     "parser_version", "source_content_sha256",
     "sqft", "available_date", "property_type", "amenities", "pets", "parking",
     "monthly_fees", "one_time_fees", "lease_months",
-    "concession_months", "concession_text",
+    "concession_months", "concession_text", "photo_url",
 )
+
+# The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
+PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com")
 
 PIPELINE_STAGES = (
     "found",
@@ -126,6 +129,9 @@ def validate_listing(row):
         parsed_url = urlparse(result["url"])
         if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
             raise ValueError("Listing URLs must be absolute http or https URLs")
+    photo = urlparse(str(result["photo_url"] or ""))
+    if photo.scheme != "https" or photo.netloc not in PHOTO_HOSTS:
+        result["photo_url"] = None
     for field in ("historical", "synthetic"):
         value = row.get(field, False)
         if isinstance(value, str):
@@ -402,7 +408,7 @@ class Store:
         tidy([rows[1] for rows in versions.values() if len(rows) > 1] + [dict(rows[0]) for rows in versions.values()])
         tidy([rows[0] for rows in versions.values()])
         result = []
-        ignored = {"observed_at", "source_content_sha256", "parser_version"}
+        ignored = {"observed_at", "source_content_sha256", "parser_version", "photo_url"}
         for listing_id, rows in versions.items():
             row = rows[0]
             previous = rows[1] if len(rows) > 1 else None
@@ -437,6 +443,8 @@ class Store:
         with self.connect() as db:
             total = db.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
             recent = db.execute("SELECT source,captured_at,status,count,message,requests,details FROM runs ORDER BY id DESC LIMIT 20").fetchall()
+            latest = db.execute("""SELECT source,details FROM (SELECT source,details,
+                ROW_NUMBER() OVER (PARTITION BY source ORDER BY id DESC) rn FROM runs WHERE count>0) WHERE rn=1""").fetchall()
             pipeline_counts = dict(db.execute("SELECT stage, COUNT(*) FROM pipeline GROUP BY stage").fetchall())
         rows = self.listings()
         exceptions = []
@@ -455,6 +463,9 @@ class Store:
             "pipeline_stages": pipeline_counts,
             "recent_runs": runs,
             "runs": runs,
+            # Ads each site showed last time that were far outside the limits, so they were counted and not saved.
+            "not_saved": {source: n for source, details in latest
+                          if (n := (json.loads(details or "{}").get("coverage") or {}).get("filtered_known_mismatches"))},
         }
 
 

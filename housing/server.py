@@ -17,7 +17,7 @@ from .config import load_config, save_config
 from .ranking import WEIGHT_KEYS, WEIGHT_PRESETS, score_all
 from .recheck import recheck_listings
 from .share import render_share_html
-from .store import export_csv, now
+from .store import PHOTO_HOSTS, export_csv, now
 
 _FAVICON_SVG = (
     b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
@@ -133,7 +133,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com; "
+            "img-src 'self' data: https://tile.openstreetmap.org https://*.basemaps.cartocdn.com "
+            + " ".join(f"https://{host}" for host in PHOTO_HOSTS) + "; "
             "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
         if self.path == "/api/export.csv":

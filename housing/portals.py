@@ -104,13 +104,19 @@ def _beds(search: Mapping[str, object]) -> int | None:
     return int(value) if value is not None and value >= 1 else None
 
 
+def _ask_up_to(search: Mapping[str, object]) -> float | None:
+    """Ask a site for a tenth more than the limit, so a home just over it can still show up as a close call."""
+    rent = base.max_rent(search)
+    return rent * base.CLOSE_RENT if rent else None
+
+
 def search_url(adapter: str, url: str, search: Mapping[str, object]) -> str:
     """Apply the brief's bedrooms and budget to a portal URL.
 
     Runs at collection time, so changing the brief changes the next request and
     a filter already in the user's own URL always wins.
     """
-    beds, rent = _beds(search), base.max_rent(search)
+    beds, rent = _beds(search), _ask_up_to(search)
     if adapter == "craigslist":
         parts = urlsplit(url)
         # Saved workspaces hold the pre-2026 form, https://austin.craigslist.org/search/apa
@@ -118,7 +124,7 @@ def search_url(adapter: str, url: str, search: Mapping[str, object]) -> str:
         if old and old.group(1) != "www" and parts.path.rstrip("/") == "/search/apa":
             url = _with_query(f"https://www.craigslist.org/search/area/{old.group(1)}?cat=apa&{parts.query}", {})
         given = _query(url)
-        wanted = {"min_bedrooms": beds, "max_price": int(rent) if rent else None}
+        wanted = {"min_bedrooms": beds, "max_price": round(rent) if rent else None}
         return _with_query(url, {k: v for k, v in wanted.items() if v is not None and k not in given})
     if adapter == "rentable" and beds and re.fullmatch(r"/[a-z0-9-]+/?", urlsplit(url).path):
         return _with_query(url.split("?")[0].rstrip("/") + f"/{min(beds, 4)}-bedroom-apartments-for-rent", {})
@@ -140,7 +146,7 @@ def search_url(adapter: str, url: str, search: Mapping[str, object]) -> str:
 
 def _rightmove_filters(url: str, beds: int | None, rent: float | None) -> str:
     given = _query(url)
-    wanted = {"minBedrooms": beds, "maxPrice": int(rent) if rent else None}
+    wanted = {"minBedrooms": beds, "maxPrice": round(rent) if rent else None}
     return _with_query(url, {k: v for k, v in wanted.items() if v is not None and k not in given})
 
 
@@ -168,7 +174,7 @@ def next_url(adapter: str, payload: str, page_url: str, first_url: str, rows: li
     if adapter == "rightmove":
         results = _rightmove_results(payload)
         listing = urljoin(page_url, str(results.get("listViewUrl") or ""))
-        filtered = _rightmove_filters(listing, _beds(search), base.max_rent(search))
+        filtered = _rightmove_filters(listing, _beds(search), _ask_up_to(search))
         if "/find.html" not in urlsplit(page_url).path:
             return filtered  # the city page only told us the location id
         index = int(_query(page_url).get("index") or 0) + 24
@@ -263,6 +269,25 @@ def _json_after(text: str, pattern: str) -> Iterator[Any]:
             continue
 
 
+def _apartmentlist_photo(building: dict) -> str | None:
+    """The page gives a picture's id; its image host serves that id at the size asked for."""
+    photos = building.get("first_photo")
+    first = photos[0] if isinstance(photos, list) and photos else photos
+    photo_id = str(first.get("id") or "") if isinstance(first, dict) else ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", photo_id):
+        return None
+    return f"https://cdn.apartmentlist.com/image/upload/c_fill,dpr_auto,f_auto,g_center,h_360,q_auto,w_640/{photo_id}.jpg"
+
+
+def _card_photo(card: base._Node, base_url: str, host: str) -> str | None:
+    """The first picture on a card that comes from the site's own photo host, not a logo or an icon."""
+    for node in base._nodes(card, lambda node: node.tag in ("img", "amp-img")):
+        url = urljoin(base_url, node.attrs.get("src") or node.attrs.get("data-src") or "")
+        if urlsplit(url).netloc == host:
+            return url.replace("http://", "https://", 1)
+    return None
+
+
 def _parse_apartmentlist(html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
     """One row per building and bedroom count, priced by that size's own unit."""
     flight = _flight_text(html)
@@ -318,6 +343,7 @@ def _parse_apartmentlist(html: str, base_url: str, source: str, observed_at: str
                     f"{lease}-month lease" if lease else None,
                     "Includes required monthly fees; base rent not reported" if all_in else None,
                 ),
+                photo_url=_apartmentlist_photo(building),
             ))
     return rows
 
@@ -380,6 +406,7 @@ def _parse_rentable(html: str, base_url: str, source: str, observed_at: str) -> 
                 f"Advertised price: {price_text}" + (" per room" if per_room else "") if price_text else None,
                 f"Sizes: {details.split('|')[0].strip()}" if beds is None and details else None,
             ),
+            photo_url=_card_photo(card, base_url, "images.rentable.co"),
         ))
     return rows
 
@@ -445,6 +472,7 @@ def _parse_affordablehousing(html: str, base_url: str, source: str, observed_at:
             ),
             concession_months=months,
             concession_text=concession,
+            photo_url=_card_photo(whole, base_url, "photouploader.affordablehousing.com"),
         ))
         if re.search(r"\bWaiting List\b", badges):
             base._tag(rows[-1], "Waiting list", "The site shows a waiting list for this home, not an open one")

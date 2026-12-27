@@ -325,6 +325,7 @@ def _listing(
     total_monthly_cost: int | float | None = None,
     concession_months: float | None = None,
     concession_text: str | None = None,
+    photo_url: str | None = None,
 ) -> dict:
     row = {
         "id": f"{source}:{provider_id}",
@@ -348,6 +349,7 @@ def _listing(
         "lon": None,
         "observed_at": observed_at,
         "historical": False,
+        "photo_url": photo_url or None,
     }
     if notes:
         row["notes"] = notes
@@ -1240,13 +1242,17 @@ def max_rent(search: Mapping[str, object]) -> float | None:
     return limit
 
 
+# A home up to a tenth over the rent limit is kept, so it can be shown as a close call.
+CLOSE_RENT = 1.1
+
+
 def _filter_listings(rows: list[dict], search: Mapping[str, object]) -> tuple[list[dict], int]:
     """Apply known-fact filters; unknown values stay in the review queue."""
 
     bounds = {
         "rent": (
             _search_number(search, "rent_min", "price_min"),
-            max_rent(search),
+            (max_rent(search) or 0) * CLOSE_RENT or None,
         ),
         "bedrooms": (
             _search_number(search, "bedrooms_min", "min_bedrooms", "beds_min"),
