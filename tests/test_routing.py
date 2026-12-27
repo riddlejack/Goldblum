@@ -618,7 +618,7 @@ def test_first_network_build_does_not_invalidate_its_own_cache(tmp_path, monkeyp
         nonlocal calls
         calls += 1
         (network / "network.dat").write_bytes(b"new derived graph")
-        (network / "network_settings.json").write_text('{"r5r_version":"fixture"}')
+        (network / "network_settings.json").write_text('{"r5r_version":"fixture"}', encoding="utf-8")
         return _fake_engine(**kwargs)
 
     monkeypatch.setattr(routing, "_execute_r5r", building_engine)
@@ -718,7 +718,7 @@ def test_batches_cover_many_homes_and_only_new_homes_are_asked_again(tmp_path, m
     assert len(motis.calls) == 10
     assert all(len(body["many"]) == 10 for _, body in motis.calls)
     assert len(second["results"]) == 620
-    assert json.loads((tmp_path / "motis" / "usage.json").read_text())["requests"] == 40
+    assert json.loads((tmp_path / "motis" / "usage.json").read_text(encoding="utf-8"))["requests"] == 40
 
 
 def test_typical_trip_removes_waiting_and_bad_day_keeps_it(tmp_path, motis):

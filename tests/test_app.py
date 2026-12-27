@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -93,7 +94,7 @@ def test_browser_and_python_agree_on_the_demo(tmp_path):
     # Same words, different evidence ages: freeze the clock-dependent part by handing the browser Python's own components.
     path = tmp_path / "cases.json"
     path.write_text(json.dumps(cases(store)), encoding="utf-8")
-    done = subprocess.run([node, "--test", str(ROOT / "tests/app.test.mjs")], capture_output=True, text=True,
+    done = subprocess.run([node, "--test", str(ROOT / "tests/app.test.mjs")], capture_output=True, text=True, encoding="utf-8",
                           env={**os.environ, "GOLDBLUM_CASES": str(path)})
     assert done.returncode == 0, done.stdout[-5000:] + done.stderr[-1000:]
 
@@ -222,6 +223,14 @@ def test_a_roommates_picks_come_back_from_the_shared_page(tmp_path):
     assert "Liked by Morgan, Priya" in page
     with pytest.raises(ValueError, match="picks from the shared page"):
         read_message("hey what about this one")
+
+
+def test_picks_read_from_a_file_keep_their_curly_quotes(tmp_path):
+    seed_demo(Store(tmp_path / "s"))
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}  # What a Windows console uses.
+    done = subprocess.run([sys.executable, "-c", "import sys; from housing.cli import main; sys.exit(main())", "--workspace", str(tmp_path / "s"), "picks", "-"], cwd=ROOT, env=env,
+                          input="Zoë’s picks\n- Loft [ffffff]\n".encode(), capture_output=True)
+    assert json.loads(done.stdout)["saved"] == [{"name": "Zoë", "likes": 0, "not_found": 1}], done.stderr
 
 
 def test_the_shared_page_cannot_be_broken_by_an_ad(tmp_path):

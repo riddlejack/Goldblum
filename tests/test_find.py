@@ -532,9 +532,9 @@ def test_prepare_saves_the_search_and_reads_no_rental_site(tmp_path, world, monk
 
 def test_the_plug_in_and_the_package_carry_one_version():
     root = Path(__file__).resolve().parents[1]
-    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text())
+    plugin = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     assert plugin["version"] == housing.__version__
-    skill = (root / "skills/apartments/SKILL.md").read_text()
+    skill = (root / "skills/apartments/SKILL.md").read_text(encoding="utf-8")
     assert skill.startswith("---\nname: apartments\n")
 
 

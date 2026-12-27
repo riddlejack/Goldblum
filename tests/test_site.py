@@ -21,7 +21,7 @@ def test_page_maths_and_links():
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    done = subprocess.run([node, "--test", str(ROOT / "tests/site.test.mjs")], capture_output=True, text=True)
+    done = subprocess.run([node, "--test", str(ROOT / "tests/site.test.mjs")], capture_output=True, text=True, encoding="utf-8")
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-1000:]
 
 

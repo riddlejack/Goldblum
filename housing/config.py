@@ -103,14 +103,14 @@ def load_config(workspace):
     path = Path(workspace) / "config.json"
     if not path.exists():
         raise ValueError("Workspace is not initialized. Run goldblum init or goldblum demo first")
-    return validate_config(json.loads(path.read_text()))
+    return validate_config(json.loads(path.read_text(encoding="utf-8")))
 
 
 def save_config(workspace, config):
     validate_config(config)
     path = Path(workspace) / "config.json"
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(config, indent=2, allow_nan=False) + "\n")
+    temp.write_text(json.dumps(config, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if os.name == "posix":
         os.chmod(temp, 0o600)
     temp.replace(path)

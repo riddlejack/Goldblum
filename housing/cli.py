@@ -38,7 +38,7 @@ def _origins(listings) -> dict:
 
 def _saved_routes(store) -> dict:
     path = store.workspace / "routes.json"
-    return json.loads(path.read_text()) if path.exists() else {"results": [], "status": "not_run"}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"results": [], "status": "not_run"}
 
 
 def commute_asked(config) -> bool:
@@ -48,7 +48,7 @@ def commute_asked(config) -> bool:
 
 def _write_private(path, value) -> None:
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temp.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if os.name == "posix":
         temp.chmod(0o600)
     temp.replace(path)
@@ -58,7 +58,7 @@ def _commute_problem(store, config, routes) -> str | None:
     """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it."""
     from .routing import config_fingerprint
     try:
-        saved = json.loads((store.workspace / "commute-problem.json").read_text())
+        saved = json.loads((store.workspace / "commute-problem.json").read_text(encoding="utf-8"))
         if saved["config_fingerprint"] == config_fingerprint(config):
             return str(saved["message"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -450,17 +450,17 @@ def install_skills(target_dir: Path) -> dict:
 
 def seed_demo(store: Store) -> dict:
     resources = importlib.resources.files("housing").joinpath("examples")
-    save_config(store.workspace, json.loads(resources.joinpath("household.json").read_text()))
-    summary = store.import_rows(json.loads(resources.joinpath("listings.json").read_text()))
-    (store.workspace / "routes.json").write_text(resources.joinpath("routes.json").read_text())
+    save_config(store.workspace, json.loads(resources.joinpath("household.json").read_text(encoding="utf-8")))
+    summary = store.import_rows(json.loads(resources.joinpath("listings.json").read_text(encoding="utf-8")))
+    (store.workspace / "routes.json").write_text(resources.joinpath("routes.json").read_text(encoding="utf-8"), encoding="utf-8")
     pipeline_path = resources.joinpath("pipeline.json")
     if pipeline_path.is_file():
-        for entry in json.loads(pipeline_path.read_text()):
+        for entry in json.loads(pipeline_path.read_text(encoding="utf-8")):
             lid = entry.get("id")
             if lid:
                 updates = {k: v for k, v in entry.items() if k != "id"}
                 store.update_pipeline(lid, **updates)
-    for name, ids in json.loads(resources.joinpath("picks.json").read_text()).items():
+    for name, ids in json.loads(resources.joinpath("picks.json").read_text(encoding="utf-8")).items():
         save_picks(store, name, [code_of(i) for i in ids])
     return summary
 
@@ -606,6 +606,8 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
             stream.reconfigure(errors="replace")
+    if hasattr(sys.stdin, "reconfigure"):  # Roommates' picks arrive as UTF-8, whatever the console uses.
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
         description="Goldblum: find apartments in any city and compare multi-roommate commutes. Run it alone to open your search.",
         epilog='Start here: goldblum find "Austin, TX" --beds 3 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"',
@@ -839,7 +841,7 @@ def main(argv=None):
                     sources[source["id"]] = {**sources.get(source["id"], {}), **source}
                 options = dict(sources.get(args.source, {}).get("browser_options", {}))
                 if args.options:
-                    supplied = json.loads(args.options.read_text())
+                    supplied = json.loads(args.options.read_text(encoding="utf-8"))
                     if not isinstance(supplied, dict):
                         raise ValueError("Browser options must be a JSON object")
                     options.update(supplied)
@@ -894,7 +896,7 @@ def main(argv=None):
             load_config(store.workspace)
             data = export_csv(store.listings()) if args.format == "csv" else json.dumps({"listings": store.listings()}, indent=2) + "\n"
             if args.output:
-                args.output.write_text(data)
+                args.output.write_text(data, encoding="utf-8")
                 print_json({"output": str(args.output.resolve()), "listings": len(store.listings())})
             else:
                 print(data, end="")

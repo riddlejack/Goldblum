@@ -68,7 +68,7 @@ def test_config_rejects_missing_destination_coordinates_and_keeps_old_file(tmp_p
     broken["people"] = [{"id": "a", "modes": ["transit"], "destinations": [{"id": "d", "lat": None}]}]
     with pytest.raises(ValueError):
         save_config(tmp_path, broken)
-    assert json.loads((tmp_path / "config.json").read_text()) == config
+    assert json.loads((tmp_path / "config.json").read_text(encoding="utf-8")) == config
 
 
 def test_csv_export_roundtrip_preserves_stable_identity(tmp_path):
@@ -76,7 +76,7 @@ def test_csv_export_roundtrip_preserves_stable_identity(tmp_path):
     store = Store(tmp_path / "one")
     store.import_rows([row()])
     path = tmp_path / "listings.csv"
-    path.write_text(export_csv(store.listings()))
+    path.write_text(export_csv(store.listings()), encoding="utf-8")
     other = Store(tmp_path / "two")
     other.import_rows(read_listings(path))
     assert other.listings() == store.listings()
@@ -93,7 +93,7 @@ def test_json_export_shape_roundtrips_optional_evidence_fields(tmp_path):
         historical=True,
     )])
     path = tmp_path / "listings.json"
-    path.write_text(json.dumps({"listings": original.listings()}))
+    path.write_text(json.dumps({"listings": original.listings()}), encoding="utf-8")
     restored = Store(tmp_path / "two")
     restored.import_rows(read_listings(path))
     assert restored.listings() == original.listings()

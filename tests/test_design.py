@@ -26,7 +26,7 @@ def test_limit_band_places_values_against_their_limit():
 
 
 def test_browser_uses_the_same_tight_share_as_python():
-    app = (Path(__file__).resolve().parents[1] / "housing" / "web" / "app.js").read_text()
+    app = (Path(__file__).resolve().parents[1] / "housing" / "web" / "app.js").read_text(encoding="utf-8")
     match = re.search(r"const TIGHT_SHARE = ([0-9.]+);", app)
     assert match and float(match.group(1)) == TIGHT_SHARE
 
@@ -46,7 +46,7 @@ def test_share_page_says_commutes_in_words_in_the_interface_style(tmp_path):
 
 
 def _css():
-    return (Path(__file__).resolve().parents[1] / "housing" / "web" / "style.css").read_text()
+    return (Path(__file__).resolve().parents[1] / "housing" / "web" / "style.css").read_text(encoding="utf-8")
 
 
 def _rule(css, selector, within=None):
@@ -76,14 +76,14 @@ def test_layout_holds_between_breakpoints():
     # "Brief & sources" shows as "Brief" there and its tail stays for screen readers
     more = _rule(css, ".tab-more", within="@media (max-width: 680px)")
     assert "position: absolute" in more and "display: none" not in more
-    html = (Path(__file__).resolve().parents[1] / "housing" / "web" / "index.html").read_text()
+    html = (Path(__file__).resolve().parents[1] / "housing" / "web" / "index.html").read_text(encoding="utf-8")
     assert '<span class="tab-more"> &amp; sources</span>' in html
 
 
 def test_limits_come_first_and_every_filter_has_a_panel():
     """People search by limits they can set, such as a rent cap, before any ranking."""
     web = Path(__file__).resolve().parents[1] / "housing" / "web"
-    html, app = (web / "index.html").read_text(), (web / "app.js").read_text()
+    html, app = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
     offered = re.findall(r'data-filter="(\w+)"', html)
     assert offered[:4] == ["rent", "beds", "baths", "commute"]
     table = app[app.index("const FILTERS = {"):app.index("const atLeast")]
