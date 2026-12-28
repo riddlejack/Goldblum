@@ -610,6 +610,20 @@ def find_command(args) -> int:
     return 0
 
 
+def city_command(args) -> int:
+    from .wholecity import city_limits, collect_city, snapshot
+    store = Store(args.workspace.expanduser().resolve())
+    progress = collect_city(store, args.city)
+    homes, summary = snapshot(store.listings(ad_pages=False), args.city, city_limits(args.city, store.workspace))
+    summary["sites"] = {key: {k: v for k, v in entry.items() if k != "left"} | {"unread_pages": len(entry.get("left") or [])} for key, entry in progress.items()}
+    folder = args.out or store.workspace / "snapshot"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "listings.json").write_text(json.dumps(homes), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"{summary['unique']:,} different homes in {args.city}, from {summary['raw_rows']:,} listings. Saved in {folder}")
+    return 0 if homes else 1
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
@@ -648,6 +662,10 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
     p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")
     p.add_argument("--port", type=int, default=8765)
+    p = sub.add_parser("city", help="read every listing in a whole city, all sizes and rents, and save the facts to filter later",
+                       description="Read every listing in a city with no size or rent limit. It saves as it goes: run it again within a day to carry on.")
+    p.add_argument("city", help='for example "Chicago, IL"')
+    p.add_argument("--out", type=Path, help="folder for listings.json and summary.json (default: snapshot in the workspace)")
     p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
                                    "that pass every limit and price drops on homes that pass.")
@@ -756,6 +774,8 @@ def main(argv=None):
             return 0
         if args.command == "find":
             return find_command(args)
+        if args.command == "city":
+            return city_command(args)
         if args.command == "watch":
             from .watch import test_message, watch
             workspace = args.workspace.expanduser().resolve()
