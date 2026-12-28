@@ -15,7 +15,7 @@ from . import collectors as base
 ZUMPER_DEEPEST = 4_000  # Zumper answers with nothing somewhere past its 4,900th result.
 ZUMPER_SIZES = ("studios", "1-beds", "2-beds", "3-beds", "4-beds", "5-beds")  # The last two mean "or more".
 DOMU_FULL = 300  # One Domu answer holds at most this many homes, whatever limit is asked for.
-CRAIGSLIST_FULL = 300
+CRAIGSLIST_FULL = 40  # Longer lists quietly leave ads out, well before the page looks full.
 TOP_RENT = 1_000_000
 
 
@@ -124,7 +124,7 @@ def _domu_url(url: str, beds: int, low: int, high: int, limit: int = DOMU_FULL) 
                                                            "domu_rentalprice_min": low, "domu_rentalprice_max": high})
 
 
-def start_urls(adapter: str, url: str, search: Mapping[str, object], whole_city: bool = False) -> list[str]:
+def start_urls(adapter: str, url: str, search: Mapping[str, object], whole_city: bool = False, city_page: str | None = None) -> list[str]:
     """The first page of every piece this search is read in, or nothing for a site read as one list."""
     from .portals import search_url
     beds, rent = _limits({} if whole_city else search)
@@ -143,8 +143,9 @@ def start_urls(adapter: str, url: str, search: Mapping[str, object], whole_city:
         return [f"{base_page}/", f"{base_page}/1-bed/"]
     if whole_city and adapter == "craigslist":
         from .portals import _with_query
-        first = search_url(adapter, url, {})
-        return [_with_query(first, {"min_price": 0, "max_price": TOP_RENT}), first]  # Unfiltered last, for ads with no price.
+        # A circle and the site's own idea of the city each hold homes the other leaves out. Unfiltered last, for ads with no price.
+        views = [search_url(adapter, page, {}) for page in (url, city_page) if page]
+        return [_with_query(view, {"min_price": 0, "max_price": TOP_RENT}) for view in views] + views
     return []
 
 

@@ -1580,7 +1580,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
     except ValueError as exc:
         return _result("error", str(exc), 0)
     from . import feeds
-    queue = list(pending or []) if source.get("resume_url") else list(pending or feeds.start_urls(adapter, page_url, search, whole_city))
+    queue = list(pending or []) if source.get("resume_url") else list(pending or feeds.start_urls(adapter, page_url, search, whole_city, source.get("city_page")))
     if queue:
         start_url = queue.pop(0)
     if not _same_site(start_url, page_url):

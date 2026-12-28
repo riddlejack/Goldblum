@@ -768,6 +768,8 @@ def automatic_sources(city: str) -> list[dict]:
             })
             sources.append(_source("craigslist", area[0], f"Craigslist {name} apartments",
                                    f"https://www.craigslist.org/search/area/{quote(area[0])}?{query}", public, 3, 1000))
+            if country == "US" and region:
+                sources[-1]["city_page"] = f"https://www.craigslist.org/search/city/{slug}-{region.lower()}?cat=apa"
     if country == "US" and region:
         state = region.lower()
         slug = re.sub(r"\bsaint\b", "st", slug)  # both portals file Saint Paul under st-paul
