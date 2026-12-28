@@ -20,10 +20,10 @@ from urllib import error, request
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 import uuid
 
-from . import collectors as base
+from . import collectors as base, feeds
 from .cities_meta import _norm, _place_key, _places, distance_km, resolve_city_meta
 
-PORTAL_ADAPTERS = ("apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji")
+PORTAL_ADAPTERS = ("apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji", "zumper", "domu")
 CENSUS_BATCH = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
 HUD_TAX_CREDIT = "https://services.arcgis.com/VTyQ9soqVukalItT/arcgis/rest/services/LIHTC/FeatureServer/0/query"
 CRAIGSLIST_RADIUS_MILES = 12
@@ -586,6 +586,8 @@ def _parse_kijiji(html: str, base_url: str, source: str, observed_at: str) -> li
 
 def parse(adapter: str, html: str, base_url: str, source: str, observed_at: str) -> list[dict]:
     return {
+        "zumper": feeds.parse_zumper,
+        "domu": feeds.parse_domu,
         "apartmentlist": _parse_apartmentlist,
         "rentable": _parse_rentable,
         "affordablehousing": _parse_affordablehousing,
@@ -596,6 +598,8 @@ def parse(adapter: str, html: str, base_url: str, source: str, observed_at: str)
 
 def explicit_empty(adapter: str, html: str) -> bool:
     """True only when the page itself says there are no results."""
+    if adapter in ("zumper", "domu"):
+        return feeds.explicit_empty(adapter, html)
     if adapter == "rightmove":
         return str(_rightmove_results(html).get("resultCount")) == "0"
     if adapter == "kijiji":
@@ -776,6 +780,10 @@ def automatic_sources(city: str) -> list[dict]:
         sources.append(_source("affordablehousing", f"{slug}-{state}", f"AffordableHousing.com {name}",
                                f"https://www.affordablehousing.com/{slug}-{state}/",
                                public + " Street addresses are placed with the US Census geocoder.", 5, 500))
+        sources.append(_source("zumper", f"{slug}-{state}", f"Zumper {name}",
+                               f"https://www.zumper.com/apartments-for-rent/{slug}-{state}", public, 40, 1500))
+        if (name, region) == ("Chicago", "IL"):
+            sources.append(_source("domu", "chicago-il", "Domu Chicago", "https://www.domu.com/chicago-il/apartments", public, 30, 5000))
     if country == "GB":
         sources.append(_source("rightmove", slug, f"Rightmove {name}",
                                f"https://www.rightmove.co.uk/property-to-rent/{quote(name.strip().title().replace(' ', '-'))}.html",

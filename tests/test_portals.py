@@ -61,7 +61,7 @@ class CityTests(unittest.TestCase):
     def test_every_supported_country_gets_runnable_sources(self) -> None:
         adapters = {city: [s["adapter"] for s in portals.automatic_sources(city)]
                     for city in ("Austin, TX", "Bloomington, IN", "Leeds, UK", "Mississauga, ON", "Berlin")}
-        us = ["craigslist", "apartmentlist", "rentable", "affordablehousing"]
+        us = ["craigslist", "apartmentlist", "rentable", "affordablehousing", "zumper"]
         self.assertEqual(adapters["Austin, TX"], us)
         self.assertEqual(adapters["Bloomington, IN"], us)
         self.assertEqual(adapters["Leeds, UK"], ["craigslist", "rightmove"])

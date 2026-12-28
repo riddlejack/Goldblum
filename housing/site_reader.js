@@ -1,0 +1,59 @@
+// Reads the result page a person's own browser is showing, for sites that only answer a browser. Page data only:
+// it never clicks, signs in or touches a human check. Returns {check, total, pages, homes:[...]}.
+(() => {
+  const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const host = location.hostname.replace(/^www\./, "");
+  const text = document.body ? document.body.innerText.slice(0, 1500) : "";
+  if (/press & hold|are you a (robot|human)|might be a robot|verify you are|access denied|have been blocked|attention required|unusual (traffic|activity)/i.test(document.title + " " + text)) return { check: true, homes: [] };
+  const homes = [], pins = {};
+  const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
+  const walk = (v) => {
+    if (!v || typeof v !== "object") return;
+    if (v.url && v.geo && v.geo.latitude) pins[key(v.url)] = [Number(v.geo.latitude), Number(v.geo.longitude), v.address || {}];
+    Object.values(v).forEach(walk);
+  };
+  document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => { try { walk(JSON.parse(s.textContent)); } catch { /* not data */ } });
+  // "Studio: $1,119", "1 Bed $1,620+", "2 bds $3,525+": every size with its own starting price.
+  const sizes = (words) => [...words.matchAll(/(studio|\d+)\s*(?:beds?|bds?|br)?\s*:?\s*\$([\d,]+)/gi)].map((m) => [/studio/i.test(m[1]) ? 0 : Number(m[1]), Number(m[2].replace(/,/g, ""))]);
+  const add = (id, url, name, address, words, at, rows, extra) => homes.push({
+    id, url: new URL(url, location.href).href.split("#")[0], name: clean(name), address: clean(address), lat: at ? at[0] : null, lon: at ? at[1] : null, sizes: rows,
+    price: (words.match(/\$[\d,]+/) || [""])[0], beds: (words.match(/studio(?:\s*-\s*\d+)?|\d+(?:\s*-\s*\d+)?(?=\s*(?:beds?|bds?|br)\b)/i) || [""])[0],
+    baths: (words.match(/[\d.]+(?:\s*-\s*[\d.]+)?(?=\s*(?:baths?|ba)\b)/i) || [""])[0], sqft: (words.match(/[\d,]+(?:\s*-\s*[\d,]+)?(?=\s*sq\.? ?ft)/i) || [""])[0], ...extra,
+  });
+  let total = null, pages = null;
+  if (host === "redfin.com") {
+    total = (text.match(/([\d,]+) rentals?/) || [])[1];
+    pages = Math.max(1, ...[...document.querySelectorAll('a[href*="/page-"]')].map((a) => Number((a.href.match(/page-(\d+)/) || [])[1]) || 1));
+    const seen = new Set();
+    document.querySelectorAll(".bp-Homecard,.HomeCardContainer").forEach((card) => {
+      const link = card.querySelector('a[href*="/apartment/"],a[href*="/home/"],a[href*="/unit-"]');
+      if (!link || seen.has(key(link.href))) return;
+      seen.add(key(link.href));
+      const words = clean(card.innerText).replace(/ABOUT THIS HOME.*?\.\.\. ?/, ""), at = pins[key(link.href)];
+      const where = at && at[2].streetAddress ? `${at[2].streetAddress}, ${at[2].addressLocality}, ${at[2].addressRegion} ${at[2].postalCode}` : "";
+      add(key(link.href).split("/").pop(), link.href, (words.match(/(?:sq ft|\$[\d,]+)\s+([^|$]{3,80})\s\|/) || [])[1], where, words, at, sizes(words.split(" | ")[0].replace(/\$[\d,]+\+?\/mo/g, "")), { pets: /pets welcome|cats welcome|dogs welcome/i.test(words) || null });
+    });
+  } else if (host === "apartments.com") {
+    total = (document.title.match(/([\d,]+) rentals/i) || [])[1] || (clean(document.querySelector('script[type="application/ld+json"]')?.textContent).match(/See all ([\d,]+)/) || [])[1];
+    pages = Number((clean(document.querySelector(".pageRange")?.textContent).match(/of (\d+)/) || [])[1]) || 1;
+    const seen = new Set();
+    document.querySelectorAll("article.placard[data-listingid]").forEach((card) => {
+      const link = card.querySelector("a.property-link");
+      if (!link || seen.has(card.dataset.listingid)) return;
+      seen.add(card.dataset.listingid);
+      const words = clean(card.innerText), address = card.querySelector(".property-address")?.getAttribute("title") || card.querySelector(".property-address")?.textContent;
+      const boxes = [...card.querySelectorAll(".bedRentBox")].flatMap((b) => sizes(clean(b.innerText)));
+      add(card.dataset.listingid, link.href, card.querySelector(".property-title")?.getAttribute("title"), address, words, pins[key(link.href)], boxes, {});
+    });
+  } else if (host === "zillow.com") {
+    try {
+      const state = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.searchPageState.cat1;
+      total = state.searchList.totalResultCount; pages = state.searchList.totalPages;
+      state.searchResults.listResults.forEach((h) => add(String(h.zpid || h.lotId), h.detailUrl, h.buildingName || h.statusText, [h.address, h.addressZipcode && !String(h.address).includes(h.addressZipcode) ? h.addressZipcode : ""].join(" "),
+        `${h.price || ""} ${h.beds === 0 ? "studio" : h.beds ? h.beds + " bds" : ""} ${h.baths ? h.baths + " ba" : ""} ${h.area ? h.area + " sqft" : ""}`,
+        h.latLong && h.latLong.latitude ? [h.latLong.latitude, h.latLong.longitude] : null,
+        (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), {}));
+    } catch { /* the caller reports a page with no homes */ }
+  }
+  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes };
+})()
