@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from housing import chrome
 
@@ -23,6 +24,15 @@ class RowTests(unittest.TestCase):
             ("b", "unit", 2, 2000, "3", None), ("c", "property", None, 3163, None, None)])
 
 
+class PageTests(unittest.TestCase):
+    def test_every_site_has_a_chicago_page(self) -> None:
+        self.assertEqual({site: chrome.city_page("Chicago, IL", site, 2) or chrome.city_page("Chicago, IL", site) for site in chrome.SITES}, {
+            "redfin": "https://www.redfin.com/city/29470/IL/Chicago/rentals/page-2", "apartments": "https://www.apartments.com/chicago-il/2/",
+            "rentcafe": "https://www.rentcafe.com/apartments-for-rent/chicago-il/", "zillow": "https://www.zillow.com/chicago-il/rentals/2_p/",
+            "zumper": "https://www.zumper.com/apartments-for-rent/chicago-il?page=2", "realtor": "https://www.realtor.com/apartments/Chicago_IL"})
+        self.assertIsNone(chrome.city_page("Leeds, UK", "zillow"))
+
+
 @unittest.skipUnless(TEST_CHROME.exists() or os.environ.get("GOLDBLUM_CHROME"), "no Chrome for tests")
 class WindowTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -30,7 +40,9 @@ class WindowTests(unittest.TestCase):
 
         class Pages(BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path == "/check" and not answered.is_set():
+                if self.path == "/no":
+                    body = "<title>Access Denied</title>You don't have permission to access this page"
+                elif self.path == "/check" and not answered.is_set():
                     body = "<title>Access to this page has been denied</title>Press & Hold to confirm you are a human<script>setTimeout(()=>location.reload(),300)</script>"
                 else:
                     body = "<title>Homes</title>Plenty of homes"
@@ -70,6 +82,19 @@ class WindowTests(unittest.TestCase):
         result = chrome.read_pages(self.window, [f"{self.site}/check", f"{self.site}/two"], lambda *_: self.fail("read past a check"),
                                    lambda _: None, wait_for_person=1, pace=(0, 0.1))
         self.assertEqual((result["status"], [u.rsplit("/", 1)[1] for u in result["left"]]), ("waiting", ["check", "two"]))
+
+    def test_a_refusal_is_final(self) -> None:
+        result = chrome.read_pages(self.window, [f"{self.site}/no", f"{self.site}/two"], lambda *_: self.fail("read past a refusal"),
+                                   lambda _: self.fail("nobody was asked anything"), pace=(0, 0.1))
+        self.assertEqual((result["status"], result["pages"]), ("refused", 0))
+
+    def test_a_site_is_read_page_by_page_and_its_pages_are_kept(self) -> None:
+        rows, kept = [], Path(self.folder.name) / "kept"
+        homes = {"check": False, "pages": 2, "total": 2, "homes": [{"id": "a", "address": "1 Elm St, Chicago, IL 60601", "beds": "2", "price": "$2,000"}]}
+        with mock.patch.object(chrome, "city_page", lambda city, site, number=1: f"{self.site}/{number}"), mock.patch.object(chrome, "read_page", lambda window: homes):
+            report = chrome.read_city(self.window, "Chicago, IL", ["zillow"], 9, kept, rows.extend, lambda _: None, (0, 0.1))
+        self.assertEqual((report["zillow"]["status"], report["zillow"]["pages"], report["zillow"]["homes"], len(rows)), ("done", 2, 2, 2))
+        self.assertIn("Plenty of homes", (kept / "zillow-2.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

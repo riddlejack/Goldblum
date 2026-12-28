@@ -8,10 +8,12 @@ import time
 from typing import Callable
 from urllib.parse import urlencode
 
+from .adverts import ROOM_TAG
 from .cities_meta import resolve_city_meta
 from .collectors import _fetch_url, collect_source
 from .managers import without_other_cities
 from .portals import locate_us_rows
+from .search import listing_flags
 from .sources import source_catalog
 from .store import duplicate_groups
 
@@ -119,20 +121,32 @@ def snapshot(rows: list[dict], city: str, rings: list | None, first_seen: dict |
         # The most exact copy leads, and the others only fill in what it leaves out.
         copies = sorted((by_id[i] for i in group), key=lambda r: (r["grain"] in ("floorplan", "property"), not r.get("unit"), -sum(r.get(f) is not None for f in FACTS)))
         home = {fact: next((c[fact] for c in copies if c.get(fact) is not None), None) for fact in FACTS}
-        home["kind"] = KINDS.get(copies[0]["grain"], "an ad, exact home not stated")
-        home["links"] = [{"site": _site(c), "url": c["url"]} for c in copies]
+        home |= {key: copies[0][key] for key in ("id", "source", "source_id", "grain")}
+        home["flags"] = sorted({flag for c in copies for flag in listing_flags(c)})
+        home["links"] = [{"site": _site(c), "source": c["source"], "url": c["url"], "rent": c["rent"]} for c in copies]
+        home["last_seen"] = max(c["observed_at"] for c in copies)
         home["first_seen"] = min((first_seen or {}).get(c["id"], c["observed_at"]) for c in copies)
         homes.append(home)
+        if ROOM_TAG in home["flags"]:
+            continue  # Kept in the list, but one room is not an apartment, so no count below includes it.
         sites = {link["site"] for link in home["links"]}
         shared += len(sites) > 1
         for site in sites:
             entry = by_site.setdefault(site, {"homes": 0, "only_here": 0})
             entry["homes"] += 1
             entry["only_here"] += len(sites) == 1
+    apartments = [home for home in homes if ROOM_TAG not in home["flags"]]
+    kinds = [KINDS.get(home["grain"], "an ad, exact home not stated") for home in apartments]
     return homes, {"city": city, "raw_rows": len(rows), "rows_in_city": len(kept), "rows_place_unknown": sum(a is None for _, a in judged),
-                   "unique": len(homes), "on_more_than_one_site": shared, "by_site": by_site,
-                   "by_kind": {kind: sum(h["kind"] == kind for h in homes) for kind in {h["kind"] for h in homes}},
-                   "states": {fact: sum(h[fact] is not None for h in homes) for fact in FACTS}}
+                   "unique": len(apartments), "rooms": len(homes) - len(apartments), "on_more_than_one_site": shared, "by_site": by_site,
+                   "by_kind": {kind: kinds.count(kind) for kind in sorted(set(kinds))},
+                   "states": {fact: sum(h[fact] is not None for h in apartments) for fact in FACTS}}
 
 
-__all__ = ["city_limits", "collect_city", "in_city", "inside", "snapshot"]
+def app_rows(homes: list[dict]) -> list[dict]:
+    """A snapshot's homes as listings the app can open, one for each home."""
+    return [{**{key: home[key] for key in (*FACTS, "id", "source", "source_id", "grain")}, "url": home["links"][0]["url"], "amenities": home["flags"],
+             "observed_at": home["last_seen"], "parser_version": "city-snapshot-v1"} for home in homes]
+
+
+__all__ = ["app_rows", "city_limits", "collect_city", "in_city", "inside", "snapshot"]

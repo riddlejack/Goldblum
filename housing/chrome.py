@@ -7,6 +7,7 @@ when a site asks for a human it stops there and waits for the person to answer i
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 from importlib.resources import files
 import json
 import os
@@ -26,7 +27,10 @@ from . import collectors as base
 
 PACE = (3.0, 5.0)
 WAIT_FOR_PERSON = 15 * 60
-SITES = ("redfin", "apartments", "rentcafe", "zillow", "zumper")
+SITES = ("redfin", "apartments", "rentcafe", "zillow", "zumper", "realtor")
+SITE_NAMES = {"redfin": "Redfin", "apartments": "Apartments.com", "rentcafe": "RentCafe", "zillow": "Zillow", "zumper": "Zumper", "realtor": "Realtor.com"}
+# How each site writes its later pages. RentCafe's and Realtor.com's are not known yet, so only their first page is read.
+_LATER = {"redfin": "{}/page-{}", "apartments": "{}{}/", "zillow": "{}{}_p/", "zumper": "{}?page={}"}
 _PLACES = {
     "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
     "win32": [r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe", r"%LocalAppData%\Google\Chrome\Application\chrome.exe"],
@@ -175,8 +179,10 @@ def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, li
         window.open(url)
         time.sleep(random.uniform(*pace))
         page = read_page(window)
+        site = urlsplit(url).hostname
+        if page.get("refused"):
+            return {"status": "refused", "pages": done, "left": [url, *queue], "message": f"{site} refused, so Goldblum left it alone"}
         if page.get("check"):
-            site = urlsplit(url).hostname
             say(f"{site} is asking for a person. Please answer it in the Goldblum Chrome window; the search carries on by itself.")
             deadline = time.monotonic() + wait_for_person
             while page.get("check") and time.monotonic() < deadline:
@@ -198,6 +204,51 @@ def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, li
         queue[:0] = more(url, page)
         on_page(url, page, list(queue))
     return {"status": "done", "pages": done, "left": [], "message": ""}
+
+
+def city_page(city: str, site: str, number: int = 1) -> str | None:
+    """The address of one of a site's result pages for a city, or None where it has none that we know."""
+    from .cities_meta import resolve_city_meta
+    from .portals import automatic_sources, browser_pages
+    meta = resolve_city_meta(city)
+    if meta["country"] != "US" or not meta["region"]:
+        return None
+    known = {recipe: url for _, _, recipe, url in browser_pages(meta["name"], meta["region"])}
+    known |= {source["adapter"]: source["url"] for source in automatic_sources(city)}
+    known["realtor"] = f"https://www.realtor.com/apartments/{re.sub(r'[^A-Za-z]+', '-', meta['name'])}_{meta['region']}"
+    if number > 1:
+        return _LATER[site].format(known[site], number) if site in known and site in _LATER else None
+    return known.get(site)
+
+
+def read_city(window: Window, city: str, sites: list[str], pages: int, folder: Path, save: Callable[[list[dict]], None],
+              say: Callable[[str], None] = print, pace: tuple[float, float] = PACE) -> dict:
+    """Read up to ``pages`` result pages of each site, saving homes page by page, with each page kept in ``folder`` so its layout can be checked."""
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    report = {}
+    for site in sites:
+        said = {"homes": 0, "site_total": None}
+        read: list[str] = []
+
+        def more(url, page):
+            last = min(pages, page.get("pages") or pages)
+            following = city_page(city, site, len(read) + 2) if len(read) + 1 < last and page.get("homes") else None
+            return [following] if following else []
+
+        def keep(url, page, left):
+            read.append(url)
+            (folder / f"{site}-{len(read)}.html").write_text(window.run("document.documentElement.outerHTML") or "", encoding="utf-8")
+            homes = page.get("homes") or []
+            if homes:
+                save(to_rows(site, homes, f"{site}-window", datetime.now(timezone.utc).isoformat()))
+            said["homes"] += len(homes)
+            said["site_total"] = page.get("total") or said["site_total"]
+
+        first = city_page(city, site)
+        result = read_pages(window, [first], keep, say, more, pace=pace) if first else {"status": "no page for this city", "pages": 0, "message": ""}
+        report[site] = {**said, **{key: result[key] for key in ("status", "pages", "message")}}
+        say(f"{SITE_NAMES[site]}: {result['pages']} pages, {said['homes']} homes, {said['site_total'] or 'unknown'} on the site ({result['status']})")
+    return report
 
 
 def _low(text: object):
@@ -229,4 +280,4 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
     return rows
 
 
-__all__ = ["NoChrome", "SITES", "Window", "find_chrome", "read_pages", "to_rows"]
+__all__ = ["NoChrome", "SITES", "Window", "city_page", "find_chrome", "read_city", "read_pages", "to_rows"]

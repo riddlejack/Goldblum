@@ -1,10 +1,12 @@
 // Reads the result page a person's own browser is showing, for sites that only answer a browser. Page data only:
-// it never clicks, signs in or touches a human check. Returns {check, total, pages, homes:[...]}.
+// it never clicks, signs in or touches a human check. Returns {check, refused, total, pages, homes:[...]}.
 (() => {
   const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
   const host = location.hostname.replace(/^www\./, "");
   const text = document.body ? document.body.innerText.slice(0, 1500) : "";
-  if (/press & hold|are you a (robot|human)|might be a robot|verify you are|access denied|have been blocked|attention required|client challenge|unusual (traffic|activity)/i.test(document.title + " " + text)) return { check: true, homes: [] };
+  const shown = document.title + " " + text;
+  if (/press & hold|are you a (robot|human)|might be a robot|verify (that )?you are|attention required|client challenge|unusual (traffic|activity)/i.test(shown)) return { check: true, homes: [] };
+  if (/access denied|have been blocked/i.test(shown)) return { refused: true, homes: [] };   // Nobody is being asked anything, so there is nothing to wait for.
   const homes = [], pins = {};
   const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
   const walk = (v) => {
