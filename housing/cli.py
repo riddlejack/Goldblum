@@ -337,8 +337,12 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
 
 def _collect_one(source, settings=None) -> dict:
     from .collectors import collect_source
+    from .managers import without_other_cities
     try:
-        return collect_source(source, settings=settings)
+        result = collect_source(source, settings=settings)
+        if source.get("near_city"):
+            result["listings"] = without_other_cities(result.get("listings") or [], source["near_city"])
+        return result
     except Exception as exc:  # One broken source must not lose the others.
         return {"status": "error", "message": f"{type(exc).__name__}: {exc}", "requests": 0, "listings": []}
 
@@ -687,8 +691,9 @@ def main(argv=None):
     for name in ("collect", "refresh"):
         p = sub.add_parser(name, help="bounded collection from enabled sources")
         p.add_argument("--source")
-    p = sub.add_parser("sources", help="inspect configured sources without fetching")
-    p.add_argument("action", nargs="?", choices=["check", "catalog"], default="check")
+    p = sub.add_parser("sources", help="list this search's sources, or test a city's list of property managers")
+    p.add_argument("action", nargs="?", choices=["check", "catalog", "test"], default="check")
+    p.add_argument("files", nargs="*", type=Path, help="with test: the lists to check, or all of them")
     p = sub.add_parser("assisted", help="plan browser work, extract batches, and import captures")
     assisted = p.add_subparsers(dest="assisted_command", required=True)
     assisted.add_parser("plan", help="show coverage gaps and saved resume points")
@@ -766,6 +771,9 @@ def main(argv=None):
             else:
                 print(doctor_text(report))
             return 0
+        if args.command == "sources" and args.action == "test":
+            from .managers import check_lists
+            return 0 if check_lists(args.files, lambda line: print(line, flush=True)) else 1
         if args.command == "skills":
             print_json(install_skills(args.target))
             return 0

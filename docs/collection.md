@@ -12,7 +12,7 @@ Goldblum keeps all listing observations in an append-only SQLite store (`.goldbl
 | Canada | Craigslist, Kijiji |
 | Elsewhere | Craigslist, where it has an area within 100 km |
 
-Realtor.com joins the US and Canadian list when its optional extra is installed (`uv sync --extra collect`). Chicago also has a hand-made list of local managers.
+Realtor.com joins the US and Canadian list when its optional extra is installed (`uv sync --extra collect`). A city can also have a shared list of local property managers in [housing/cities/managers](../housing/cities/managers), one per line. [How to add one](../README.md#add-your-city). `goldblum sources test` opens every link in those lists and says which are broken, empty or in another city. Chicago has an older list of its own.
 
 ## Supported HTTP adapters
 **City portals**

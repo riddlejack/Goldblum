@@ -86,7 +86,9 @@ Everything else stays in a `.goldblum/` folder on your computer.
 
 ## Working on the code
 
-The most useful thing you can add is a source for your city. Each one is a small parser with an invented test page; [housing/portals.py](../housing/portals.py) has several to copy.
+[Adding your city's property managers](../README.md#add-your-city) needs no code. To check a list on your own computer first, run `goldblum sources test path/to/columbus-oh.txt`.
+
+To add a site Goldblum can't read yet, write a small parser with an invented test page; [housing/portals.py](../housing/portals.py) has several to copy.
 
 ```sh
 git clone https://github.com/riddlejack/Goldblum.git && cd Goldblum
