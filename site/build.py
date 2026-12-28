@@ -18,7 +18,7 @@ REPO = "https://github.com/riddlejack/Goldblum"
 DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every apartment here is invented, the photos are <a href="photos/CREDITS.txt">stock pictures</a> of other buildings, and nothing you change is saved.
       <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
 SNAPSHOT = SITE / "snapshot.json.gz"  # one city's real listings on one day, made by site/make_snapshot.py
-SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes:,} apartments from {sites} sites, not a live search, so some are gone by now. Each one links to its own ad. The people are made up, and nothing you change is saved.
+SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes:,} different listings from {sites} sites, not a live search, so some are gone by now. Each one links to its own ad. The people are made up, and nothing you change is saved.
       <a href="{repo}#readme">Install Goldblum</a> for today's listings in your city.</p></aside>"""
 PHOTOS = {  # Stock pictures, credited in demo/photos/CREDITS.txt. The rest say "No photo", as some real ads do.
     "example-manager:south-loop-4b": "brandon-griggs-wR11KBaB86U", "example-managebuilding:chinatown-4n": "krzysztof-hepner-978RAXoXnH4",

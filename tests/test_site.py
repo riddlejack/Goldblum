@@ -124,4 +124,4 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     both = next(item for item in state["scored"] if item["also_on"])
     assert len(state["scored"]) == 2 and both["also_on"][0]["url"] == "https://x.test/zumper-chicago-il/12" and both["also_on"][0]["rent"] == 3050
     assert all(ranking["complete"] for ranking in state["rankings"])
-    assert "<b>Chicago, December 28, 2026.</b> A saved copy of 2 apartments from 2 sites" in (out / "index.html").read_text(encoding="utf-8")
+    assert "<b>Chicago, December 28, 2026.</b> A saved copy of 2 different listings from 2 sites" in (out / "index.html").read_text(encoding="utf-8")

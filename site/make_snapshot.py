@@ -34,6 +34,7 @@ def make(folder: Path, out: Path, timed=commutes) -> dict:
     summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
     config = json.loads((SITE.parent / "housing/examples/household.json").read_text(encoding="utf-8"))
     config["city"] = summary["city"]
+    config["search"]["min_sqft"] = None  # Only about a quarter of real ads give a size, so asking for one would hide most of them.
     config["routing"]["max_origins"] = 20_000
     saved = {"homes": homes, "summary": summary, "config": config}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as place:
