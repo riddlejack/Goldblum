@@ -83,7 +83,7 @@ def read_list(text: str) -> tuple[list[dict], list[str]]:
         seen[source_id] = number
         sources.append({
             "id": source_id, "name": name or _short(url), "adapter": adapter, "url": url, "enabled": True, "catalog_source": True,
-            "permission_note": _PERMISSION, "max_pages": 1, "max_listings": 1000, "max_requests": 4, "search": {},
+            "permission_note": _PERMISSION, "max_pages": 4, "max_listings": 1000, "max_requests": 8, "search": {},
         })
     if not sources and not problems:
         problems.append("the list is empty")
