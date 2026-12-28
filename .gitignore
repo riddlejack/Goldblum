@@ -18,3 +18,4 @@ dist/
 *.log
 /smoke-workspace/
 /smoke.csv
+site/snapshot.json.gz
