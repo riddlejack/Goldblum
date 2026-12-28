@@ -11,6 +11,7 @@ from housing.store import Store, duplicate_groups, validate_listing
     "Wow!! Share Expenses, Save Money", "Sharing rent near the park", "Shared Housing for Students", "Last Private, Individual Bedroom In Three Bedroom House",
     "Furnished bedroom available near campus", "House to share, garden", "Room for rent in 4br house", "Roommate wanted, 3 bed 2 bath", "$900/room 4 bed 2 bath",
     "Roommate for quiet flat",
+    "Unit Private at Example Lofts, Springfield",
 ])
 def test_one_room_is_recognised(title):
     assert is_room_ad(title)

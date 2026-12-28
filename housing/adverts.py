@@ -51,6 +51,7 @@ _ROOM_AD = re.compile(
     rf"\brooms?\s+(?:for|to|4)\s+(?:rent|lease|let)\b|\brooms?\s+(?:is\s+|are\s+|now\s+)?(?:available|avail|open(?:ing)?)\b"
     rf"|\b(?:private|furnished|unfurnished|furn|cozy|sunny|single|upstairs|downstairs|affordable)\s+(?:private\s+)?rooms?\b"
     rf"|\bprivate\s+bedrooms?\s+(?:for|in|available|w/|with\s+(?:shared|private))|\bindividual\s+(?:private\s+)?bedroom\b"
+    rf"|^unit private(?: at\b|$)"  # How Apartments.com names a private bedroom in a building let by the bed.
     rf"|^(?:\$\s?\d+\s+)?(?:a\s+)?bedroom\s+(?:is\s+)?(?:available|open|in|for)\b"
     rf"|\b(?:a|my|our|spare|extra|furnished|unfurnished)\s+bedroom\s+(?:is\s+)?(?:available|for\s+rent)\b"
     rf"|\b(?:master|primary)\s+bedroom\s+(?:(?:and|&|\+)\s+bath(?:room)?\s+)?(?:is\s+)?(?:available|for\s+rent)\b"
