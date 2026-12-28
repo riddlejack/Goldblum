@@ -71,7 +71,18 @@ Any US city should work. Elsewhere you may only get Craigslist, plus whatever yo
 | London | 227 | 223 | Rightmove, Craigslist |
 | Bloomington, IN | 189 | 184 | same as Austin |
 
-If your city comes back thin, [open an issue](https://github.com/riddlejack/Goldblum/issues) and name the site locals use. Zillow, Redfin and Apartments.com are read through your own browser: [how, and every other source](docs/collection.md).
+If your city comes back thin, [add its property managers](#add-your-city). Zillow, Redfin and Apartments.com are read through your own browser: [how, and every other source](docs/collection.md).
+
+## Add your city
+
+Local property managers often list on their own sites. Every city can have a short list of them, and you can make one in your browser, with no code:
+
+1. **Find them.** Search the web for `site:appfolio.com Columbus OH rentals`, with your city. Do the same for `managebuilding.com` and `showmojo.com`.
+2. **Open each one** and check that its apartments are in your city.
+3. **[Start a list](https://github.com/riddlejack/Goldblum/new/main/housing/cities/managers?filename=your-city-st.txt)** named like `columbus-oh.txt`. Put one manager on each line, name first and then the link, [like this](housing/cities/managers/columbus-oh.txt). If the page doesn't say the manager's name, the link alone is fine. If your city already has a list, add to that one.
+4. **Propose it.** Press **Commit changes**, **Propose changes**, then **Create pull request**. A check opens every link and says which ones work and which to fix.
+
+Once it's merged, everyone who searches your city gets those apartments too.
 
 ## Before you use it
 
@@ -91,7 +102,7 @@ On 20 fresh test points in Chicago, typical times were off by 1.3 minutes on ave
 - [The search that started it](docs/case-study.md): 32,242 listing captures, and how they were counted
 - [Using it with Codex or another agent](docs/guide.md#with-codex-or-another-agent)
 
-**Want to help?** The most useful thing you can add is a source for your city. Each one is a small parser with a made-up test page, and [housing/portals.py](housing/portals.py) has several to copy. [How to set up the code](docs/guide.md#working-on-the-code).
+**Want to help?** The most useful thing you can do is [add your city](#add-your-city). If you write code, you can also [teach Goldblum a new site](docs/guide.md#working-on-the-code).
 
 If Goldblum helps you find a place, a star helps the next person find Goldblum.
 
