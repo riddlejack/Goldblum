@@ -117,6 +117,7 @@
           <button class="filter" type="button" data-filter="rent" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Rent</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="beds" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bedrooms</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="baths" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bathrooms</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="space" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Square feet</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="commute" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Longest commute</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="move" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Move in by</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="more" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">More</span><span class="filter-value"></span></button>
@@ -177,6 +178,7 @@
                 <label class="select-field" id="zone-field"><span>Shade where the commute fits</span><select id="zone-select"><option value="">Off</option></select></label>
                 <p class="zone-note" id="zone-note" role="status" aria-live="polite"></p>
               </div>
+              <label class="check map-only" id="in-map" hidden><input type="checkbox" id="in-map-check"><span>Only this map area</span></label>
               <button class="btn btn-quiet btn-sm map-locate" id="locate-listings-btn" type="button" hidden>Place missing addresses</button>
             </div>
             <article class="detail" id="detail" aria-label="Apartment details" tabindex="-1" hidden></article>

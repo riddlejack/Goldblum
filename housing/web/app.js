@@ -365,7 +365,7 @@
   const people = () => state.config.people || [];
   const capOf = (p) => capOverrides[p.id] ?? num(p.max_minutes) ?? 45;
   const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || `${one}s`}`;
-  const view = { source: "", known: false, each: true, misses: false, start: null }; // what this page remembers and nobody saves
+  const view = { source: "", known: false, inMap: false, each: true, misses: false, start: null }; // what this page remembers and nobody saves
 
   const FILTERS = {
     rent: {
@@ -391,12 +391,13 @@
       },
       body: commutePanel,
     },
+    space: { title: "Square feet", value: () => (num(limits().min_sqft) ? `${limits().min_sqft.toLocaleString()}+` : "Any"), body: spacePanel },
     move: { title: "Move in by", value: () => (limits().move_in_date ? fmtDate(limits().move_in_date) : "Any date"), body: movePanel },
     more: {
       title: "More limits",
       value() {
         const s = limits();
-        const set = [num(s.min_sqft) ? `${s.min_sqft.toLocaleString()}+ sq ft` : "", s.pets_required ? "pets" : "", s.parking_required ? "parking" : "",
+        const set = [s.pets_required ? "pets" : "", s.parking_required ? "parking" : "",
           s.income_restricted === "exclude" ? "no income limits" : "", view.known ? "all facts known" : "", view.source ? sourceName(view.source) : ""].filter(Boolean);
         return set.length > 2 ? `${set.length} set` : set.join(", ") || "None";
       },
@@ -461,6 +462,7 @@
     state.config.search = search;
     capOverrides = Object.fromEntries(caps);
     Object.assign(view, { source: "", known: false });
+    keepToMap(false);
     $("#search-input").value = "";
     closePop();
     limitsChanged();
@@ -479,7 +481,7 @@
   function renderFilterBar() {
     $("#people-box .filter-value").textContent = plural(residentsCount(), "person", "people");
     $$(".filter[data-filter]").forEach((b) => { b.querySelector(".filter-value").textContent = FILTERS[b.dataset.filter].value(); });
-    $("#reset-btn").hidden = !view.start || (snapshot() === view.start && !view.known && !view.source);
+    $("#reset-btn").hidden = !view.start || (snapshot() === view.start && !view.known && !view.source && !view.inMap);
   }
 
   // ---- the small panel under a filter; on a phone it is a sheet at the foot of the screen
@@ -653,6 +655,19 @@
     return box;
   }
 
+  function spacePanel() {
+    const box = el("div", "pop-stack");
+    const size = el("label", "field");
+    const sqft = document.createElement("input");
+    Object.assign(sqft, { type: "number", min: "0", step: "50", inputMode: "numeric", placeholder: "Any size", value: num(limits().min_sqft) ?? "" });
+    sqft.addEventListener("input", () => changeLimits({ min_sqft: num(sqft.value) }));
+    size.append(el("span", "", "At least"), sqft);
+    const silent = computeHomes().filter((x) => num(x.listing.sqft) === null).length;
+    box.append(size);
+    if (silent) box.append(el("p", "sec-note", `${plural(silent, "ad")} ${silent === 1 ? "doesn’t" : "don’t"} give a size. They stay on the list under “might fit”.`));
+    return box;
+  }
+
   function morePanel() {
     const box = el("div", "pop-stack");
     const tick = (label, on, change) => {
@@ -665,12 +680,7 @@
       return wrap;
     };
     const s = limits();
-    const size = el("label", "field");
-    const sqft = document.createElement("input");
-    Object.assign(sqft, { type: "number", min: "0", step: "50", inputMode: "numeric", placeholder: "Any size", value: num(s.min_sqft) ?? "" });
-    sqft.addEventListener("input", () => changeLimits({ min_sqft: num(sqft.value) }));
-    size.append(el("span", "", "Square feet, at least"), sqft);
-    box.append(size,
+    box.append(
       tick("Pets allowed", s.pets_required === true, (v) => changeLimits({ pets_required: v })),
       tick("Has parking", s.parking_required === true, (v) => changeLimits({ parking_required: v })),
       tick("Leave out apartments with income limits", s.income_restricted === "exclude", (v) => changeLimits({ income_restricted: v ? "exclude" : null })),
@@ -734,6 +744,7 @@
   function matchesView(item) {
     const l = item.listing;
     if (view.known && item.needs_check.length) return false;
+    if (view.inMap && !onScreen(l)) return false;
     if (view.source && l.source !== view.source && !item.also_on.some((c) => c.source === view.source)) return false;
     const q = $("#search-input").value.trim().toLowerCase();
     if (!q) return true;
@@ -945,7 +956,7 @@
     if (!missed.length) {
       $("#empty-title").textContent = "Nothing matches";
       msg.textContent = typed ? `No apartment here mentions “${typed}”.` : "No apartment here matches the extra choices under More.";
-      button("Clear them", "btn-ink", () => { $("#search-input").value = ""; view.source = ""; view.known = false; renderHomes(); });
+      button("Clear them", "btn-ink", () => { $("#search-input").value = ""; view.source = ""; view.known = false; keepToMap(false); renderHomes(); });
       return;
     }
     if (rentUpsideDown()) {
@@ -1302,14 +1313,29 @@
     leafletMap.createPane("zone").style.zIndex = 350; // over the map, under the homes
     markerLayer = window.L.layerGroup().addTo(leafletMap);
     leafletMap.on("zoomend", spreadPins);
+    leafletMap.on("moveend", () => { if (view.inMap) renderHomes(); });
+    $("#in-map").hidden = false;
     landmarkLayer = window.L.layerGroup().addTo(leafletMap);
     mapReady = true;
     $("#map-tools").hidden = !people().length;
     if (demo && people().length > 1 && !$("#zone-select").value) { $("#zone-select").value = "all"; switchZone(); }
   }
 
+  const onScreen = (l) => num(l.lat) !== null && num(l.lon) !== null && (!mapReady || leafletMap.getBounds().contains([l.lat, l.lon]));
+  function keepToMap(on) {
+    view.inMap = on;
+    $("#in-map-check").checked = on;
+  }
+
+  // Dots are drawn on one canvas, because a whole city is thousands of them
+  const dotStyle = (item, on) => {
+    const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return { radius: on ? 8 : 5, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--navy") : color("--g8"), fillOpacity: 1 };
+  };
+
   function pinHover(id, on) {
     const pin = pins.get(id);
+    if (pin && pin.dotOf) { pin.setStyle(dotStyle(pin.dotOf, on)); if (on) pin.bringToFront(); return; }
     if (!pin || !pin.getElement()) return;
     pin.getElement().classList.toggle("is-hover", on);
     pin.setZIndexOffset(on || id === selectedId ? 1000 : 0);
@@ -1341,9 +1367,11 @@
     const placed = onMap.filter((x) => num(x.listing.lat) !== null && num(x.listing.lon) !== null);
     const picked = selectedId && !placed.some((x) => x.listing_id === selectedId) ? computeHomes().filter((x) => x.listing_id === selectedId && num(x.listing.lat) !== null) : [];
     [...placed, ...picked].forEach((item, i) => {
-      const dot = i >= 60 || item.cost_per_person === null;
-      const icon = window.L.divIcon({ className: `price-pin${dot ? " is-dot" : ""}${item.eligible ? "" : " is-miss"}${item.listing_id === selectedId ? " is-selected" : ""}`, iconSize: null, html: `<span>${dot ? "" : fmtMoney(item.cost_per_person)}</span>` });
-      const pin = window.L.marker([num(item.listing.lat), num(item.listing.lon)], { icon, keyboard: false, title: nameOf(item), zIndexOffset: item.listing_id === selectedId ? 1000 : item.eligible ? 100 : 0 });
+      const at = [num(item.listing.lat), num(item.listing.lon)];
+      const dot = item.cost_per_person === null || (i >= 60 && item.listing_id !== selectedId);
+      const icon = dot ? null : window.L.divIcon({ className: `price-pin${item.eligible ? "" : " is-miss"}${item.listing_id === selectedId ? " is-selected" : ""}`, iconSize: null, html: `<span>${fmtMoney(item.cost_per_person)}</span>` });
+      const pin = dot ? window.L.circleMarker(at, dotStyle(item)) : window.L.marker(at, { icon, keyboard: false, title: nameOf(item), zIndexOffset: item.listing_id === selectedId ? 1000 : item.eligible ? 100 : 0 });
+      if (dot) pin.dotOf = item;
       pin.on("click", () => {
         openDetail(item.listing_id);
         const card = document.querySelector(`.home[data-listing="${CSS.escape(item.listing_id)}"]`);
@@ -2322,6 +2350,7 @@
 
     $("#load-map-btn").addEventListener("click", () => { remembers("goldblum-map", "yes"); mapAllowed = true; ensureMap(); });
     $("#zone-select").addEventListener("change", switchZone);
+    $("#in-map-check").addEventListener("change", (e) => { keepToMap(e.target.checked); renderHomes(); });
     watchMapSize();
     $("#locate-listings-btn").addEventListener("click", async () => {
       const btn = $("#locate-listings-btn");
