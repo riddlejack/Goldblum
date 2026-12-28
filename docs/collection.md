@@ -32,6 +32,11 @@ Realtor.com joins the US and Canadian list when its optional extra is installed 
 
 Apartment List, Rentable, AffordableHousing.com and US property managers give street addresses without coordinates, so their addresses are sent to the free US Census geocoder in one batch. Addresses it cannot match stay unplaced; `goldblum geocode-listings` can try them again.
 
+## Reading a whole city
+- `goldblum city "Chicago, IL"` reads each plain site to its end, with no size or rent limit. It saves as it goes, so running it again within a day carries on. It writes `listings.json`, one record per home with facts and a link to every site it was on, and `summary.json` with the counts. Homes outside the city's legal boundary (from the US Census) are left out, and rooms in shared homes are counted apart from apartments.
+- `goldblum window "Chicago, IL"` reads Redfin, Zillow, Zumper, Apartments.com, RentCafe and Realtor.com, which mostly answer only a real browser. It opens your installed Chrome as a separate window with an empty profile, never your own tabs or accounts, and loads one page every few seconds. If a site asks whether you are human, you answer in that window and the search carries on. If a site refuses, Goldblum leaves it alone. This window does not check `robots.txt`. RentCafe and Realtor.com pages are saved but not read into listings yet.
+- `python site/make_snapshot.py FOLDER` turns a city's `listings.json` into the data behind the hosted demo.
+
 ## Prices that are not open to everybody
 - **Income limits and waiting lists.** Homes marked Income Restricted or Waiting List on AffordableHousing.com are tagged, and so is any US home whose street address is in [HUD's low-income housing tax credit list](https://www.huduser.gov/portal/datasets/lihtc/property.html), since many ads never say so. HUD is asked for the area around the city, never for an address. The list is a guide: ask the building for its limit. `goldblum find --income-restricted include|flag|exclude` (saved as `search.income_restricted`) ranks these homes with the rest, after the rest with a warning (the default), or leaves them out.
 - **Room ads.** When an ad's title offers one room ("room for rent", "roommate wanted", "share expenses", "individual bedroom"), the rent of the home is left unknown and the room's price goes in the notes. Reposts of that ad at the same pin and price are marked too. Only titles are read, so a vague one can slip through; the warning about unusually low rents is the backstop.
@@ -48,7 +53,8 @@ City names, coordinates and time zones come from a bundled [GeoNames](https://ww
 
 ## Operational boundaries (use at your own risk)
 - Collectors check `robots.txt`, respect `Crawl-delay` (up to 10 s), wait at least a second between pages, stay on one site, enforce strict page/listing/request caps, and stop immediately on HTTP 401/403/429 or human-verification pages. Redirects are followed only within the same site, after checking the new host's `robots.txt`. Wildcards in `robots.txt` count, and the longest matching rule wins. Rechecking saved ads follows the same rules.
-- The optional HomeHarvest source sends its own requests and does not check `robots.txt`.
+- The separate Chrome window (`goldblum window`) and the optional HomeHarvest source do not check `robots.txt`.
+- The optional HomeHarvest source sends its own requests.
 - `respect_robots` (default `true`) and `user_agent` can be set on any source, or for the whole workspace under `collection` in `config.json`.
 - Goldblum never logs in, solves CAPTCHAs, or routes through proxies.
 - Website terms of service vary by operator and change over time; scraping is provided strictly use-at-your-own-risk for personal apartment hunting. Craigslist's and Rightmove's terms ban automated reading.

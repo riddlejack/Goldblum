@@ -174,7 +174,8 @@
   let scoreCache = { key: null, state: null, homes: [] };
 
   const hourValue = () => num(state.config?.search?.value_of_time_per_hour);
-  const nameOf = (item) => splitTitle(item.listing.title || item.listing.address || "Untitled listing")[0];
+  const namesOf = (l) => (l.title ? splitTitle(l.title) : [l.address ? streetOf(l) : "Untitled listing", ""]); // some sites give an address and no headline
+  const nameOf = (item) => namesOf(item.listing)[0];
 
   function sourceName(id) {
     const source = (state.config.sources || []).find((s) => s.id === id);
@@ -280,6 +281,7 @@
         activePreset = same ? same[0] : "custom";
       }
       syncCompare();
+      document.body.classList.toggle("no-photos", !state.listings.some((l) => l.photo_url));
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
       cityEl.replaceChildren();
@@ -797,6 +799,7 @@
   const notSaved = () => (state.status && state.status.not_saved) || {};
   const farOutside = () => Object.values(notSaved()).reduce((sum, n) => sum + n, 0);
   const siteCounts = () => {
+    if (state.status.ads) return Object.entries(state.status.ads); // a saved city keeps one row for each home, and how many ads they came from
     const count = new Map();
     state.listings.forEach((l) => count.set(l.source, (count.get(l.source) || 0) + 1));
     Object.entries(notSaved()).forEach(([id, n]) => count.set(id, (count.get(id) || 0) + n));
@@ -807,7 +810,7 @@
     const count = (test) => live.filter(test).length;
     $("#pool").hidden = !state.listings.length;
     $("#pool").replaceChildren(...[
-      [state.listings.length + farOutside(), `ads on ${plural(siteCounts().length, "site")}`],
+      [siteCounts().reduce((sum, [, n]) => sum + n, 0), `ads on ${plural(siteCounts().length, "site")}`],
       [scored.length, farOutside() ? "apartments worth a look" : "apartments"],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
@@ -1079,9 +1082,11 @@
     return box;
   }
 
+  const sitesOf = (item) => [...new Set([item.listing.source, ...item.also_on.map((c) => c.source)].map(sourceName))];
+
   function homeCard(item, { best }) {
     const l = item.listing;
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
     const card = el("article", `home${item.eligible ? "" : " is-miss"}`);
     card.dataset.listing = item.listing_id;
     card.classList.toggle("is-selected", item.listing_id === selectedId);
@@ -1092,7 +1097,7 @@
     open.dataset.key = "open";
     title.append(open);
     if (best) title.append(el("span", "home-best", "Best match"));
-    main.append(title, el("p", "home-where", [hood, whereOf(item)].filter(Boolean).join(", ")), priceLine(item), el("p", "home-facts", factsOf(l)));
+    main.append(title, el("p", "home-where", l.title ? [hood, whereOf(item)].filter(Boolean).join(", ") : `On ${andWords(sitesOf(item))}`), priceLine(item), el("p", "home-facts", factsOf(l)));
     if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
@@ -1152,7 +1157,7 @@
     if (!item) return;
     const l = item.listing;
     const res = residentsCount();
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
     const top = box.scrollTop;
     box.replaceChildren();
 
@@ -1292,7 +1297,7 @@
 
   function ensureMap() {
     const invented = state.listings.length > 0 && state.listings.every((l) => l.synthetic === true);
-    const ask = !mapReady && !invented && !mapAllowed && !remembers("goldblum-map");
+    const ask = !mapReady && !demo && !invented && !mapAllowed && !remembers("goldblum-map");
     $("#map-gate").hidden = !ask;
     if (ask || !$("#side-pane").offsetParent) return; // hidden on a phone until it is asked for
     initLeaflet();
@@ -1581,7 +1586,7 @@
     hr.append(corner);
     items.forEach((it) => {
       const th = el("th");
-      const [name, hood] = splitTitle(it.listing.title || it.listing.address || "Untitled");
+      const [name, hood] = namesOf(it.listing);
       const titleLine = el("span", "compare-col-title");
       titleLine.append(el("span", "compare-col-name", name));
       th.append(photoOf(it, "is-column"), titleLine, el("span", "compare-col-meta", hood || ""));
@@ -1724,7 +1729,7 @@
     const l = item.listing;
     const pipe = l.pipeline || {};
     const note = (l.annotation || {}).note || "";
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
     const row = el("article", "saved");
     row.dataset.saved = item.listing_id;
 

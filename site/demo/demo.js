@@ -1,9 +1,9 @@
-/* The hosted demo: the app itself, answered from a saved state of the bundled invented apartments. Changes live in this
+/* The hosted demo: the app itself, answered from a saved state. Changes live in this
  * page's memory and go away on reload. site/build.py puts the app's own files beside this one. */
 (function () {
   "use strict";
 
-  const message = "This demo holds a fixed set of invented apartments. To search real listings, install Goldblum on your computer.";
+  const message = "This demo is a saved list, so it can't search again. To search today's listings, install Goldblum on your computer.";
   const loaded = fetch("state.json").then((r) => { if (!r.ok) throw new Error("The demo did not load. Try again in a minute."); return r.json(); });
   let area = null;
 
