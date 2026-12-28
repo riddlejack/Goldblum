@@ -104,6 +104,10 @@ test("one-to-all answers shrink without changing the answer", () => {
   const stops = R.stopsFromOneToAll({ all });
   assert.deepEqual(stops.map((s) => [s[2], s[3], s[4]]), [[5, "Main St", 1], [20, "Hill/Oak", 0]]);
   assert.deepEqual(R.stopsFromOneToAll({}), []);
+  const at = (duration) => ({ place: { lat: 39.97, lon: -83 }, duration });
+  assert.equal(R.hasLocalTransit({ all: [at(12), at(80), at(85), at(88), at(89)] }), false); // Columbus, Ohio: a coach stop and where it goes
+  assert.equal(R.hasLocalTransit({ all: [at(5), at(12), at(20), at(40)] }), true);
+  assert.equal(R.hasLocalTransit({}), false);
 });
 
 test("arrival is 9:00 local on an ordinary weekday soon", () => {

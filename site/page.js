@@ -459,7 +459,7 @@
     store.write("lookups", { day: today, count: count + 1 });
     const zoneName = Links.zoneFor(person.country, person.region, person.lon);
     const answer = await getJson(R.oneToAllUrl(settings.router, person, R.arrivalTime(zoneName), MAX_MIN));
-    const rows = R.stopsFromOneToAll(answer, 0.5);
+    const rows = R.hasLocalTransit(answer) ? R.stopsFromOneToAll(answer, 0.5) : [];
     if (rows.length) store.write(stopsKey(person), { at: Date.now(), rows });
     return rows;
   }

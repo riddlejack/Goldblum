@@ -68,6 +68,11 @@
   /* The raw answer is several megabytes, mostly stops that a neighbouring stop already beats. Drop those: a stop is
    * kept only if walking to it is the quickest way to stand there. `slack` also drops stops that save less than that
    * many minutes. Rows are [lat, lon, minutes, name, isRail]. */
+  // A lone long-distance coach stop within reach is not a way to commute, and drawing it would look like an answer
+  function hasLocalTransit(answer) {
+    return ((answer && answer.all) || []).filter((item) => item.duration <= 45).length >= 4;
+  }
+
   function stopsFromOneToAll(answer, slack) {
     const spare = slack || 0;
     const rows = [];
@@ -376,7 +381,7 @@
 
   const api = {
     WALK_M_PER_MIN, WALK_LIMIT_MIN, STOP_EXTRA_MIN, BIKE_M_PER_MIN, BIKE_DETOUR,
-    metres, arrivalTime, oneToAllUrl, stopsFromOneToAll, stopName, minutesAt, fits, makeGrid, minutesField, combine,
+    metres, arrivalTime, oneToAllUrl, hasLocalTransit, stopsFromOneToAll, stopName, minutesAt, fits, makeGrid, minutesField, combine,
     nameAt, bestAreas, closestMiss,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
