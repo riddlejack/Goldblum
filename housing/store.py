@@ -531,7 +531,8 @@ _COUNTRY_WORDS = {"usa", "united", "states", "kingdom", "canada"}
 
 def _norm_unit(value: str) -> str:
     cleaned = re.sub(rf"^(?:{_UNIT_WORD}\b\.?|#)\s*#?", "", str(value).strip(), flags=re.I)
-    return re.sub(r"[^a-z0-9]", "", cleaned.lower())
+    cleaned = re.sub(r"(?<![0-9a-z])0+(?=[0-9a-z])", "", cleaned.lower())  # Sites pad numbers: "0917" is 917 and "06-506" is 6-506.
+    return re.sub(r"[^a-z0-9]", "", cleaned)
 
 
 def _is_street_line(words, first) -> bool:
@@ -761,8 +762,8 @@ def duplicate_groups(rows):
                     continue
                 if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.0 if several else 0.02):
                     continue
-                if several and not _within(a["bathrooms"], b["bathrooms"], 0):
-                    continue
+                if several and not (_within(a["bathrooms"], b["bathrooms"], 0) or _within(a["sqft"], b["sqft"], 0)):
+                    continue  # Equal baths, or exactly the same square feet where one site leaves the baths out.
                 if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
                     continue
                 if _same_place(a, b):

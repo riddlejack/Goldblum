@@ -205,10 +205,23 @@ def test_unit_missing_on_one_site_groups_only_when_unambiguous():
     # A second home in the building, on either site, makes the bare listing ambiguous.
     assert ids(named, bare, home("zil:3", address=street, unit="2", grain="unit")) == []
     assert ids(named, bare, home("cl:4", address=street)) == []
-    # Unless only one of them has its exact rent, and its baths are known.
+    # Unless only one of them has its exact rent, and its baths or its exact square feet agree.
     dearer = home("zil:3", address=street, unit="2", grain="unit", rent=named["rent"] + 40)
     assert ids(named, bare, dearer) == [["cl:2", "zil:1"]]
-    assert ids(named, {**bare, "bathrooms": None}, dearer) == []
+    assert ids(named, {**bare, "bathrooms": None}, dearer) == [["cl:2", "zil:1"]]
+    assert ids(named, {**bare, "bathrooms": None, "sqft": None}, dearer) == []
+
+
+def test_a_unit_number_with_padding_is_the_same_unit():
+    street = "1400 S Example Ave, Springfield"
+    for one, two in (("0917", "917"), ("03S", "3S"), ("06-506", "6-506")):
+        assert ids(home("zil:1", address=street, unit=one, grain="unit"), home("cl:2", address=street, unit=two, grain="unit")) == [["cl:2", "zil:1"]]
+    assert ids(home("zil:1", address=street, unit="100", grain="unit"), home("cl:2", address=street, unit="1", grain="unit")) == []
+
+
+def test_the_rest_of_a_building_still_needs_the_same_rent():
+    street = "1400 S Example Ave, Springfield"
+    named, bare = home("zil:1", address=street, unit="1", grain="unit"), home("cl:2", address=street)
     assert ids(named, {**bare, "rent": 3300}) == []
     assert ids(named, {**bare, "bedrooms": None}) == []
     # An ad for every home of this size is covered by the nearest priced one, and never joins two homes together.
