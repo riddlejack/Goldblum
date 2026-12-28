@@ -208,10 +208,8 @@
     if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole place");
     const flags = [...warnings];
     if (item.price_flag) warnings.push(item.price_flag.note);
-    if (row.concession_months && each !== null && num(row.rent)) {
-      const months = num(row.concession_months);
-      reasons.push(`${fmtMoney(each)} each after ${months} ${months === 1 ? "month" : "months"} free`);
-    } else if (each !== null && budget !== null) {
+    if (averagedCost(item) !== null) reasons.push(`Averages ${fmtMoney(averagedCost(item) / residentsCount())} each with ${plural(num(row.concession_months), "month")} free`);
+    if (each !== null && budget !== null) {
       const diff = budget - each;
       if (diff >= 50) reasons.push(`${fmtMoney(diff)} each under budget`);
       else if (diff < 0) warnings.push(`${fmtMoney(-diff)} each over budget`);
@@ -1042,13 +1040,21 @@
     return b;
   }
 
+  // What a month comes to once free months are spread over the lease. Only ever shown beside the real monthly cost, never judged.
+  function averagedCost(item) {
+    const free = num(item.listing.concession_months), cost = num(item.effective_monthly_cost), lease = num(item.listing.lease_months);
+    const term = lease !== null && lease > free ? lease : 12;
+    return free && free > 0 && free < term && cost !== null ? cost * (term - free) / term : null;
+  }
+
   function priceLine(item) {
     const box = el("div", "price");
     const res = residentsCount();
     if (item.cost_per_person === null) { box.append(el("b", "", "Rent not given")); return box; }
     box.append(el("b", "", fmtMoney(item.cost_per_person)), document.createTextNode(res > 1 ? " each" : " a month"));
     const months = num(item.listing.concession_months);
-    const more = [res > 1 ? `${fmtMoney(item.effective_monthly_cost)} in all` : "", months ? `${plural(months, "month")} free` : ""].filter(Boolean).join(", ");
+    const averaged = averagedCost(item);
+    const more = [res > 1 ? `${fmtMoney(item.effective_monthly_cost)} in all` : "", averaged !== null ? `averages ${fmtMoney(averaged / res)}${res > 1 ? " each" : ""} with ${plural(months, "month")} free` : ""].filter(Boolean).join(", ");
     if (more) box.append(el("span", "price-more", more));
     return box;
   }
@@ -1170,7 +1176,15 @@
     const back = el("button", "text-btn is-link", "Back to the map");
     back.type = "button";
     back.addEventListener("click", closeDetail);
-    bar.append(back, saveButton(item));
+    const actions = el("span", "detail-actions");
+    if (!isDropped(item)) {
+      const no = el("button", "btn btn-sm", "Not for us");
+      no.type = "button";
+      no.addEventListener("click", () => { closeDetail(); updateHome(item.listing_id, { stage: "dropped" }); });
+      actions.append(no);
+    }
+    actions.append(saveButton(item));
+    bar.append(back, actions);
 
     const head = el("header", "detail-head");
     head.append(photoOf(item, "is-wide"), priceLine(item), el("h2", "", hood ? `${name}, ${hood}` : name));
@@ -1227,11 +1241,12 @@
     const budget = budgetEach();
     section("Rent", item.effective_monthly_cost === null ? el("p", "", "The ad doesn’t give the rent.") : facts([
       ["Advertised", `${fmtMoney(l.rent)} a month`],
-      fees ? ["Monthly fees", `+ ${fmtMoney(fees)}`] : null,
-      months ? ["Free months", l.concession_text || plural(months, "month")] : null,
-      months || fees ? ["Works out at", `${fmtMoney(item.effective_monthly_cost)} a month`] : null,
+      ["Monthly fees", fees ? `+ ${fmtMoney(fees)}` : fees === 0 ? "None" : "Not given, so ask"],
+      fees ? ["You pay", `${fmtMoney(item.effective_monthly_cost)} a month`] : null,
       res > 1 ? [`Split ${res} ways`, `${fmtMoney(item.cost_per_person)} each`] : null,
       budget !== null ? ["Against your limit", `${fmtMoney(Math.abs(budget - item.cost_per_person))}${res > 1 ? " each" : ""} ${item.cost_per_person > budget ? "over" : "under"}`, item.cost_per_person > budget ? "is-over" : ""] : null,
+      months ? ["Free months", l.concession_text || plural(months, "month")] : null,
+      averagedCost(item) !== null ? ["Average with those", `${fmtMoney(averagedCost(item))} a month${res > 1 ? `, ${fmtMoney(averagedCost(item) / res)} each` : ""}`] : null,
       num(l.one_time_fees) ? ["To move in", `${fmtMoney(l.one_time_fees)} in fees, once`] : null,
     ]));
 
@@ -1640,7 +1655,7 @@
       frag.append(lines(main, `${fmtMoney(i.effective_monthly_cost)} a month in all`));
       if (gap !== null) frag.append(el("span", `cell-sub${gap < 0 ? " is-over" : ""}`, gap === 0 ? "right at your limit" : `${fmtMoney(Math.abs(gap))} ${gap < 0 ? "over" : "under"} your limit`));
       return frag;
-    }, { best: best(items.map((i) => i.cost_per_person), "min"), note: "Lowest", labelSub: "with fees and free months" });
+    }, { best: best(items.map((i) => i.cost_per_person), "min"), note: "Lowest", labelSub: "with monthly fees" });
     if (hourValue() !== null) {
       addRow("With commuting time", (i) => (i.true_monthly_cost === null ? lines("Unknown", null, "cell-quiet") : lines(el("span", "cell-figure", `${fmtMoney(i.true_monthly_cost)}/mo`))),
         { best: best(items.map((i) => i.true_monthly_cost), "min"), note: "Lowest", labelSub: `an hour at ${fmtMoney(hourValue())}` });

@@ -7,7 +7,7 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import LISTING_FLAGS, approximate, assess, effective_monthly_cost, income_restricted, listing_flags, might_fit, move_in
+from .search import LISTING_FLAGS, approximate, assess, averaged_monthly_cost, effective_monthly_cost, income_restricted, listing_flags, might_fit, move_in
 from .store import duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
@@ -287,10 +287,10 @@ def score_listing(
     reasons: list[str] = []
     warnings: list[str] = [LISTING_FLAGS[tag] for tag in listing_flags(listing)]
 
-    if listing.get("concession_months") and eff_cost is not None and listing.get("rent"):
+    if (averaged := averaged_monthly_cost(listing)) is not None:
         label = listing.get("concession_text") or f"{listing['concession_months']:g} mo free"
-        reasons.append(f"{label} lowers effective rent to {_fmt_money(cost_per_person, currency)}/person")
-    elif cost_per_person is not None and budget_pp is not None:
+        reasons.append(f"{label}: averages {_fmt_money(averaged / residents, currency)}/person over the lease")
+    if cost_per_person is not None and budget_pp is not None:
         diff = budget_pp - cost_per_person
         if diff >= 50:
             reasons.append(f"{_fmt_money(diff, currency)}/person under budget")

@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .adverts import near_rent, room_price, same_pin, tidy, unknown_rents
-from .search import effective_monthly_cost
+from .search import averaged_monthly_cost, effective_monthly_cost
 
 FIELDS = (
     "id", "source", "source_id", "url", "title", "address", "unit", "grain",
@@ -600,7 +600,7 @@ def _home_facts(row) -> dict:
     facts["source"] = str(row.get("source") or row_id.split(":", 1)[0])
     facts["grain"], facts["title"] = row.get("grain"), row.get("title")
     facts["single"] = row.get("grain") not in ("floorplan", "property")
-    rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row)}
+    rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row), averaged_monthly_cost(row)}
     facts["rents"] = [float(r) for r in rents if r]
     facts["asked"] = row.get("rent") or row.get("total_monthly_cost") or room_price(row)  # What reposts are compared on.
     if not facts["unit"]:  # Many ads name the unit or floor only in the title.

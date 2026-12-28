@@ -38,7 +38,7 @@ The first run takes a few minutes, then opens the list in your browser at `local
 
 **Everyone's commute, both ways.** Each person has their own workplace, limit and way of traveling: transit, bike, walk or drive. Goldblum checks several departure times, so you see a typical trip and a bad day rather than one lucky connection. Change a limit and the list updates at once.
 
-**What it really costs.** Rent is worked out after free months and monthly fees, for the whole place and for each of you. Places up to 10% over your limit are kept as close calls, so $50 more for a much shorter trip doesn't disappear.
+**What it really costs.** Limits are held against what you pay each month, rent and monthly fees together, for the whole place and for each of you. If an ad offers free months, the average over the lease is shown beside it but never makes a place fit. Places up to 10% over your limit are kept as close calls, so $50 more for a much shorter trip doesn't disappear.
 
 **Fewer bad leads.** The same apartment on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another apartment beats this one on everything known, and when a rent is low enough to check for a scam. When an ad leaves something out, the place is listed under "might fit" with what to ask. When an ad gives no street address, its commutes say "about".
 

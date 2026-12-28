@@ -257,9 +257,10 @@ def test_the_shared_page_says_which_apartments_miss_a_limit_and_by_how_much(tmp_
     current = state(store)
     args = current["listings"], current["config"], current["rankings"]
     page = render_share_html(*args)
-    assert '<p class="over">$222 each over the rent limit</p>' in card(page, "New-Build 3BR")
+    assert '<p class="over">$360 each over the rent limit</p>' in card(page, "New-Build 3BR")
     assert '<p class="over">$27 each over the rent limit</p>' in card(page, "Vintage Classic Six")
-    assert 'data-band="over"' in card(page, "Greystone Floor-Through") and 'class="over"' not in card(page, "Skyline 3BR")
+    assert 'data-band="over"' in card(page, "Greystone Floor-Through") and 'class="over"' not in card(page, "Greystone Floor-Through")
+    assert '<p class="over">$30 each over the rent limit</p>' in card(page, "Skyline 3BR")  # $1,330 a month, whatever its free month averages out to.
     by_id = {str(item["listing_id"]): item for item in current["scored"]}
     # Every card on the page that breaks a limit says so in red, and the line at the top counts them.
     missing = [part for part in page.split('<article class="card"')[1:] if 'class="over"' in part or 'data-band="over"' in part]

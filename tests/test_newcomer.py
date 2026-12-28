@@ -212,7 +212,7 @@ def test_new_roommates_join_the_split(visit):
       $("#setup-button").click(); // saves the other form, and must not take the new people off this one
       await until(() => /Saved/.test($("#setup-status").textContent), "the brief to save");
       $("#save-config-btn").click();
-      await until(() => $("#config-status").textContent, "an answer");
+      await until(() => $("#config-status").textContent && $("#people-box .filter-value").textContent !== "3 people", "an answer");
       return [(await saved()).config.search, $("#people-box .filter-value").textContent, $("#config-status").textContent];""")
     assert (search["residents"], search["max_rent"], people) == (5, 6500, "5 people")
     assert "5 ways" in status
