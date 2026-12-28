@@ -44,6 +44,17 @@ class FeedTests(unittest.TestCase):
         self.assertEqual((urls, lost), ([f"{ZUMPER}/1-beds/price-0,1700", f"{ZUMPER}/1-beds/price-1701,1000000"], False))
         self.assertEqual(feeds.more_urls("zumper", zumper_page([zumper_home(1)], 9000), f"{ZUMPER}/1-beds?page=2", []), ([], False))
 
+    def test_domu_size_in_place_of_a_unit_is_not_a_home_of_its_own(self) -> None:
+        homes = [domu_home(n, 1800, address=f"{n} W Oak St #{unit}, Chicago, IL 60610") for n, unit in ((1, "2/1.5"), (2, "1/1 + DEN"), (3, "STUDIO"), (4, "2F"))]
+        rows = feeds.parse_domu(domu_page(homes), DOMU, "d", "2026-12-28T00:00:00+00:00")
+        self.assertEqual([(r["address"], r["unit"], r["grain"]) for r in rows], [
+            ("1 W Oak St, Chicago, IL 60610", None, "floorplan"), ("2 W Oak St, Chicago, IL 60610", None, "floorplan"),
+            ("3 W Oak St, Chicago, IL 60610", None, "floorplan"), ("4 W Oak St #2F, Chicago, IL 60610", "2F", "unit")])
+
+    def test_zumper_unknown_size_is_left_out(self) -> None:
+        home = zumper_home(1, min_square_feet=9223372036854775807, max_square_feet=9223372036854775807)
+        self.assertIsNone(feeds.parse_zumper(zumper_page([home], 1), ZUMPER, "z", "2026-12-28T00:00:00+00:00")[0]["sqft"])
+
     def test_domu_rows_and_split(self) -> None:
         building = {**domu_home(5, 1500), **dict(type="building", title="The Oak", bedroom="Studio", price="$1,500+", unit_count="3", address="The Oak, Chicago, IL 60610")}
         rows = feeds.parse_domu(domu_page([domu_home(1, 1800), building]), DOMU, "d", "2026-12-28T00:00:00+00:00")
