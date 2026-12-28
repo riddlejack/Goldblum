@@ -1,6 +1,6 @@
 {
-  "live": true,
-  "message": "",
+  "live": false,
+  "message": "Your own workplaces are off for now, while the volunteers who run the timetable service check that the extra visitors are OK. The five example cities work, and you can change everyone's limits.",
   "router": "https://api.transitous.org",
   "geocoder": "https://photon.komoot.io"
 }
