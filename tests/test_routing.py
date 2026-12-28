@@ -757,6 +757,16 @@ def test_homes_clearly_too_far_cost_no_exact_request(tmp_path, motis):
     assert not next(row for row in again["results"] if row["listing_id"] == "60").get("rough")
 
 
+def test_only_the_homes_worth_it_are_timed_exactly(tmp_path, motis):
+    motis.stops = 60
+    payload = routing.compute_routes(_homes(1000), _motis_config(arrive_by="09:00"), tmp_path, exact={"0", "1", "999"})
+    asked = {home for path, body in motis.calls if path != matrix.REACH_PATH for home in body["many"]}
+    assert len(asked) == 2 and len(motis.calls) == 16  # Three rough looks and five exact ones each way.
+    rows = {row["listing_id"]: row for row in payload["results"] if row["mode"] == "transit"}
+    assert "rough" not in rows["0"] and rows["2"]["rough"] and rows["999"]["rough"]
+    assert abs(rows["2"]["outbound_minutes"] - rows["1"]["outbound_minutes"]) < 12
+
+
 def test_a_far_bike_ride_is_ruled_out_without_asking(tmp_path, motis):
     config = _motis_config()
     config["people"][0].update(modes=["bike"], max_minutes=20)

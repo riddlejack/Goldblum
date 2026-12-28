@@ -25,6 +25,11 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(({link["site"] for link in both["links"]}, both["sqft"]), ({"Domu", "Zumper"}, 700))
         self.assertNotIn("Pat", str(homes))
 
+    def test_a_home_only_on_a_site_with_old_ads_is_counted_apart(self) -> None:
+        rows = [row(1, "domu-chicago-il"), row(2, "affordablehousing-chicago-il"), row(3, "affordablehousing-chicago-il", unit="9", address="40 Elm St #9, Chicago, IL 60601")]
+        homes, summary = wholecity.snapshot(rows, "Chicago, IL", SQUARE)
+        self.assertEqual((len(homes), summary["unique"], summary["maybe_old"], summary["by_site"]["AffordableHousing.com"]), (2, 1, 1, {"homes": 2, "only_here": 1}))
+
 
 if __name__ == "__main__":
     unittest.main()

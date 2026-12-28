@@ -933,6 +933,7 @@ def _execute_motis(
     settings: dict[str, Any],
     output_dir: Path,
     progress: Callable[[float], None] | None = None,
+    exact: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Time every home against each destination with batch requests.
 
@@ -960,6 +961,7 @@ def _execute_motis(
 
     points = {origin["id"]: rounded(origin) for origin in origins}
     homes = list(dict.fromkeys(points.values()))
+    worth = None if exact is None else {point for ident, point in points.items() if ident in exact}
     anchors = {destination["id"]: rounded(destination) for destination in destinations}
     # People sharing a workplace and hours share a leg, and a transit answer
     # already includes the walk, so list what to ask before asking.
@@ -988,6 +990,7 @@ def _execute_motis(
             to_one=direction == "outbound",
             arrive_by=clock.startswith("by "),
             enough=wanted[leg],
+            exact=worth,
             progress=(lambda part, index=index: progress((index + part) / len(wanted))) if progress else None,
         )
 
@@ -1082,10 +1085,12 @@ def compute_routes(
     output_dir: Path,
     *,
     progress: Callable[[float], None] | None = None,
+    exact: set[str] | None = None,
 ) -> dict[str, Any]:
     """Compute requested multi-person routes via Transitous/MOTIS (any city) or local R5.
 
-    ``progress`` is called with a rising fraction (0 to 1) on the MOTIS engines.
+    ``progress`` is called with a rising fraction (0 to 1) on the MOTIS engines. There, ``exact`` names the only
+    homes worth an exact time, and a long list's other homes get a rough one, which costs a few requests in all.
     """
 
     listing_rows = list(listings)
@@ -1189,6 +1194,7 @@ def compute_routes(
                 destinations=valid_destinations,
                 jobs=jobs,
                 needed=_longest_accepted(people, destinations),
+                exact=exact,
                 config=config,
                 settings=settings,
                 output_dir=output_dir,

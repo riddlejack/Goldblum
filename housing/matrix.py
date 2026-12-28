@@ -381,17 +381,21 @@ class CommuteMatrix:
             _write_private(path, {"stops": stops})
         return stops
 
-    def _too_far(self, mode: str, one: Point, homes: list[Point], moment: datetime, enough: float, *, to_one: bool, arrive_by: bool) -> dict[Point, dict[str, Any]]:
+    def _too_far(self, mode: str, one: Point, homes: list[Point], moment: datetime, enough: float, *, to_one: bool, arrive_by: bool,
+                 exact: set[Point] | None = None) -> dict[Point, dict[str, Any]]:
         """Rough figures for the homes that cannot be within ``enough`` minutes, give or take ``ROUGH_MARGIN``.
+
+        With ``exact``, every home outside that set gets its rough figure too, however near it is.
 
         Transit takes the best of three clock times ten minutes apart, since an early arrival counts as travelling.
         """
 
         limit = enough + ROUGH_MARGIN
+        spare = set() if exact is None else set(homes) - exact
         if mode != "transit":
             fastest, usual = STREET_PACE[mode]
             away = {home: _metres(home, one) for home in homes}
-            return {home: {mode: far / usual, "rough": True} for home, far in away.items() if far / fastest > limit}
+            return {home: {mode: far / usual, "rough": True} for home, far in away.items() if home in spare or far / fastest > limit}
         if limit >= ROUGH_REACH:
             return {}
         first = self._clocks(moment, to_one=to_one, arrive_by=arrive_by)[0]
@@ -409,7 +413,7 @@ class CommuteMatrix:
         found = {}
         for home in homes:
             walk, transit = _metres(home, one) / ROUGH_WALK_M_PER_MIN, min(best.get(home, math.inf), ROUGH_REACH)
-            if min(walk, transit) > limit:
+            if home in spare or min(walk, transit) > limit:
                 found[home] = {"walk": walk, "transit": transit, "bad_day": None, "rough": True}
         return found
 
@@ -417,12 +421,13 @@ class CommuteMatrix:
 
     def leg(
         self, mode: str, one: Point, many: list[Point], moment: datetime, *, to_one: bool,
-        arrive_by: bool = False, enough: float | None = None, progress: Callable[[float], None] | None = None,
+        arrive_by: bool = False, enough: float | None = None, exact: set[Point] | None = None, progress: Callable[[float], None] | None = None,
     ) -> dict[Point, dict[str, Any]]:
         """Return minutes per home; homes whose request failed are absent.
 
         ``enough`` is the longest trip anyone would accept. Homes clearly past it
-        carry ``rough`` figures that are never saved as exact ones.
+        carry ``rough`` figures that are never saved as exact ones. ``exact``
+        names the only homes worth an exact time; None means all of them.
 
         ``mode="transit"`` also yields ``walk`` from the same requests.
         ``to_one`` is home to workplace; ``arrive_by`` makes ``moment`` the
@@ -446,7 +451,7 @@ class CommuteMatrix:
         self.cache_hits += len(results)
         pending = [point for point in names if point not in results]
         if enough is not None and len(pending) > MAX_MANY:
-            far = self._too_far(mode, one, pending, moment, enough, to_one=to_one, arrive_by=arrive_by)
+            far = self._too_far(mode, one, pending, moment, enough, to_one=to_one, arrive_by=arrive_by, exact=exact)
             self.rough_homes += len(far)
             results.update(far)
             pending = [point for point in pending if point not in far]
