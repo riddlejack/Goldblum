@@ -4,6 +4,7 @@ import functools
 import gzip
 import http.server
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -64,6 +65,21 @@ def one_row_each(current: dict, homes: list[dict]) -> None:
     current["config"]["sources"] = [{"id": source, "name": name} for source, name in sorted(names.items())]
 
 
+def slim(current: dict) -> None:
+    """Leave out what the page never reads, so a city of 15,000 listings opens on a phone. The page works scores out again itself."""
+    code = "".join(path.read_text(encoding="utf-8") for path in (WEB / "app.js", WEB / "rank.js", SITE / "demo/demo.js"))
+    read = set(re.findall(r"\w+", code))
+    base = {"listing_id", *re.findall(r"\bbase\.(\w+)", (WEB / "rank.js").read_text(encoding="utf-8"))}
+
+    def keep(value):
+        if isinstance(value, dict):
+            return {key: keep(inner) for key, inner in value.items() if key in read}
+        return [keep(inner) for inner in value] if isinstance(value, list) else value
+
+    current["listings"], current["rankings"] = keep(current["listings"]), keep(current["rankings"])
+    current["scored"] = [{key: value for key, value in item.items() if key in base and value not in (None, False, [])} for item in current["scored"]]
+
+
 def build_demo(out: Path, snapshot: Path | None = None) -> None:
     """The app itself on a saved city, or on the bundled invented apartments, with its server's answers saved to a file."""
     sys.path.insert(0, str(SITE.parent))
@@ -95,7 +111,10 @@ def build_demo(out: Path, snapshot: Path | None = None) -> None:
     for row in current["listings"]:
         if row["id"] in PHOTOS:
             row["photo_url"] = f"photos/{PHOTOS[row['id']]}.jpg"
-    (out / "state.json").write_text(json.dumps(current, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    if saved:
+        slim(current)
+    # Packed here, because not every host compresses a file this size on the way out.
+    (out / "state.bin").write_bytes(gzip.compress(json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9, mtime=0))
     (out / "shortlist.html").write_text(page, encoding="utf-8")
     (out / "apartments.csv").write_text(table, encoding="utf-8")
 

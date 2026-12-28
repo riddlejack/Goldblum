@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 import json
 import re
@@ -76,7 +77,7 @@ def test_hosted_demo_is_the_app_on_invented_apartments(tmp_path):
     assert html.index("demo.js") < html.index('src="app.js"') and "Every apartment here is invented" in html
     assert '"/api/' not in html and 'url("/' not in (out / "style.css").read_text(encoding="utf-8")
     assert (out / "app.js").read_bytes() == (ROOT / "housing/web/app.js").read_bytes()
-    state = json.loads((out / "state.json").read_text(encoding="utf-8"))
+    state = json.loads(gzip.decompress((out / "state.bin").read_bytes()).decode("utf-8"))
     assert all(row["synthetic"] for row in state["listings"]) and "results" not in state["routes"]
     assert str(tmp_path) not in json.dumps(state)
     photos = [row["photo_url"] for row in state["listings"] if row.get("photo_url")]
@@ -118,10 +119,10 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     out = tmp_path / "demo"
     out.mkdir()
     load("build").build_demo(out, tmp_path / "city.json.gz")
-    text = (out / "state.json").read_text(encoding="utf-8")
+    text = gzip.decompress((out / "state.bin").read_bytes()).decode("utf-8")
     state = json.loads(text)
     assert "555-0100" not in text and not any(home["photo_url"] or home["synthetic"] for home in state["listings"])
-    both = next(item for item in state["scored"] if item["also_on"])
+    both = next(item for item in state["scored"] if item.get("also_on"))
     assert len(state["scored"]) == 2 and both["also_on"][0]["url"] == "https://x.test/zumper-chicago-il/12" and both["also_on"][0]["rent"] == 3050
     assert all(ranking["complete"] for ranking in state["rankings"])
     assert "<b>Chicago, December 28, 2026.</b> A saved copy of 2 different listings from 2 sites" in (out / "index.html").read_text(encoding="utf-8")

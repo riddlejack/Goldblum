@@ -2,7 +2,7 @@
 
 Adds the example people from housing/examples and times their commutes with Transitous, then writes site/snapshot.json.gz.
 It holds facts and links only: no ad text, photos or contact details. Homes found only on a site that leaves old ads up
-are left out. Apartments inside the example limits get exact commutes, and the rest a rough figure the app shows as "about".
+are left out, and so are single rooms. Apartments inside the example limits get exact commutes, and the rest a rough figure the app shows as "about".
 """
 
 import gzip
@@ -29,8 +29,9 @@ def commutes(store) -> dict:
 def make(folder: Path, out: Path, timed=commutes) -> dict:
     from build import open_snapshot
     from housing.store import Store
+    from housing.adverts import ROOM_TAG
     from housing.wholecity import often_old
-    homes = [home for home in json.loads((folder / "listings.json").read_text(encoding="utf-8")) if not often_old(home)]
+    homes = [home for home in json.loads((folder / "listings.json").read_text(encoding="utf-8")) if not often_old(home) and ROOM_TAG not in home["flags"]]
     summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
     config = json.loads((SITE.parent / "housing/examples/household.json").read_text(encoding="utf-8"))
     config["city"] = summary["city"]

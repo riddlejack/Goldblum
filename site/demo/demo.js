@@ -4,7 +4,10 @@
   "use strict";
 
   const message = "This demo is a saved list, so it can't search again. To search today's listings, install Goldblum on your computer.";
-  const loaded = fetch("state.json").then((r) => { if (!r.ok) throw new Error("The demo did not load. Try again in a minute."); return r.json(); });
+  const loaded = fetch("state.bin").then((r) => {
+    if (!r.ok) throw new Error("The demo did not load. Try again in a minute.");
+    return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).json();
+  });
   let area = null;
 
   const places = (people) => JSON.stringify(people.map((p) => [p.id, p.modes, p.destinations.map((d) => [d.lat, d.lon, d.days_per_week])]));

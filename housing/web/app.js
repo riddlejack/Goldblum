@@ -1053,7 +1053,12 @@
     return box;
   }
 
-  const streetOf = (l) => `${String(l.address || "Address not given").split(",")[0]}${l.unit ? `, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}` : ""}`;
+  const streetOf = (l) => {
+    const street = String(l.address || "Address not given").split(",")[0];
+    if (!l.unit) return street;
+    const bare = street.replace(/\s+(?:#|apt\.?|unit)\s*(\S+)$/i, (all, unit) => (unit.toLowerCase() === String(l.unit).replace(/^(?:#|apt\.?|unit)\s*/i, "").toLowerCase() ? "" : all)); // "12 Oak St #2" with unit 2
+    return `${bare}, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}`;
+  };
   const NO_STREET = { unopened: "address not in the search results", no_address: "no street address in the ad" };
   // An ad that gives only an area says so, because its pin and its commutes are then only roughly right
   const whereOf = (item) => (item.approximate ? [String(item.listing.address || "").split(",")[0], NO_STREET[item.approximate]].filter(Boolean).join(", ") : streetOf(item.listing));
@@ -1169,7 +1174,7 @@
 
     const head = el("header", "detail-head");
     head.append(photoOf(item, "is-wide"), priceLine(item), el("h2", "", hood ? `${name}, ${hood}` : name));
-    const where = [l.address, l.unit ? `Unit ${String(l.unit).replace(/^(unit|apt\.?|#)\s*/i, "")}` : null].filter(Boolean).join(", ");
+    const where = !l.title ? String(l.address || "").split(",").slice(1).join(",").trim() : [l.address, l.unit ? `Unit ${String(l.unit).replace(/^(unit|apt\.?|#)\s*/i, "")}` : null].filter(Boolean).join(", ");
     if (where) head.append(el("p", "list-sub", where));
     const misses = missesOf(item);
     if (misses.length) head.append(el("p", "home-note is-over", misses.join(", ")));
@@ -1178,6 +1183,7 @@
       Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
       head.append(go);
     } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no ad to open." : `Listed on ${sourceName(l.source)}.`));
+    if (item.also_on.length) head.append(alsoOn(item));
     box.append(bar, head);
 
     const section = (title, ...nodes) => {
@@ -1255,7 +1261,6 @@
       line.append(go);
       section("There’s a better one", line);
     }
-    if (item.also_on.length) section("Also listed", alsoOn(item));
     box.scrollTop = top;
   }
 
