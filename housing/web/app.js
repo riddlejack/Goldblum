@@ -1110,7 +1110,7 @@
     if (best) title.append(el("span", "home-best", "Best match"));
     main.append(title, el("p", "home-where", l.title ? [hood, whereOf(item)].filter(Boolean).join(", ") : `On ${andWords(sitesOf(item))}`), priceLine(item), el("p", "home-facts", factsOf(l)));
     if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
-    else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
+    else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
     else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
     main.append(commuteLine(item), fansLine(item));

@@ -40,7 +40,7 @@ The first run takes a few minutes, then opens the list in your browser at `local
 
 **What it really costs.** Limits are held against what you pay each month, rent and monthly fees together, for the whole place and for each of you. If an ad offers free months, the average over the lease is shown beside it but never makes a place fit. Places up to 10% over your limit are kept as close calls, so $50 more for a much shorter trip doesn't disappear.
 
-**Fewer bad leads.** The same apartment on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another apartment beats this one on everything known, and when a rent is low enough to check for a scam. When an ad leaves something out, the place is listed under "might fit" with what to ask. When an ad gives no street address, its commutes say "about".
+**Fewer bad leads.** The same apartment on several sites, or posted again and again on one, becomes one row. An ad for a single room is marked as one. You're told when another apartment beats this one on everything known, and when a rent is low enough to check for a scam: far below similar apartments, or far below what another site asks for the same address. When an ad leaves something out, the place is listed under "might fit" with what to ask. When an ad gives no street address, its commutes say "about".
 
 **The rest of the hunt.** Compare up to four finalists side by side and track tours from first message to signed lease.
 

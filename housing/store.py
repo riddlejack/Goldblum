@@ -843,3 +843,35 @@ def duplicate_groups(rows):
             seen.add(id(members))
             groups.append([ids[x] for x in sorted(members)])
     return groups
+
+
+# An ad asking at most this share of what the same address asks on another site is worth a warning.
+CHEAPER_ELSEWHERE_SHARE = 0.70
+
+
+def cheaper_than_elsewhere(rows, home_of) -> dict:
+    """Ads that ask far less than another site asks for the same address: {id: the id of the other site's ad}.
+
+    ``home_of`` gives each listing's home, so copies already joined as one home are not compared with each other. Two ads
+    that name the same unit are compared directly. Otherwise a building can hold a cheap unit and a dear one, so an ad has
+    to be far below every other ad there with as many bedrooms, on its own site too. Ads for a whole building are left
+    out, and an ad for one size, which gives its lowest price, is only compared with other such ads.
+    """
+    places: dict = {}
+    for row in rows:
+        home = _home_facts(row)
+        if home["street"] and home["asked"] and home["bedrooms"] is not None and home["grain"] != "property":
+            places.setdefault((home["street"], home["bedrooms"]), []).append((row["id"], home))
+    found = {}
+    for ads in places.values():
+        if len({home["source"] for _, home in ads}) < 2:
+            continue
+        for ident, home in ads:
+            others = [(other["asked"], other["source"] == home["source"], str(key), key, other) for key, other in ads
+                      if home_of[key] != home_of[ident] and (home["single"] or not other["single"]) and _same_place(home, other)]
+            same_unit = [ad for ad in others if home["unit"] and ad[4]["unit"] == home["unit"] and not ad[1]]
+            compared = same_unit or [ad for ad in others if _within(home["bathrooms"], ad[4]["bathrooms"], 0) is not False]
+            elsewhere = [ad for ad in compared if not ad[1] and (same_unit or not (home["unit"] and ad[4]["unit"]))]
+            if elsewhere and home["asked"] <= CHEAPER_ELSEWHERE_SHARE * min(ad[0] for ad in compared):
+                found[ident] = min(elsewhere, key=lambda ad: ad[:3])[3]
+    return found

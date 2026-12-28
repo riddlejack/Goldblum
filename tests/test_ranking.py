@@ -127,6 +127,23 @@ def test_an_unknown_fact_is_never_a_loss(change):
     assert ranked([home("a:1", rent=2000), home("a:2", **change)], ranks)["a:2"]["beaten_by"] is None
 
 
+def test_an_ad_far_cheaper_than_the_same_address_on_another_site_is_marked():
+    config = {"people": [], "search": {"residents": 1}, "sources": [{"id": "zil", "name": "Zillow"}]}
+    street = {"address": "1400 S Example Ave, Springfield", "grain": "unit"}
+    dear, cheap = home("zil:1", **street, unit="4B", rent=2300), home("cl:2", **street, unit="4B", rent=1200)
+    flags = lambda *rows: {key: row["price_flag"] for key, row in ranked(rows, [], config).items() if row["price_flag"]}
+    found = flags(dear, cheap)
+    assert list(found) == ["cl:2"] and found["cl:2"]["elsewhere"]["listing_id"] == "zil:1"
+    assert found["cl:2"]["short"] == "Check this: $1,200 here, $2,300 on Zillow" and "the same unit at $2,300" in found["cl:2"]["note"]
+    assert "the same address at $2,300" in flags(dear, {**cheap, "unit": None})["cl:2"]["note"]
+    # A smaller gap, another unit, another size, another town, the same site, or a price that isn't for everybody.
+    for change in ({"rent": 1700}, {"unit": "9C"}, {"bedrooms": 1}, {"address": "1400 S Example Ave, Shelbyville"}, {"source": "zil"},
+                   {"amenities": ["Income-restricted"]}, {"amenities": ["Room in a shared home"]}, {"grain": "property"}, {"grain": "floorplan", "unit": None}):
+        assert flags(dear, {**cheap, **change}) == {}, change
+    # A building with other homes at about the low price is a building with a range of prices.
+    assert flags({**dear, "unit": None}, cheap, home("cl:3", **street, unit="2A", rent=1250)) == {}
+
+
 def test_beaten_by_holds_back_when_the_other_home_is_not_provably_better():
     same = [commute(i, trip("ana", 20, 40), trip("ben", 20, 40)) for i in ("a:1", "a:2")]
     # Its own size is unknown, somebody travels a minute longer, it is off the market, or the gain is trivial.

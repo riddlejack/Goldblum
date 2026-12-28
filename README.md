@@ -41,7 +41,7 @@ Some rental sites forbid automated reading, so [read this first](#before-you-use
 
 - **Everyone's commute, both ways.** Each person has their own workplace, limit and way of getting there: transit, bike, walk or drive. You see a typical trip and a bad day.
 - **What it really costs.** Rent and monthly fees, for the whole place and for each of you. Free months are shown, but never make a place look like it fits.
-- **Fewer bad leads.** The same apartment on several sites is one row. Single rooms posing as apartments are marked, and so are rents low enough to be a scam.
+- **Fewer bad leads.** The same apartment on several sites is one row. Single rooms posing as apartments are marked, and so are rents low enough to be a scam, such as an ad asking far less than another site asks for the same address.
 - **Close calls.** Places up to 10% over a limit are kept to one side, so $50 more for a much shorter trip doesn't disappear.
 - **Your roommates get a say.** Send them one page. They tap the ones they like, with nothing to install. Ask Claude to "make a link for my roommates", or run `goldblum share`.
 - **It keeps looking.** `goldblum watch` runs in a terminal and messages you on Discord, Slack, Telegram or ntfy when a new place fits or a price drops.
