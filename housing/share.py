@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime
 from html import escape
 from importlib.resources import files
 from typing import Any
@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 
 from .picks import code_of
 from .ranking import limit_band, score_all
-from .search import APPROXIMATE, LISTING_FLAGS, listing_flags
+from .search import APPROXIMATE, LISTING_FLAGS, listing_flags, move_in
 
 
 def _currency_symbol(code: str) -> str:
@@ -36,7 +36,7 @@ def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate
         name = labels.get(str(person.get("person_id")), "Someone")
         worst, limit = person.get("worst_leg_minutes"), person.get("max_minutes")
         if not isinstance(worst, (int, float)):
-            trips.append(f'<span>{escape(name)} {"no trip" if person.get("status") == "no_trip" else "not timed"}</span>')
+            trips.append(f'<span data-band="over">{escape(name)} no trip</span>' if person.get("status") == "no_trip" else f"<span>{escape(name)} not timed</span>")
             continue
         band = limit_band(worst, limit) or "under"
         limit_words = f", limit {limit:g}" if band != "under" else ""
@@ -47,6 +47,27 @@ def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate
     if not trips:
         return ""
     return f'<p class="trips">{"".join(trips)}</p>' + (f'<p class="warn">On a bad day: {", ".join(bad)} min</p>' if bad else "")
+
+
+def _over(item: dict[str, Any], row: dict[str, Any], search: dict[str, Any], residents: int, money) -> list[str]:
+    """Each limit this apartment breaks, in words. A commute past its limit is already said beside its minutes."""
+    said = []
+    for field in item["excluded"]:
+        if field == "rent":
+            cost, most = item["effective_monthly_cost"], search.get("max_rent")
+            over = most is not None and cost > most
+            gap = abs(cost - (most if over else search["min_rent"])) / residents
+            said.append(f"{money(max(1, gap))}{' each' if residents > 1 else ''} {'over the rent limit' if over else 'under the lowest rent asked for'}")
+        elif field in ("bedrooms", "bathrooms"):
+            said.append(f"{row[field]:g} {'bed' if field == 'bedrooms' else 'bath'}, {search['min_' + field]:g} asked for")
+        elif field == "sqft":
+            said.append(f"{search['min_sqft'] - row['sqft']:,.0f} sq ft smaller than asked for")
+        elif field == "available_date":
+            free = date.fromisoformat(move_in(row))
+            said.append(f"Not free until {free:%B} {free.day}")
+        elif field in ("pets", "parking", "income_restricted"):
+            said.append({"pets": "No pets", "parking": "No parking", "income_restricted": "Has income limits"}[field])
+    return said
 
 
 def render_share_html(
@@ -89,9 +110,11 @@ def render_share_html(
 
     # Someone's pick stays on the page even after it falls outside the limits, so nobody's choice vanishes.
     shown = [item for item in scored if item["tier"] != "ruled_out" or liked_by(item)]
-    shown = sorted(shown, key=lambda item: (not is_saved(item), not liked_by(item)))[:max_items]
+    # Among the rest, the ones inside every limit come first. A near miss is still listed, and says what it misses.
+    shown = sorted(shown, key=lambda item: (not is_saved(item), not liked_by(item), not item["eligible"]))[:max_items]
 
-    residents = (config.get("search") or {}).get("residents") or len(people) or 1
+    search = config.get("search") or {}
+    residents = search.get("residents") or len(people) or 1
     cards, given, notes_shown = [], {}, False
     for item in shown:
         row = by_id[item["listing_id"]]
@@ -107,6 +130,7 @@ def render_share_html(
         tour = (row.get("pipeline") or {}).get("tour_time")
         if tour and standing:
             standing += f", {tour}"
+        over = _over(item, row, search, residents, money)
         extra = []
         elsewhere = [copy for copy in item["also_on"] if copy["source"] != row.get("source")]
         if elsewhere:
@@ -138,6 +162,7 @@ def render_share_html(
           <h2>{escape(name)}{f' <span class="hood">{escape(hood)}</span>' if hood else ""}{f' <span class="standing">{escape(standing)}</span>' if standing else ""}</h2>
           <p class="where">{where}</p>
           <p class="facts">{facts}{" · " + _link(row.get("url"), "Photos and the ad" if row.get("photo_url") else "Open the ad") if row.get("url") else ""}</p>
+          {f'<p class="over">{escape(". ".join(over))}</p>' if over else ""}
           {_commute(commutes.get(item["listing_id"]), labels, item["approximate"])}
           {"".join(extra)}
           <p class="fans">{escape("Liked by " + ", ".join(given[code])) if given[code] else ""}</p>
@@ -149,7 +174,9 @@ def render_share_html(
       </article>""")
 
     left_out = "Where everyone works is left out" + ("." if notes_shown else ", and so are private notes.")
-    now = datetime.now(timezone.utc)
+    missed = sum(not item["eligible"] for item in shown)
+    marked = f" {missed} {'misses' if missed == 1 else 'miss'} a limit, marked in red." if missed else ""
+    now = datetime.now()  # the sender's own day, not UTC's
     data = json.dumps({"city": city, "likes": given}, ensure_ascii=False).replace("<", "\\u003c")
     font = base64.b64encode(_web("fonts/SchibstedGrotesk.woff2")).decode()
     count = f"{len(shown)} {'apartment' if len(shown) == 1 else 'apartments'}"
@@ -169,7 +196,7 @@ def render_share_html(
   <header class="mast"><div><span class="mark"><i></i>Goldblum</span><span>Updated {now:%B} {now.day}</span></div></header>
   <main>
     <h1>{escape(city)} apartments</h1>
-    <p class="sub">{count}, saved ones first. Minutes are each person’s longest commute. {left_out}</p>
+    <p class="sub">{count}, saved ones first.{marked} Minutes are each person’s longest commute. {left_out}</p>
     <div class="show" id="show" role="group" aria-label="Which apartments to show" hidden>
       <button type="button" data-show="all" aria-pressed="true">All</button><button type="button" data-show="liked" aria-pressed="false">Liked</button>
     </div>

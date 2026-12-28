@@ -10,6 +10,7 @@ Goldblum compares outbound and return commutes separately for every person in th
 - One request times up to 128 homes against one workplace. 300 homes for three people took 96 requests and under 5 minutes; the old way needed 1,800 requests for transit alone. How long it takes depends on how busy the service is.
 - Every home's answer is saved privately in `.goldblum/routing/motis/`, so adding ten homes only asks about those ten. A failed request is never saved as "no route"; run it again to fill the gap.
 - Transitous is run by volunteers and asks for fewer than 720 requests a day. Goldblum stops at 700. It also asks apps to link to its [data sources](https://transitous.org/sources/).
+- A city's agencies have to be on [Transitous's list](https://github.com/public-transport/transitous/tree/main/feeds) for its buses and trains to be timed. A new search asks once whether anything local runs near the first workplace. If not, it stops before reading rental sites and asks for another way to travel.
 
 ### 2. Your own MOTIS (`engine: "motis"`)
 - Point `routing.motis_url` at your server (e.g. `http://127.0.0.1:8080/api/v1/plan`). Same method, no daily limit, nothing leaves your network. Servers without the batch endpoints are asked one home at a time through `/plan`.

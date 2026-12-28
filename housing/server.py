@@ -38,7 +38,7 @@ class FindJob:
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "workplaces": [], "started_at": None, "finished_at": None}
+                        "workplaces": [], "needs_answer": False, "started_at": None, "finished_at": None}
         self._stop = threading.Event()
 
     def status(self) -> dict:
@@ -68,7 +68,7 @@ class FindJob:
 
     def start(self, store, ask, release) -> dict:
         """Start in a thread; ``release`` is called once when it ends."""
-        from .find import STAGES, run_find
+        from .find import STAGES, NeedsAnswer, run_find
         self._stop.clear()
 
         def report(stage, status, message):
@@ -81,24 +81,25 @@ class FindJob:
                     self._status["workplaces"] = places
 
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [],
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False,
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 
         def work():
             result = failure = None
+            asks = False
             try:
                 result = run_find(store, ask, report)
             except _Stopped:
                 failure = "Stopped. Homes found so far are saved."
             except (ValueError, OSError, RuntimeError) as exc:
-                failure = str(exc)
+                failure, asks = str(exc), isinstance(exc, NeedsAnswer)
             except Exception as exc:  # Never leave the interface waiting for a job that has died.
                 failure = f"{type(exc).__name__}: {exc}"
             finally:
                 release()
                 with self._guard:
-                    self._status.update(running=False, stage=None, error=failure, result=result, finished_at=now())
+                    self._status.update(running=False, stage=None, error=failure, result=result, needs_answer=asks, finished_at=now())
 
         threading.Thread(target=work, daemon=True).start()
         return self.status()

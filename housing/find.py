@@ -11,10 +11,10 @@ from zoneinfo import ZoneInfo
 
 from . import cli
 from .adverts import ROOM_TAG
-from .cities_meta import resolve_city_meta
+from .cities_meta import _US_STATES, resolve_city_meta
 from .config import default_config, load_config, save_config
 from .ranking import _fmt_money
-from .reach import API, USER_AGENT, commute_date
+from .reach import API, USER_AGENT, commute_date, has_timetable
 from .recheck import open_ads
 from .search import APPROXIMATE, LISTING_FLAGS, income_restricted, listing_flags, might_fit
 
@@ -34,6 +34,7 @@ MODE_WORDS = {
     "walk": "walk", "walking": "walk", "foot": "walk", "on foot": "walk",
     "drive": "drive", "driving": "drive", "car": "drive",
 }
+KM_AROUND_CITY = 50  # Past this, a workplace is only believed if its town was typed too.
 MAX_KM_FROM_CITY = 120
 GEOCODE_CAP = 60
 _CURRENCIES = {"US": "USD", "CA": "CAD", "GB": "GBP", "AU": "AUD", "NZ": "NZD", "JP": "JPY", "CH": "CHF", "MX": "MXN",
@@ -42,6 +43,10 @@ _CURRENCIES = {"US": "USD", "CA": "CAD", "GB": "GBP", "AU": "AUD", "NZ": "NZD", 
 _EURO = {"AT", "BE", "HR", "CY", "EE", "FI", "FR", "DE", "GR", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PT", "SK", "SI", "ES", "BG"}
 
 Progress = Callable[[str, str, str], None]
+
+
+class NeedsAnswer(ValueError):
+    """The search stopped before any rental site was read, because a commute could not be timed as asked."""
 
 
 def _quiet(stage: str, status: str, message: str) -> None:
@@ -153,6 +158,14 @@ def match_label(place: str, match: str, city: str) -> str:
     return f"{place} (the map calls this spot {match.split(',')[0].strip()})"
 
 
+def _names_its_town(place: str, address: str) -> bool:
+    """Whether what was typed names the town of a match, as "Adobe, San Jose" does for a street in San Jose."""
+    words = lambda text: set(re.findall(r"[^\W_]+", text.casefold()))  # noqa: E731
+    states = {*_US_STATES, *(code.lower() for code in _US_STATES.values()), "united states"}
+    towns = [part.strip().casefold() for part in address.split(",")[1:]]
+    return any(words(town) <= words(place) for town in towns if town not in states and re.search(r"[^\W\d_]", town))
+
+
 def locate(place: str, store, config: dict) -> dict:
     """Match a workplace near the search city. Raises ValueError with advice when nothing fits."""
     from .geocode import geocode_any
@@ -164,21 +177,27 @@ def locate(place: str, store, config: dict) -> dict:
     queries = [place, f"{place}, {city}"] if names_city else [f"{place}, {city}", place]
     if re.match(r"^\d", place) and "," in place and names_city:
         queries = queries[:1]
+    # The US Census knows streets and not buildings: asked for "Ohio Statehouse" it answers with a Statehouse Court two hours away.
+    street = re.match(r"\d", place) or re.search(r"&|\band\b", place)
     far, failure = None, None
 
-    def near(match):
-        return not center or cli._km_apart(center, (match["lat"], match["lon"])) <= MAX_KM_FROM_CITY
+    def fits(match, address):
+        nonlocal far
+        km = cli._km_apart(center, (match["lat"], match["lon"])) if center else 0
+        if km <= KM_AROUND_CITY or km <= MAX_KM_FROM_CITY and _names_its_town(place, address):
+            return True
+        far = far or (address, km)
+        return False
 
     for query in queries:
         try:
-            found = geocode_any(query, store.workspace / "geocodes", city=city, currency=config.get("currency", "USD"))
+            found = geocode_any(query, store.workspace / "geocodes", city=city, currency=config.get("currency", "USD"), provider="auto" if street else "nominatim")
         except (RuntimeError, OSError) as exc:
             failure = exc
             continue
         for match in found.get("matches", []):
-            if near(match):
+            if fits(match, match["address"]):
                 return {"lat": match["lat"], "lon": match["lon"], "matched": match_label(place, match["address"], city), "provider": found.get("provider", "")}
-            far = far or match["address"]
     if center and _public_routing(config):  # Better at campus and company names than the address services.
         for item in _transitous("geocode", text=place, place=f"{center[0]},{center[1]}", placeBias=3):
             try:
@@ -186,12 +205,15 @@ def locate(place: str, store, config: dict) -> dict:
             except (KeyError, TypeError, ValueError):
                 continue
             areas = [a.get("name") for a in item.get("areas") or [] if isinstance(a, dict) and a.get("default")]
-            if near(match):
-                label = ", ".join(str(x) for x in [item.get("name"), *areas] if x)
+            label = ", ".join(str(x) for x in [item.get("name"), *areas] if x)
+            if fits(match, label):
                 return {**match, "matched": match_label(place, label, city), "provider": "Transitous / OpenStreetMap"}
     advice = "Use a full street address or lat,lon (right-click the spot in any online map to copy it)."
     if far:
-        raise ValueError(f'"{place}" only matched somewhere far from {city}: {far}. {advice}')
+        address, km = far
+        away = f"{km / 1.609:,.0f} miles" if config.get("currency", "USD") in ("USD", "GBP") else f"{km:,.0f} km"
+        town = " If that is the place, add its town." if km <= MAX_KM_FROM_CITY else ""
+        raise ValueError(f'"{place}" only matched somewhere far from {city}: {address}, about {away} away.{town} {advice}')
     if failure:
         raise ValueError(f'"{place}" could not be looked up ({failure}). {advice}')
     raise ValueError(f'"{place}" was not found near {city}. {advice}')
@@ -599,14 +621,37 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
     routing = config.setdefault("routing", {"engine": "transitous"})
     if any("drive" in p["modes"] for p in config["people"]):
         routing["drive_enabled"] = True
-    config.pop("filled_by_agent", None)
-    config.pop("not_placed", None)
+    unanswered = [found["error"] for found in matched if found["matched"] is None]
+    riders = [p for p in config["people"] if "transit" in p["modes"]] if ask["work"] and _public_routing(config) else []
+    no_timetable = False
+    if riders:
+        progress("workplaces", "running", "Checking for bus and train times ...")
+        spots = [(p["destinations"][0]["lat"], p["destinations"][0]["lon"]) for p in riders[:1]]
+        no_timetable = has_timetable(config, spots + [tuple(config["center"])] if config.get("center") else spots) is False
+    if no_timetable:
+        stuck = [str(p.get("name") or p["id"]) for p in riders if not {"bike", "drive"} & set(p["modes"])]
+        text = f"There are no bus or train times for {config['city']} in the free trip planner Goldblum uses"
+        if stuck:
+            text += f", so it can't time the trip for {' and '.join(stuck)}. Choose bike, walk or drive instead, or leave the workplace out to search without a commute."
+            unanswered.append(text)
+        else:
+            text += ", so those trips are timed without them."
+        problems.append(text)
+        progress("workplaces", "warning", text)
+    for key in ("filled_by_agent", "not_placed", "no_timetable"):
+        config.pop(key, None)
+    if no_timetable:
+        config["no_timetable"] = True
     if prepare:
         config["filled_by_agent"] = True
+    if prepare or unanswered:
         # The form shows these people too, with what was typed, so a place that could not be found is put right there.
-        config["not_placed"] = [{key: item.get(key) for key in ("name", "place", "minutes", "modes")} for item, found in zip(ask["work"], matched)
+        config["not_placed"] = [{**{key: item.get(key) for key in ("name", "place", "minutes", "modes")}, "why": found["error"]} for item, found in zip(ask["work"], matched)
                                 if found["matched"] is None]
     save_config(store.workspace, config)
+    if unanswered and not prepare:
+        # Minutes of reading rental sites would end in a list that ignores someone's commute, so ask while it costs nothing.
+        raise NeedsAnswer(" ".join([*unanswered, "No rental site has been read yet."]))
     if prepare:
         return {"prepared": True, "city": config["city"], "search": config["search"], "workplaces": matched, "problems": problems, "notes": notes,
                 "people": config["search"]["residents"], "works_from_home": config["at_home"],
@@ -769,4 +814,4 @@ def ask_missing(ask: dict, saved: dict | None, read=input) -> dict:
     return ask
 
 
-__all__ = ["STAGES", "ask_missing", "gather", "home_rows", "locate", "parse_work", "run_find", "saved_search", "table", "terminal_progress"]
+__all__ = ["NeedsAnswer", "STAGES", "ask_missing", "gather", "home_rows", "locate", "parse_work", "run_find", "saved_search", "table", "terminal_progress"]
