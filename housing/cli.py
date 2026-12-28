@@ -624,6 +624,23 @@ def city_command(args) -> int:
     return 0 if homes else 1
 
 
+def window_command(args) -> int:
+    from . import chrome
+    store = Store(args.workspace.expanduser().resolve())
+    print("Opening a separate Chrome window with none of your accounts in it. If a site asks whether you are human, answer it there.\n"
+          "Closing the window stops the search.", flush=True)
+    window = chrome.Window(store.workspace / "chrome")
+    saved = []
+    try:
+        report = chrome.read_city(window, args.city, args.sites or list(chrome.SITES), args.pages, store.workspace / "window-pages",
+                                  lambda rows: saved.append(store.import_rows(rows)["received"]), lambda text: print(text, flush=True))
+    finally:
+        window.close()
+    _write_private(store.workspace / "window.json", {"city": args.city, "read_at": datetime.now(timezone.utc).isoformat(), "sites": report})
+    print(f"{sum(saved):,} listings saved in {store.workspace}")
+    return 0 if saved else 1
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
@@ -666,6 +683,11 @@ def main(argv=None):
                        description="Read every listing in a city with no size or rent limit. It saves as it goes: run it again within a day to carry on.")
     p.add_argument("city", help='for example "Chicago, IL"')
     p.add_argument("--out", type=Path, help="folder for listings.json and summary.json (default: snapshot in the workspace)")
+    p = sub.add_parser("window", help="read sites that only answer a real browser, in a separate Chrome window you can see",
+                       description="Open the first result pages of Zillow, Apartments.com and others in a separate Chrome window, at a person's pace.")
+    p.add_argument("city", help='for example "Chicago, IL"')
+    p.add_argument("--pages", type=int, default=3, help="result pages to read on each site (default 3)")
+    p.add_argument("--sites", nargs="+", choices=("redfin", "apartments", "rentcafe", "zillow", "zumper", "realtor"), help="only these sites")
     p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
                                    "that pass every limit and price drops on homes that pass.")
@@ -776,6 +798,8 @@ def main(argv=None):
             return find_command(args)
         if args.command == "city":
             return city_command(args)
+        if args.command == "window":
+            return window_command(args)
         if args.command == "watch":
             from .watch import test_message, watch
             workspace = args.workspace.expanduser().resolve()
