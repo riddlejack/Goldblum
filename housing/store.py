@@ -865,20 +865,21 @@ CHEAPER_ELSEWHERE_SHARE = 0.70
 def priced_by_bed(rows) -> set:
     """Apartments of two bedrooms or more that ask far less than smaller ones at the same address: their ids.
 
-    Buildings that let by the bed often advertise a four-bedroom apartment at the price of one of its beds. The middle
-    price of the smaller homes decides, so one odd ad among them doesn't.
+    Buildings that let by the bed often advertise a four-bedroom apartment at the price of one of its beds. Only an ad for
+    one size in a building counts, because an old or modest building can hold a single cheap unit beside dear small ones.
+    The middle price of the smaller homes decides, so one odd ad among them doesn't.
     """
     places: dict = {}
     for row in rows:
         asked = row.get("rent") or row.get("total_monthly_cost")
         if asked and row.get("bedrooms") is not None and row.get("grain") != "property" and not listing_flags(row):
-            home = {**_parse_address(row.get("address")), "asked": asked, **{key: row.get(key) for key in ("bedrooms", "lat", "lon")}}
+            home = {**_parse_address(row.get("address")), "asked": asked, **{key: row.get(key) for key in ("bedrooms", "lat", "lon", "grain")}}
             if home["street"]:
                 places.setdefault(home["street"], []).append((row["id"], home))
     found = set()
     for homes in places.values():
         for ident, home in homes:
-            if home["bedrooms"] < 2:
+            if home["bedrooms"] < 2 or home["grain"] != "floorplan":
                 continue
             smaller = [other["asked"] for _, other in homes if other["bedrooms"] < home["bedrooms"] and _same_place(home, other)]
             if smaller and home["asked"] <= CHEAPER_ELSEWHERE_SHARE * median(smaller):

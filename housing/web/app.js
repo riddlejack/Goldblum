@@ -2095,7 +2095,7 @@
 
   // ------------------------------------------------------------------ First search: one form, then live progress
   let runActive = false;
-  let firstRun = false; // nothing was saved before this search, so there is no list until a site answers
+  let firstRun = false; // nothing was saved before this search
   let startSkipped = false;
   const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
 
@@ -2235,7 +2235,7 @@
       const status = await post("/api/find", ask);
       closeStart();
       if (demo) { startSkipped = true; await loadState(); switchTab("homes"); return; }
-      watchRun(status, status.first);
+      watchRun(status, !state.listings.length);
       window.scrollTo(0, 0);
     } catch (err) {
       if ($("#start").hidden) setNotice(err.message, "error"); else throw err;
@@ -2246,7 +2246,7 @@
 
   function watchRun(status, first) {
     runActive = true;
-    firstRun = first;
+    firstRun = status.first;
     document.body.classList.toggle("is-first-run", first);
     $("#run").hidden = false;
     $("#run-steps").open = first;
@@ -2611,7 +2611,7 @@
     if (demo) return;
     try {
       const status = await api("/api/find/status");
-      if (status.running) { closeStart(); watchRun(status, status.first); }
+      if (status.running) { closeStart(); watchRun(status, !state.listings.length); }
     } catch (_) { /* the shortlist works without it */ }
   });
 })();
