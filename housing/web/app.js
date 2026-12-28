@@ -2054,7 +2054,17 @@
     drop.type = "button";
     drop.addEventListener("click", () => { row.remove(); if (!$("#start-people").children.length) addStartPerson(); countStart(); });
     row.append(wrap, drop);
-    if (person.lost) row.append(el("p", "p-lost", person.why || "Couldn’t find this place on the map. Try the full street address."));
+    if (person.lost && (person.maybe || []).length) {
+      const ask = el("div", "p-lost p-maybe");
+      ask.append(el("p", "", "The map isn’t sure about this place. Is it one of these? If not, type the full street address."));
+      person.maybe.forEach((spot) => {
+        const pick = el("button", "btn btn-sm btn-quiet", spot.matched);
+        pick.type = "button";
+        pick.addEventListener("click", () => { row.querySelector(".p-place input").value = spot.matched; ask.remove(); });
+        ask.append(pick);
+      });
+      row.append(ask);
+    } else if (person.lost) row.append(el("p", "p-lost", person.why || "Couldn’t find this place on the map. Try the full street address."));
     if (state.config.no_timetable) {
       const none = el("p", "p-lost", `Goldblum has no bus or train times for ${cityName() || "this city"} yet, so pick bike, walk or drive.`);
       const check = () => { none.hidden = select.value !== "transit"; };
@@ -2089,7 +2099,7 @@
         const how = howOf(p.modes || []);
         return { name: p.name || p.id, place: ((p.destinations || [])[0] || {}).name, minutes: p.max_minutes, how };
       });
-      (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true, why: p.why }));
+      (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true, why: p.why, maybe: p.maybe }));
       (state.config.at_home || []).forEach((name) => rows.push({ name }));
       const count = Math.max(1, rows.length ? num(search.residents) || 0 : 0, rows.length);
       while (rows.length < count) rows.push({});

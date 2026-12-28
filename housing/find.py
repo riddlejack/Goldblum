@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from typing import Callable
 from urllib import error, request
 from urllib.parse import urlencode
@@ -166,12 +167,80 @@ def _names_its_town(place: str, address: str) -> bool:
     return any(words(town) <= words(place) for town in towns if town not in states and re.search(r"[^\W\d_]", town))
 
 
+_SHORT = {"street": "st", "saint": "st", "avenue": "ave", "road": "rd", "drive": "dr", "boulevard": "blvd", "place": "pl", "court": "ct", "lane": "ln",
+          "parkway": "pkwy", "highway": "hwy", "square": "sq", "terrace": "ter", "plaza": "plz", "center": "ctr", "centre": "ctr", "mount": "mt", "fort": "ft",
+          "north": "n", "south": "s", "east": "e", "west": "w", "northeast": "ne", "northwest": "nw", "southeast": "se", "southwest": "sw",
+          "first": "1st", "second": "2nd", "third": "3rd", "fourth": "4th", "fifth": "5th", "sixth": "6th", "seventh": "7th", "eighth": "8th",
+          "ninth": "9th", "tenth": "10th", "theatre": "theater"}
+SAME_SPOT_KM = 1  # A building, its entrance and its bus stop share a name. Two of a chain are farther apart than this.
+
+
+def _spelled(text: str) -> list[str]:
+    """The words that tell places apart, spelled one way, so "500 West 2nd Street" and "500 W 2ND ST" agree."""
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+    words = re.findall(r"[^\W_]+", re.sub(r"['’.]", "", plain))
+    return [_SHORT.get(word, word) for word in words if word not in ("the", "of", "at", "and")]
+
+
+def is_the_place(place: str, address: str, city: str) -> bool:
+    """Whether a match is what was typed, and not only something near it with a similar name.
+
+    A name has to be the whole name: "Statehouse Varsity" is not "Ohio Statehouse". An address has to hold every word
+    that was typed, with the house number. Whatever follows a comma, such as a street or a town, has to be there too."""
+    region = {*_spelled(city), *(word for state in _US_STATES for word in _spelled(state) if len(word) > 1), *(code.lower() for code in _US_STATES.values()), "usa", "us"}
+    name, *rest = re.sub(r"(?i)(?:\b(?:suite|ste|unit|apt|floor|fl|room)\b\.?|#)\s*\w+|\b\d+(?:st|nd|rd|th) floor\b", "", place).split(",")
+    typed, held, title = _spelled(name), set(_spelled(address)), _spelled(address.split(",")[0])
+    if not typed or any(word not in held and word not in region and not re.fullmatch(r"\d{5}", word) for part in rest for word in _spelled(part)):
+        return False
+    if sorted(typed) == sorted(title):
+        return True
+    trimmed = list(typed)
+    while len(trimmed) > 1 and (trimmed[-1] in region or len(trimmed) > 2 and re.fullmatch(r"\d{5}", trimmed[-1])):
+        trimmed.pop()  # "Willis Tower Chicago" is Willis Tower, though "University of Chicago" is not just any university.
+    if len(trimmed) > 1 and sorted(trimmed) == sorted(title):
+        return True
+    crossing = re.search(r"&|\band\b", place) and re.search(r"&|\band\b", address, re.I)
+    return bool(crossing or re.match(r"\s*\d", name) or re.search(r"\d\w?\s*$", name)) and set(trimmed) <= held
+
+
+def _short_address(address: str) -> str:
+    """A map service's address without the county, postcode and country, with the house number beside its street."""
+    parts = [part.strip() for part in address.replace(":", " ").split(",")]
+    parts = [part for part in parts if part and not re.fullmatch(r"(?i).* county|united states(?: of america)?|usa|[\d-]{5,}", part)]
+    joined = []
+    for part in parts:
+        if joined and re.fullmatch(r"\d+\w?", joined[-1]):
+            joined[-1] += f" {part}"
+        else:
+            joined.append(part)
+    return ", ".join(joined)
+
+
+class UnsurePlace(ValueError):
+    """Nothing has the exact name that was typed. ``maybe`` holds the nearest things to it, for the person to choose from."""
+
+    def __init__(self, message: str, maybe: list[dict]):
+        super().__init__(message)
+        self.maybe = maybe
+
+
+def _chosen(place: str, config: dict) -> dict | None:
+    """A place the person was asked about and picked, now or in an earlier search."""
+    offered = [spot for person in config.get("not_placed") or [] for spot in person.get("maybe") or []]
+    kept = [{"matched": d.get("matched_address"), "lat": d["lat"], "lon": d["lon"]} for p in config.get("people") or [] for d in p.get("destinations") or []
+            if d.get("matched_address") == d.get("name")]
+    spot = next((spot for spot in offered + kept if str(spot["matched"]).casefold() == place.casefold()), None)
+    return spot and {"lat": spot["lat"], "lon": spot["lon"], "matched": spot["matched"], "provider": "your choice"}
+
+
 def locate(place: str, store, config: dict) -> dict:
-    """Match a workplace near the search city. Raises ValueError with advice when nothing fits."""
+    """Match a workplace near the search city. Raises ValueError with advice when nothing has the name that was typed."""
     from .geocode import geocode_any
     pair = _coordinates(place)
     if pair:
         return {"lat": pair[0], "lon": pair[1], "matched": f"{pair[0]:g}, {pair[1]:g}", "provider": "your coordinates"}
+    if chosen := _chosen(place, config):
+        return chosen
     city, center = config.get("city", ""), config.get("center")
     names_city = city.split(",")[0].strip().lower() in place.lower()
     queries = [place, f"{place}, {city}"] if names_city else [f"{place}, {city}", place]
@@ -179,36 +248,59 @@ def locate(place: str, store, config: dict) -> dict:
         queries = queries[:1]
     # The US Census knows streets and not buildings: asked for "Ohio Statehouse" it answers with a Statehouse Court two hours away.
     street = re.match(r"\d", place) or re.search(r"&|\band\b", place)
-    far, failure = None, None
+    failure = None
 
-    def fits(match, address):
-        nonlocal far
-        km = cli._km_apart(center, (match["lat"], match["lon"])) if center else 0
-        if km <= KM_AROUND_CITY or km <= MAX_KM_FROM_CITY and _names_its_town(place, address):
-            return True
-        far = far or (address, km)
-        return False
-
-    for query in queries:
-        try:
-            found = geocode_any(query, store.workspace / "geocodes", city=city, currency=config.get("currency", "USD"), provider="auto" if street else "nominatim")
-        except (RuntimeError, OSError) as exc:
-            failure = exc
-            continue
-        for match in found.get("matches", []):
-            if fits(match, match["address"]):
-                return {"lat": match["lat"], "lon": match["lon"], "matched": match_label(place, match["address"], city), "provider": found.get("provider", "")}
-    if center and _public_routing(config):  # Better at campus and company names than the address services.
+    def planner():  # Better at campus, company and building names than the address services.
         for item in _transitous("geocode", text=place, place=f"{center[0]},{center[1]}", placeBias=3):
             try:
-                match = {"lat": float(item["lat"]), "lon": float(item["lon"])}
+                spot = {"lat": float(item["lat"]), "lon": float(item["lon"])}
             except (KeyError, TypeError, ValueError):
                 continue
             areas = [a.get("name") for a in item.get("areas") or [] if isinstance(a, dict) and a.get("default")]
-            label = ", ".join(str(x) for x in [item.get("name"), *areas] if x)
-            if fits(match, label):
-                return {**match, "matched": match_label(place, label, city), "provider": "Transitous / OpenStreetMap"}
+            road = " ".join(str(item[key]) for key in ("houseNumber", "street") if item.get(key)) if item.get("street") != item.get("name") else ""
+            yield {**spot, "address": ", ".join(str(x) for x in [item.get("name"), road, *areas] if x)}
+
+    def answers():
+        nonlocal failure
+        for query in queries:
+            try:
+                found = geocode_any(query, store.workspace / "geocodes", city=city, currency=config.get("currency", "USD"), provider="auto" if street else "nominatim")
+            except (RuntimeError, OSError) as exc:
+                failure = exc
+                continue
+            yield found.get("provider", ""), found.get("matches", [])
+        if center and _public_routing(config):
+            yield "Transitous / OpenStreetMap", list(planner())
+
+    near, far, several = [], None, False
+    for provider, matches in answers():
+        exact = []
+        for match in matches:
+            km = cli._km_apart(center, (match["lat"], match["lon"])) if center else 0
+            if km <= KM_AROUND_CITY or km <= MAX_KM_FROM_CITY and _names_its_town(place, match["address"]):
+                near.append(match)
+                if is_the_place(place, match["address"], city):
+                    exact.append(match)
+            else:
+                far = far or (match["address"], km)
+        if exact:
+            first = exact[0]
+            if all(cli._km_apart((first["lat"], first["lon"]), (other["lat"], other["lon"])) <= SAME_SPOT_KM for other in exact):
+                return {"lat": first["lat"], "lon": first["lon"], "matched": match_label(place, first["address"], city), "provider": provider}
+            near, several = exact, True
+            break
     advice = "Use a full street address or lat,lon (right-click the spot in any online map to copy it)."
+    if near:
+        maybe = {}
+        for match in near:
+            label = _short_address(match["address"])
+            if label in maybe and cli._km_apart((maybe[label]["lat"], maybe[label]["lon"]), (match["lat"], match["lon"])) > SAME_SPOT_KM:
+                label = f"{label} ({match['lat']:.4f} {match['lon']:.4f})"
+            maybe.setdefault(label, {"matched": label, "lat": match["lat"], "lon": match["lon"]})
+        maybe = list(maybe.values())[:3]
+        said = "is more than one place" if several else "has no exact match"
+        raise UnsurePlace(f'"{place}" {said} near {city}. Did you mean {" or ".join(chr(34) + spot["matched"] + chr(34) for spot in maybe)}? '
+                          f"If so, give it exactly as written here. If not: {advice[0].lower()}{advice[1:]}", maybe)
     if far:
         address, km = far
         away = f"{km / 1.609:,.0f} miles" if config.get("currency", "USD") in ("USD", "GBP") else f"{km:,.0f} km"
@@ -601,7 +693,8 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
             problems.append(f"{who}'s commute was not saved, and they are not counted in the rent: {exc}" if ask.get("people") in (None, "")
                             else f"{who}'s commute was not saved: {exc}")
             progress("workplaces", "warning", problems[-1])
-            matched.append({"name": item["name"], "place": item["place"], "matched": None, "error": str(exc)})
+            matched.append({"name": item["name"], "place": item["place"], "matched": None, "error": str(exc),
+                            **({"maybe": exc.maybe} if isinstance(exc, UnsurePlace) else {})})
             continue
         person = _add_worker(config, item, spot)
         matched.append({"name": person["name"], "place": item["place"], "matched": spot["matched"], "lat": spot["lat"], "lon": spot["lon"],
@@ -646,7 +739,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
         config["filled_by_agent"] = True
     if prepare or unanswered:
         # The form shows these people too, with what was typed, so a place that could not be found is put right there.
-        config["not_placed"] = [{**{key: item.get(key) for key in ("name", "place", "minutes", "modes")}, "why": found["error"]} for item, found in zip(ask["work"], matched)
+        config["not_placed"] = [{**{key: item.get(key) for key in ("name", "place", "minutes", "modes")}, "why": found["error"], **({"maybe": found["maybe"]} if found.get("maybe") else {})} for item, found in zip(ask["work"], matched)
                                 if found["matched"] is None]
     save_config(store.workspace, config)
     if unanswered and not prepare:

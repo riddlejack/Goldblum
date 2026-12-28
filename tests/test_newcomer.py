@@ -278,3 +278,21 @@ def test_a_limit_changed_just_before_a_reload_is_kept(visit):
         await reload();
       }
       return rent();""") == "Up to $1,100 each"
+
+
+def test_a_workplace_with_no_exact_match_offers_the_closest_places(visit):
+    offered, taken, left = visit("""
+      if (!memory.ready) {
+        const { config } = await saved();
+        const maybe = [{ matched: "Statehouse Varsity, 1500 North Pearl Street, Columbus", lat: 39.99, lon: -83 }];
+        await send("/api/config", { ...config, filled_by_agent: true, not_placed: [{ name: "Riley", place: "Ohio Statehouse", minutes: 30, modes: ["bike"], why: "", maybe }] });
+        memory.ready = true;
+        await reload();
+      }
+      const row = await until(() => $$(".start-person").find((r) => r.querySelector(".p-maybe")), "the question");
+      const offered = row.querySelector(".p-maybe button");
+      const words = offered.textContent;
+      offered.click();
+      return [words, row.querySelector(".p-place input").value, $$(".p-maybe").length];""")
+    assert offered == taken == "Statehouse Varsity, 1500 North Pearl Street, Columbus"
+    assert left == 0

@@ -50,11 +50,11 @@ The map uses one request per workplace, which returns the travel time to every s
 
 Realtor.com works through [HomeHarvest](https://github.com/ZacharyHampton/HomeHarvest): install with `uv tool install "goldblum[collect] @ git+https://github.com/riddlejack/Goldblum"`. You can add AppFolio, ManageBuilding and ShowMojo property managers or any JSON feed by pasting a link. Zillow, Redfin, Apartments.com, RentCafe, Compass, Domu and others are read through your own browser. [All sources](collection.md).
 
-**Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world. Some large US cities have none there, Columbus, Ohio among them (checked December 2026). Goldblum checks before it reads any rental site, and asks for bike, walk or drive instead.
+**Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world. Some large US cities have none there, Columbus, Ohio among them (checked December 2026). Goldblum checks before it reads any rental site, and asks for bike, walk or drive instead. It also asks when a workplace has no exact match on the map, and shows the closest places to pick from.
 
 ## The roommate page
 
-It leaves out workplaces and your notes, and it doesn't say whose commute is whose unless you ask it to. An apartment that misses one of your limits stays on it, marked in red with how far off it is. Your roommates tap the ones they like and paste their picks back to you, and everyone's likes show on your list.
+It leaves out workplaces and your notes, and it doesn't say whose commute is whose unless you ask it to. Every apartment you saved is on it, and one that misses a limit is marked in red with how far off it is. Your roommates tap the ones they like and paste their picks back to you, and everyone's likes show on your list.
 
 ## With Codex or another agent
 

@@ -99,7 +99,11 @@ def render_share_html(
         return str((by_id[item["listing_id"]].get("pipeline") or {}).get("stage") or "found")
 
     def is_saved(item) -> bool:
-        return (by_id[item["listing_id"]].get("annotation") or {}).get("status") == "shortlist" or stage_of(item) not in ("found", "dropped", "rejected")
+        rows = [by_id[str(ident)] for ident in (item["listing_id"], *(copy["listing_id"] for copy in item["also_on"]))]
+        if stage_of(item) in ("dropped", "rejected") or (rows[0].get("annotation") or {}).get("status") == "rejected":
+            return False
+        return any((row.get("annotation") or {}).get("status") == "shortlist"
+                   or ((row.get("pipeline") or {}).get("stage") or "found") not in ("found", "dropped", "rejected") for row in rows)
 
     likes: dict[str, list[str]] = {}
     for name, ids in (picks or {}).items():
@@ -108,10 +112,11 @@ def render_share_html(
     liked_by = lambda item: list(dict.fromkeys(  # noqa: E731
         name for listing_id in [item["listing_id"], *(copy["listing_id"] for copy in item["also_on"])] for name in likes.get(str(listing_id), [])))
 
-    # Someone's pick stays on the page even after it falls outside the limits, so nobody's choice vanishes.
-    shown = [item for item in scored if item["tier"] != "ruled_out" or liked_by(item)]
+    # What you saved or someone picked stays on the page however far outside the limits it is, so nobody's choice vanishes.
+    kept = lambda item: is_saved(item) or bool(liked_by(item))  # noqa: E731
+    shown = [item for item in scored if item["tier"] != "ruled_out" or kept(item)]
     # Among the rest, the ones inside every limit come first. A near miss is still listed, and says what it misses.
-    shown = sorted(shown, key=lambda item: (not is_saved(item), not liked_by(item), not item["eligible"]))[:max_items]
+    shown = sorted(shown, key=lambda item: (not is_saved(item), not liked_by(item), not item["eligible"]))[:max(max_items, sum(map(kept, scored)))]
 
     search = config.get("search") or {}
     residents = search.get("residents") or len(people) or 1
@@ -131,6 +136,8 @@ def render_share_html(
         if tour and standing:
             standing += f", {tour}"
         over = _over(item, row, search, residents, money)
+        if (row.get("pipeline") or {}).get("live_status") == "unavailable":
+            over.insert(0, "The ad is gone")
         extra = []
         elsewhere = [copy for copy in item["also_on"] if copy["source"] != row.get("source")]
         if elsewhere:

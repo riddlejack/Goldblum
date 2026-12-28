@@ -8,6 +8,7 @@
   const $ = (id) => document.getElementById(id);
   const MAX_PEOPLE = 6;
   const MAX_MIN = 75;
+  const FEW_STOPS = 30;
   const LOOKUPS_A_DAY = 40; // per browser; Transitous is run by volunteers
   const KEEP_DAYS = 14;
   const dark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -459,7 +460,7 @@
     store.write("lookups", { day: today, count: count + 1 });
     const zoneName = Links.zoneFor(person.country, person.region, person.lon);
     const answer = await getJson(R.oneToAllUrl(settings.router, person, R.arrivalTime(zoneName), MAX_MIN));
-    const rows = R.hasLocalTransit(answer) ? R.stopsFromOneToAll(answer, 0.5) : [];
+    const rows = R.placesInReach(answer) > FEW_STOPS ? R.stopsFromOneToAll(answer, 0.5) : [];
     if (rows.length) store.write(stopsKey(person), { at: Date.now(), rows });
     return rows;
   }
@@ -499,7 +500,7 @@
             tell(person, "Reading the timetables…");
             const rows = await readTimetables(person, settings);
             if (!rows.length) {
-              tell(person, `No public transport timetables reach here yet. Bike and Walk still work.`, true);
+              tell(person, "Too few bus and train times reach here to draw this. Bike and Walk still work.", true);
               continue;
             }
             person.stops = rows;

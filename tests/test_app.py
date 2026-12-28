@@ -23,7 +23,7 @@ from housing.config import default_config, save_config
 from housing.ranking import WEIGHT_PRESETS, score_all
 from housing.routing import rank_listings
 from housing.server import Handler
-from housing.picks import read_message, save_picks
+from housing.picks import code_of, read_message, save_picks
 from housing.share import render_share_html
 from housing.store import Store
 
@@ -282,6 +282,34 @@ def test_the_shared_page_lists_apartments_inside_every_limit_before_near_misses(
     page = render_share_html(current["listings"], current["config"], current["rankings"])
     missed = ['class="over"' in part or 'data-band="over"' in part for part in page.split('<article class="card"')[1:]]
     assert True in missed and missed == sorted(missed)
+
+
+def test_a_saved_apartment_is_always_on_the_shared_page(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    config = json.loads(json.dumps(state(store)["config"]))
+    for person in config["people"]:  # Every commute is now far past its limit, and every rent far above it.
+        person["max_minutes"] = 5
+    config["search"].update(max_rent=500, budget_per_person=None)
+    save_config(store.workspace, config)
+    for row in state(store)["listings"]:
+        store.update_pipeline(row["id"], stage="found")
+        store.annotate(row["id"], "none", "")
+    current = state(store)
+    low = [item["listing_id"] for item in current["scored"] if item["tier"] == "ruled_out" and item["group_lead"] == item["listing_id"]]
+    assert len(low) > 3
+    draw = lambda **more: render_share_html(state(store)["listings"], state(store)["config"], state(store)["rankings"], **more)  # noqa: E731
+    codes = [f'data-code="{code_of(ident)}"' for ident in low]
+    assert not any(code in draw() for code in codes)
+    for ident in low[:3]:
+        store.annotate(ident, "shortlist", "")
+    store.update_pipeline(low[0], live_status="unavailable")
+    page = draw(max_items=1)  # The cut to a short list never takes a saved one either.
+    cards = {code: next(part for part in page.split('<article class="card"')[1:] if code in part) for code in codes[:3]}
+    assert all('class="over"' in part and 'data-band="over"' in part and "over the rent limit" in part for part in cards.values())
+    assert "The ad is gone" in cards[codes[0]] and "The ad is gone" not in cards[codes[1]]
+    store.annotate(low[1], "rejected", "")  # Taken off by hand, so it goes.
+    assert codes[1] not in draw()
 
 
 def test_the_shared_page_carries_the_senders_date_in_the_evening(tmp_path, monkeypatch):

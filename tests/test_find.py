@@ -169,7 +169,8 @@ def test_a_building_is_looked_up_by_name_and_not_as_a_street(tmp_path, maps):
     maps.update(census=[STATEHOUSE_COURT], nominatim=[STATEHOUSE])
     spot = find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
     assert (spot["lat"], spot["lon"]) == (39.9613, -82.9988) and set(maps["asked"]) == {"nominatim"}
-    find.locate("1 South High St", Store(tmp_path), COLUMBUS | {"center": [39.64, -84.05]})
+    maps["census"] = [{"address": "1 S HIGH ST, COLUMBUS, OH, 43215", "lat": 39.96, "lon": -83.0}]
+    assert find.locate("1 South High St", Store(tmp_path), COLUMBUS)["lat"] == 39.96
     assert maps["asked"][-1] == "auto"
 
 
@@ -177,7 +178,7 @@ def test_a_match_in_another_town_is_asked_about_unless_the_town_was_typed(tmp_pa
     maps["nominatim"] = [STATEHOUSE_COURT]
     with pytest.raises(ValueError, match=r"only matched somewhere far from Columbus, OH: 1 STATEHOUSE CT, DAYTON, OH, 45459, about 6\d miles away. If that is the place, add its town"):
         find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
-    assert find.locate("Statehouse Court, Dayton", Store(tmp_path), COLUMBUS)["lat"] == 39.64
+    assert find.locate("1 Statehouse Court, Dayton", Store(tmp_path), COLUMBUS)["lat"] == 39.64
 
 
 def test_a_city_with_no_bus_times_is_said_before_any_site_is_read(tmp_path, world, monkeypatch):
@@ -209,10 +210,76 @@ def test_one_long_distance_coach_stop_is_not_a_bus_network(monkeypatch):
     here = {**default_config("Columbus, OH"), "center": [39.96, -83.0]}
     stops[:] = [1, 2]
     assert reach.has_timetable(here, [(39.99, -83.01), (39.96, -83.0)]) is False and len(asked) == 2
+    stops[:], asked[:] = [15], []  # Milwaukee, whose own buses are missing from the planner
+    assert reach.has_timetable(here, [(43.04, -87.91)]) is False
     stops[:], asked[:] = [200], []
     assert reach.has_timetable(here, [(39.99, -83.01), (39.96, -83.0)]) is True and len(asked) == 1  # Volunteers run it, so ask once.
     monkeypatch.setattr(reach, "_get", lambda url: (_ for _ in ()).throw(RuntimeError("busy")))
     assert reach.has_timetable(here, [(39.99, -83.01)]) is None
+
+
+VARSITY = {"address": "Statehouse Varsity, 1500, North Pearl Street, University District, Columbus, Franklin County, Ohio, 43201, United States", "lat": 39.9936, "lon": -83.0045}
+PLANNER = [{"name": "Statehouse Parking", "lat": 39.9611, "lon": -83.0002}, {"name": "Statehouse Varsity", "lat": 39.9936, "lon": -83.0045},
+           {"name": "Ohio Statehouse", "lat": 39.9617, "lon": -82.9995, "areas": [{"name": "Columbus", "default": True}]}]
+
+
+def test_a_similar_name_in_the_right_city_gives_way_to_the_exact_one(tmp_path, maps, monkeypatch):
+    maps["nominatim"] = [VARSITY]
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: PLANNER)
+    spot = find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
+    assert (spot["lat"], spot["lon"], spot["matched"]) == (39.9617, -82.9995, "Ohio Statehouse")
+
+
+def test_a_place_with_no_exact_match_is_asked_about_and_the_answer_is_kept(tmp_path, world, monkeypatch):
+    near = {**VARSITY, "address": VARSITY["address"].replace("Columbus", "Austin").replace("Ohio", "Texas").replace("Franklin", "Travis"), "lat": 30.28, "lon": -97.74}
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: {"matches": [near], "provider": "test"})
+    collect = find.cli.collect
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    store, label = Store(tmp_path), "Statehouse Varsity, 1500 North Pearl Street, University District, Austin, Texas"
+    with pytest.raises(find.NeedsAnswer, match=f'"Ohio Statehouse" has no exact match near Austin, TX. Did you mean "{label}"[?]'):
+        find.run_find(store, {**ASK, "work": ["Alex: Ohio Statehouse, 35 min, transit"]})
+    assert load_config(tmp_path)["not_placed"][0]["maybe"] == [{"matched": label, "lat": 30.28, "lon": -97.74}]
+    # Given back as written, it is that spot, with no second lookup, now and when the form is sent again.
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda place, *a, **k: pytest.fail("looked up again") if "Pearl" in place else {"matches": []})
+    monkeypatch.setattr(find.cli, "collect", collect)
+    for _ in range(2):
+        placed, = find.run_find(store, {**ASK, "work": [f"Alex: {label}, 35 min, transit"]})["workplaces"]
+        assert (placed["matched"], placed["lat"]) == (label, 30.28)
+
+
+def test_a_name_that_several_places_share_is_asked_about(tmp_path, maps):
+    shops = [{"address": f"Whole Foods Market, {number}, {road}, Columbus, Franklin County, Ohio, United States", "lat": lat, "lon": -83.0}
+             for number, road, lat in ((1555, "West Lane Avenue", 40.0), (3670, "West Dublin-Granville Road", 40.1))]
+    maps["nominatim"] = shops
+    with pytest.raises(find.UnsurePlace, match="is more than one place near Columbus, OH") as asked:
+        find.locate("Whole Foods Market", Store(tmp_path), COLUMBUS)
+    assert [spot["lat"] for spot in asked.value.maybe] == [40.0, 40.1]
+    assert find.locate("Whole Foods Market, 1555 W Lane Ave", Store(tmp_path), COLUMBUS)["lat"] == 40.0
+
+
+@pytest.mark.parametrize("place, address, same", [
+    ("Ohio Statehouse", STATEHOUSE["address"], True),
+    ("Ohio Statehouse Columbus OH", STATEHOUSE["address"], True),
+    ("Ohio Statehouse", VARSITY["address"], False),
+    ("Ohio Statehouse", "Statehouse Parking, Columbus", False),
+    ("Ohio State University", "The Ohio State University, 281, West Lane Avenue, Columbus, Ohio", True),
+    ("St. Ann's Hospital", "Saint Anns Hospital, 500, South Cleveland Avenue, Columbus, Ohio", True),
+    ("University of Columbus", "University, Columbus, Ohio", False),
+    ("Nationwide", "Nationwide Children's Hospital, Columbus, Ohio", False),
+    ("Willis Tower, 233 South Wacker Drive", "Willis Tower, 233, South Wacker Drive, Loop, Chicago, Illinois", True),
+    ("Willis Tower, 100 Main St", "Willis Tower, 233, South Wacker Drive, Loop, Chicago, Illinois", False),
+    ("500 West Second Street Suite 1200, Columbus, OH 43215", "500 W 2ND ST, COLUMBUS, OH, 43215", True),
+    ("500 W 2nd St", "Some Company, 500, West 2nd Street, Columbus, Ohio", True),
+    ("500 W 2nd St", "510 W 2ND ST, COLUMBUS, OH, 43215", False),
+    ("100 High St N", "100 S HIGH ST, COLUMBUS, OH, 43215", False),
+    ("500 W 2nd St", "West 2nd Street, Columbus, Ohio", False),
+    ("High St & Broad St", "S HIGH ST & E BROAD ST, COLUMBUS, OH, 43215", True),
+    ("Johnson and Johnson", "Johnson Street, Columbus, Ohio", False),
+    ("Friedrichstraße 43, Berlin", "43, Friedrichstraße, Mitte, Berlin, 10117, Deutschland", True),
+    ("Łódź Café", "Łódź Cafe, 3, Piotrkowska, Łódź", True),
+])
+def test_only_the_whole_name_or_the_whole_address_is_an_exact_match(place, address, same):
+    assert find.is_the_place(place, address, "Columbus, OH") is same
 
 
 @pytest.mark.parametrize("address,known", [

@@ -25,7 +25,7 @@ TIMEOUT_SECONDS = 60
 MAX_RESPONSE_BYTES = 40 * 1024 * 1024
 MAX_MANY = 120  # Transitous accepts at most 128 points in one one-to-many request.
 GRID_SIDE = 22
-FEW_STOPS = 10  # Even a small town's buses reach more places than this in half an hour.
+FEW_STOPS = 30  # Milwaukee, whose own buses are missing, still reaches 15 in half an hour by other lines. Nashville reaches 244.
 # Straight-line reach in km/h, generous so the grid covers everywhere the person could get to.
 SPEEDS = {"walk": 4.5, "bike": 15.0, "drive": 50.0}
 PROFILES = {"walk": "WALK", "bike": "BIKE", "drive": "CAR"}
@@ -139,7 +139,7 @@ def _grid(base: str, lat: float, lon: float, mode: str, limit: int) -> tuple[lis
 def has_timetable(config: dict, spots) -> bool | None:
     """Whether the router knows any local bus or train here: one request, or one more where a workplace has none nearby.
 
-    None means it could not be asked. Long-distance coaches alone leave a stop or two, which is not a way to commute.
+    None means it could not be asked. Long-distance coaches and a line or two leave a few stops, which is not a way to commute.
     """
     arrive = datetime.fromisoformat(f"{commute_date(config)}T09:00:00").replace(tzinfo=ZoneInfo(config.get("timezone") or "UTC"))
     try:
