@@ -21,7 +21,7 @@ class RowTests(unittest.TestCase):
         rows = chrome.to_rows("redfin", homes, "redfin", "2026-12-28T00:00:00+00:00")
         self.assertEqual([(r["source_id"], r["grain"], r["bedrooms"], r["rent"], r["unit"], r["sqft"]) for r in rows], [
             ("a-0bed", "floorplan", 0, 1100, None, None), ("a-1bed", "floorplan", 1, 1400, None, None),
-            ("b", "unit", 2, 2000, "3", None), ("c", "property", None, 3163, None, None)])
+            ("b", "unit", 2, 2000, "3", None), ("c", "property", None, None, None, None)])
 
 
 class PageTests(unittest.TestCase):

@@ -265,15 +265,17 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
         ranged = "-" in str(home.get("beds") or "") or home.get("building")
         for beds, rent in sizes or [(_low(home.get("beds")) if home.get("beds") else None, base._money(home.get("price") or ""))]:
             plan = bool(sizes) or bool(ranged)
+            lowest = None
             if ranged and not sizes:
-                beds = None  # Only a range is known, so no one size may be claimed.
+                # Only a range is known, so no one size may be claimed, nor the smallest home's price for a larger one.
+                beds, rent, lowest = None, None, rent
             row = base._listing(
                 source=source, provider_id=f"{home['id']}-{beds}bed" if sizes else str(home["id"]), url=home.get("url"), title=home.get("name") or None,
                 address=address, unit=None if plan else unit, grain="floorplan" if sizes else "property" if plan else "unit", rent=rent or None,
                 bedrooms=beds, bathrooms=None if plan or "-" in str(home.get("baths")) else _low(home.get("baths")) or None,
                 sqft=None if plan or "-" in str(home.get("sqft")) else _low(home.get("sqft")) or None, pets=home.get("pets"), parking=home.get("parking"),
                 available_date=str(home.get("available") or "")[:10] or None, property_type="apartment", observed_at=observed_at,
-                notes="Lowest price for this size" if sizes else f"The site shows only a range for this building: {home.get('beds')} beds" if plan else None)
+                notes="Lowest price for this size" if sizes else f"The site shows only a range for this building: {home.get('beds')} beds" + (f", from ${lowest:,.0f}" if lowest else "") if plan else None)
             row["lat"], row["lon"] = home.get("lat"), home.get("lon")
             row["parser_version"] = f"{site}-window-v1"
             rows.append(row)
