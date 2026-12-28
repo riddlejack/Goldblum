@@ -113,6 +113,7 @@ def build_demo(out: Path, snapshot: Path | None = None) -> None:
             row["photo_url"] = f"photos/{PHOTOS[row['id']]}.jpg"
     if saved:
         slim(current)
+    (out / "state.json").unlink(missing_ok=True)  # An older build's copy, many times the size.
     # Packed here, because not every host compresses a file this size on the way out.
     (out / "state.bin").write_bytes(gzip.compress(json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9, mtime=0))
     (out / "shortlist.html").write_text(page, encoding="utf-8")
