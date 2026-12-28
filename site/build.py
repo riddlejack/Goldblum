@@ -45,7 +45,9 @@ def open_snapshot(store, saved: dict) -> None:
     """Put a saved city into an empty workspace: its listings, the example people and their commutes."""
     from housing.config import save_config
     from housing.wholecity import app_rows
-    save_config(store.workspace, saved["config"])
+    sites = {link["source"]: link for home in saved["homes"] for link in home["links"]}
+    named = [{"id": source, "name": link["site"], "adapter": "json", "url": link["url"], "enabled": False} for source, link in sorted(sites.items())]
+    save_config(store.workspace, {**saved["config"], "sources": named})
     store.import_rows(app_rows(saved["homes"]))
     if saved.get("routes"):
         (store.workspace / "routes.json").write_text(json.dumps(saved["routes"]), encoding="utf-8")
@@ -61,8 +63,7 @@ def one_row_each(current: dict, homes: list[dict]) -> None:
     current["duplicate_groups"] = []
     ads = Counter(link["source"] for home in homes for link in home["links"])
     current["status"]["ads"] = dict(ads.most_common())
-    names = {link["source"]: link["site"] for home in homes for link in home["links"]}
-    current["config"]["sources"] = [{"id": source, "name": name} for source, name in sorted(names.items())]
+    current["config"]["sources"] = [{"id": source["id"], "name": source["name"]} for source in current["config"]["sources"]]
 
 
 def slim(current: dict) -> None:

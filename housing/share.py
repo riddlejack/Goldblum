@@ -150,7 +150,7 @@ def render_share_html(
         if item["approximate"]:
             extra.append(f'<p class="meta">{escape(APPROXIMATE[item["approximate"]])}</p>')
         unsaid = [{"bathrooms": "baths", "pets": "pet policy", "sqft": "size", "available_date": "move-in date"}.get(f, f)
-                  for f in item["needs_check"] if f not in ("commute", "income_restricted")]
+                  for f in item["needs_check"] if f not in ("commute", "income_restricted", "short_stay")]
         doubts = [LISTING_FLAGS[tag] for tag in listing_flags(row)] + (["Ad doesn’t give the " + " or ".join(unsaid)] if unsaid else [])
         if doubts:
             extra.append(f'<p class="warn">{escape(". ".join(doubts))}</p>')

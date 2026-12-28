@@ -102,6 +102,7 @@ LISTING_FLAGS = {
     "Income-restricted": "Income limits: only for renters who qualify",
     "Waiting list": "Waiting list, not open now",
     "Room in a shared home": "One room, not the whole home",
+    "Furnished short stay": "Furnished short stay: ask how long, and what a longer lease costs",
 }
 INCOME_RESTRICTED = ("include", "flag", "exclude")
 
@@ -229,6 +230,8 @@ def assess(row, search, commute_rank: dict | None = None):
         excluded.append("income_restricted")
     elif search.get("income_restricted") != "include" and income_restricted(row):
         unknown.append("income_restricted")  # Whether this household qualifies, or the list is open, is still to be asked.
+    if "Furnished short stay" in listing_flags(row):
+        unknown.append("short_stay")  # Its price is for one length of stay, so it can't be held against a limit for a year.
     if commute_rank is not None:
         # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
         if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):

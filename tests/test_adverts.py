@@ -3,6 +3,7 @@ import pytest
 from housing import collectors
 from housing.adverts import is_room_ad, tidy
 from housing.ranking import score_all
+from housing.search import assess
 from housing.store import Store, duplicate_groups, validate_listing
 
 
@@ -53,6 +54,16 @@ def test_a_room_admitted_once_marks_its_reposts_and_an_old_wrong_tag_is_undone()
     assert rows[3]["amenities"] == ["Gym"] and rows[3]["notes"] == "Listed today" and "asks 750 a month" in rows[1]["notes"]
     scored = score_all(rows, {"search": {"max_rent": 1000}})
     assert sum(item["group_lead"] == item["listing_id"] for item in scored) == 3  # The two room ads are one home, though neither has a rent.
+
+
+def test_a_short_stay_and_an_income_limited_unit_are_labelled_and_never_simply_fit():
+    stay = {"title": None, "address": "740 N Example Ave #CHI-1234, Chicago, IL"}
+    rows = tidy([listing("a"), listing("b", **stay), listing("c", title="Blueground | Loop studio"), listing("d", unit="609-ARO"),
+                 listing("e", title="No short term rentals"), listing("f", title="Short term lease available", unit="CHI-2")])
+    assert [r["amenities"] for r in rows] == [[], ["Furnished short stay"], ["Furnished short stay"], ["Income-restricted"], [], []]
+    assert tidy([dict(rows[1])])[0]["notes"] == rows[1]["notes"]  # Reading it twice says it once.
+    verdict = assess(rows[1], {"max_rent": 1000})
+    assert assess(rows[0], {"max_rent": 1000})["passes"] and verdict["eligible"] and not verdict["passes"] and verdict["needs_check"] == ["short_stay"]
 
 
 @pytest.mark.parametrize("price", [0, 1, 99])

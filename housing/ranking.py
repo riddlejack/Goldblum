@@ -328,7 +328,7 @@ def score_listing(
     if live_status == "unavailable":
         warnings.append("Live recheck flagged listing unavailable")
 
-    unsaid = [f.replace("_", " ") for f in sieve["needs_check"] if f != "income_restricted"]  # That one has its own warning above.
+    unsaid = [f.replace("_", " ") for f in sieve["needs_check"] if f not in ("income_restricted", "short_stay")]  # Those have their own warnings above.
     if unsaid:
         pretty = ", ".join(unsaid[:4])
         warnings.append(f"Verify: {pretty}")

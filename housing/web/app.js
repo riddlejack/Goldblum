@@ -90,7 +90,7 @@
     return p || 1;
   }
 
-  const unsaid = (item) => item.needs_check.filter((f) => f !== "commute" && f !== "income_restricted").map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
+  const unsaid = (item) => item.needs_check.filter((f) => !["commute", "income_restricted", "short_stay"].includes(f)).map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
   const isUntimed = (item) => item.eligible && item.needs_check.includes("commute");
   const FIELD_LABEL = { sqft: "sq ft", bathrooms: "baths", available_date: "move-in date", pets: "pet policy", rent: "rent" };
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -206,6 +206,7 @@
     if (amenities.includes("Income-restricted")) warnings.push("Income limits: only for renters who qualify");
     if (amenities.includes("Waiting list")) warnings.push("Waiting list, not open now");
     if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole place");
+    if (amenities.includes("Furnished short stay")) warnings.push("Furnished short stay. Ask what a longer lease costs");
     const flags = [...warnings];
     if (item.price_flag) warnings.push(item.price_flag.note);
     if (averagedCost(item) !== null) reasons.push(`Averages ${fmtMoney(averagedCost(item) / residentsCount())} each with ${plural(num(row.concession_months), "month")} free`);

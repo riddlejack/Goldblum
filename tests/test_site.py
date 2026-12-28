@@ -102,7 +102,7 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     row = {"unit": "2", "grain": "unit", "total_monthly_cost": None, "bedrooms": 3, "bathrooms": 2, "sqft": None, "available_date": None, "pets": None, "parking": None,
            "lat": 41.9, "lon": -87.64, "title": "Call Pat 555-0100", "observed_at": "2026-12-28T15:00:00+00:00"}
     rows = [{**row, "id": f"{source}:{number}", "source": source, "source_id": number, "rent": rent, "address": f"{number} N Clark St, Chicago, IL 60610", "url": f"https://x.test/{source}/{number}"}
-            for source, number, rent in (("domu-chicago-il", "12", 3000), ("zumper-chicago-il", "12", 3050), ("domu-chicago-il", "900", 2500))]
+            for source, number, rent in (("domu-chicago-il", "12", 3000), ("zumper-chicago-il", "12", 3050), ("domu-chicago-il", "900", 2500), ("zumper-chicago-il", "900", 1200))]
     homes, summary = snapshot(rows, "Chicago, IL", None)
     (tmp_path / "listings.json").write_text(json.dumps(homes), encoding="utf-8")
     (tmp_path / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
@@ -123,6 +123,8 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     state = json.loads(text)
     assert "555-0100" not in text and not any(home["photo_url"] or home["synthetic"] for home in state["listings"])
     both = next(item for item in state["scored"] if item.get("also_on"))
-    assert len(state["scored"]) == 2 and both["also_on"][0]["url"] == "https://x.test/zumper-chicago-il/12" and both["also_on"][0]["rent"] == 3050
+    assert len(state["scored"]) == 3 and both["also_on"][0]["url"] == "https://x.test/zumper-chicago-il/12" and both["also_on"][0]["rent"] == 3050
+    odd = next(item for item in state["scored"] if item["listing_id"] == "zumper-chicago-il:900")
+    assert odd["price_flag"]["short"] == "Check this: $1,200 here, $2,500 on Domu"
     assert all(ranking["complete"] for ranking in state["rankings"])
-    assert "<b>Chicago, December 28, 2026.</b> A saved copy of 2 different listings from 2 sites" in (out / "index.html").read_text(encoding="utf-8")
+    assert "<b>Chicago, December 28, 2026.</b> A saved copy of 3 different listings from 2 sites" in (out / "index.html").read_text(encoding="utf-8")
