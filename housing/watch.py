@@ -54,7 +54,7 @@ def describe_home(event: dict) -> str:
         facts.append(f"{figure(home['bedrooms'])} bed" + (f" / {figure(home['bathrooms'])} bath" if home["bathrooms"] is not None else ""))
     lines = [("Price drop: " if event["kind"] == "price_drop" else "New: ") + " ".join(str((home["address"] if cli.names_a_street(home["address"]) else home["title"] or home["address"]) or "Apartment").split())[:160],
              ", ".join(facts)]
-    trips = [f"{c['name']} {'about ' if home['approximate'] else ''}{c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
+    trips = [f"{c['name']} {'about ' if home['approximate'] or c.get('rough') else ''}{c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
     if trips:
         lines.append(", ".join(trips))
     if home["unknown"]:

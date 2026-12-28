@@ -85,7 +85,7 @@ def test_limits_come_first_and_every_filter_has_a_panel():
     web = Path(__file__).resolve().parents[1] / "housing" / "web"
     html, app = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
     offered = re.findall(r'data-filter="(\w+)"', html)
-    assert offered[:4] == ["rent", "beds", "baths", "commute"]
+    assert offered[:5] == ["rent", "beds", "baths", "space", "commute"]
     table = app[app.index("const FILTERS = {"):app.index("const atLeast")]
     assert set(offered) == set(re.findall(r"^    (\w+): \{", table, flags=re.M))
     assert html.index('id="filters"') < html.index('id="listing-stack"')

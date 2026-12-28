@@ -1,0 +1,20 @@
+# npx wrangler deploy --config relay/wrangler.toml
+name = "goldblum-map"
+main = "index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ORIGINS = "https://riddlejack.github.io http://localhost:8000"
+# Transitous asks to be told above about 720 requests in 24 hours. This leaves room for people running the app.
+DAILY_LIMIT = "500"
+
+[[kv_namespaces]]
+binding = "SAVED"
+
+[[durable_objects.bindings]]
+name = "COUNT"
+class_name = "Count"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Count"]

@@ -100,7 +100,7 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
     assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "to_check": 0, "untimed": 0, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
-    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed"}]
+    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed", "rough": False}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
     config = load_config(tmp_path)
     assert config["search"]["residents"] == 3 and config["search"]["max_rent"] == 3300

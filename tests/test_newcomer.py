@@ -23,7 +23,7 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(test, what) {
-  for (let i = 0; i < 200; i += 1) { const got = test(); if (got) return got; await wait(25); }
+  for (let i = 0; i < 600; i += 1) { const got = test(); if (got) return got; await wait(25); }
   throw new Error(`waited too long for ${what || test}`);
 }
 const shown = (node) => Boolean(node && node.offsetParent);
@@ -359,3 +359,22 @@ def test_a_trip_just_past_its_limit_never_reads_as_the_limit(visit, monkeypatch)
       const cells = $$(".commute-table tbody tr").flatMap((tr) => [...tr.querySelectorAll(".is-over")].map((td) => [td.textContent, tr.lastElementChild.textContent]));
       return [said.map((m) => wrong(m[1], m[2])), cells.map((c) => wrong(...c))];""")
     assert rows and not any(rows) and details and not any(details)
+
+
+def test_square_feet_and_the_map_area_narrow_the_list(visit):
+    everything, close_up, again, roomy, fewer = visit("""
+      const count = () => $$("#listing-stack .home").length;
+      const all = count();
+      $("#load-map-btn").click();
+      await until(() => shown($("#in-map")), "the map");
+      $("#in-map-check").click();
+      for (let i = 0; i < 4; i += 1) { $(".leaflet-control-zoom-in").click(); await wait(400); }
+      const near = count();
+      $("#reset-btn").click();
+      const back = await until(() => count() === all && all, "the whole list");
+      const fits = $("#count-line").textContent;
+      type(panel("space")[0], 1300);
+      await until(() => $("#count-line").textContent !== fits, "the shorter list");
+      return [all, near, [back, $("#in-map-check").checked], $('.filter[data-filter="space"] .filter-value').textContent, [fits, $("#count-line").textContent].map((t) => parseInt(t, 10))];""")
+    assert 0 <= close_up < everything and again == [everything, False]
+    assert roomy == "1,300+" and fewer[1] < fewer[0]

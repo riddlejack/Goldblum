@@ -55,7 +55,10 @@
 
   async function getJson(url, options) {
     const response = await fetch(url, { signal: AbortSignal.timeout(45000), ...options });
-    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+    if (!response.ok) {
+      const why = await response.json().then((body) => body.error, () => "");
+      throw Object.assign(new Error(`HTTP ${response.status}`), { status: why === "daily-limit" ? why : response.status });
+    }
     return response.json();
   }
 
@@ -467,6 +470,7 @@
 
   function failure(error) {
     if (error.status === "limit") return "That's enough lookups for one day from this browser. The timetable service is run by volunteers, so please come back tomorrow.";
+    if (error.status === "daily-limit") return "This map has used up its free timetable lookups for today, for everyone. The example cities still work, and so do Bike and Walk. Try again tomorrow.";
     if (error.status === 429 || error.status >= 500) return "The timetable service is busy. Everything already on the map still works; try again in a minute.";
     if (!navigator.onLine) return "You're offline. Everything already on the map still works.";
     return "No answer from the timetable service. Everything already on the map still works; try again in a minute.";

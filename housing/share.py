@@ -40,7 +40,7 @@ def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate
             continue
         band = limit_band(worst, limit) or "under"
         limit_words = f", limit {limit:g}" if band != "under" else ""
-        trips.append(f'<span data-band="{band}">{escape(name)} {"about " if approximate else ""}<b>{shown_minutes(worst, limit)} min</b>{limit_words}</span>')
+        trips.append(f'<span data-band="{band}">{escape(name)} {"about " if approximate or person.get("rough") else ""}<b>{shown_minutes(worst, limit)} min</b>{limit_words}</span>')
         slow = person.get("bad_day_leg_minutes")
         if slow is not None and limit is not None and worst <= limit < round(slow):  # a trip that only sometimes breaks the limit
             bad.append(f"{escape(name)} {round(slow)}")
