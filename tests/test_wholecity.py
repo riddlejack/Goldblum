@@ -1,6 +1,13 @@
+import contextlib
+import io
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 from housing import wholecity
+from housing.cli import main, state
+from housing.store import Store
 
 SQUARE = [[[-88.0, 41.0], [-87.0, 41.0], [-87.0, 42.0], [-88.0, 42.0], [-88.0, 41.0]],
           [[-87.6, 41.4], [-87.4, 41.4], [-87.4, 41.6], [-87.6, 41.6], [-87.6, 41.4]]]
@@ -29,6 +36,15 @@ class SnapshotTests(unittest.TestCase):
         rows = [row(1, "domu-chicago-il"), row(2, "affordablehousing-chicago-il"), row(3, "affordablehousing-chicago-il", unit="9", address="40 Elm St #9, Chicago, IL 60601")]
         homes, summary = wholecity.snapshot(rows, "Chicago, IL", SQUARE)
         self.assertEqual((len(homes), summary["unique"], summary["maybe_old"], summary["by_site"]["AffordableHousing.com"]), (2, 1, 1, {"homes": 2, "only_here": 1}))
+
+    def test_the_command_leaves_a_search_the_app_can_open(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(wholecity, "collect_city", lambda store, city: store.import_rows([row(1, "domu-chicago-il")]) and {}), \
+                mock.patch.object(wholecity, "city_limits", lambda *_: SQUARE), contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(main(["--workspace", folder, "city", "Chicago, IL"]), 0)
+            seen = state(Store(Path(folder)))
+            self.assertEqual((seen["config"]["city"], len(seen["listings"]), seen["listings"][0]["search"]["eligible"]), ("Chicago, IL", 1, True))
+            self.assertEqual(main(["--workspace", folder, "city", "Austin, TX"]), 1)
+        self.assertIn("1 different listings in Chicago, IL", said.getvalue())
 
 
 if __name__ == "__main__":

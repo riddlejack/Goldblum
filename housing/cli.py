@@ -610,9 +610,23 @@ def find_command(args) -> int:
     return 0
 
 
+def _city_store(args) -> Store:
+    """The workspace for reading a whole city. A new one is set to that city with every filter open, so the app shows it all."""
+    store = Store(args.workspace.expanduser().resolve())
+    fresh = not (store.workspace / "config.json").exists()
+    city = "" if fresh else load_config(store.workspace).get("city") or ""
+    if city and city.strip().lower() != args.city.strip().lower():
+        raise ValueError(f'This search is for {city}. Keep the two apart: goldblum --workspace another-folder {args.command} "{args.city}"')
+    if fresh:
+        save_config(store.workspace, default_config(args.city))
+    if not city:
+        setup(store, args.city, {})
+    return store
+
+
 def city_command(args) -> int:
     from .wholecity import city_limits, collect_city, snapshot
-    store = Store(args.workspace.expanduser().resolve())
+    store = _city_store(args)
     progress = collect_city(store, args.city)
     homes, summary = snapshot(store.listings(ad_pages=False), args.city, city_limits(args.city, store.workspace))
     summary["sites"] = {key: {k: v for k, v in entry.items() if k != "left"} | {"unread_pages": len(entry.get("left") or [])} for key, entry in progress.items()}
@@ -620,13 +634,14 @@ def city_command(args) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "listings.json").write_text(json.dumps(homes), encoding="utf-8")
     (folder / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"{summary['unique']:,} different homes in {args.city}, from {summary['raw_rows']:,} listings. Saved in {folder}")
+    print(f"{summary['unique']:,} different listings in {args.city}, from {summary['raw_rows']:,} ads. The facts are in {folder}\n"
+          "Run goldblum to open and filter them.")
     return 0 if homes else 1
 
 
 def window_command(args) -> int:
     from . import chrome
-    store = Store(args.workspace.expanduser().resolve())
+    store = _city_store(args)
     print("Opening a separate Chrome window with none of your accounts in it. If a site asks whether you are human, answer it there.\n"
           "Closing the window stops the search.", flush=True)
     window = chrome.Window(store.workspace / "chrome")
