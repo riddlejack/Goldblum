@@ -12,7 +12,7 @@ Goldblum keeps all listing observations in an append-only SQLite store (`.goldbl
 | Canada | Craigslist, Kijiji |
 | Elsewhere | Craigslist, where it has an area within 100 km |
 
-Realtor.com joins the US and Canadian list when its optional extra is installed (`uv sync --extra collect`). Chicago also has a hand-made list of local managers.
+Realtor.com joins the US and Canadian list when its optional extra is installed (`uv sync --extra collect`). A city can also have a shared list of local property managers in [housing/cities/managers](../housing/cities/managers), one per line. [How to add one](../README.md#add-your-city). `goldblum sources test` opens every link in those lists and says which are broken, empty or in another city. Chicago has an older list of its own.
 
 ## Supported HTTP adapters
 **City portals**
@@ -30,7 +30,7 @@ Realtor.com joins the US and Canadian list when its optional extra is installed 
 - **`json`** — normalized JSON apartment feeds
 - **`homeharvest`** — optional Realtor.com rental adapter
 
-Apartment List, Rentable and AffordableHousing.com give street addresses without coordinates, so their addresses are sent to the free US Census geocoder in one batch. Addresses it cannot match stay unplaced; `goldblum geocode-listings` can try them again.
+Apartment List, Rentable, AffordableHousing.com and US property managers give street addresses without coordinates, so their addresses are sent to the free US Census geocoder in one batch. Addresses it cannot match stay unplaced; `goldblum geocode-listings` can try them again.
 
 ## Prices that are not open to everybody
 - **Income limits and waiting lists.** Homes marked Income Restricted or Waiting List on AffordableHousing.com are tagged, and so is any US home whose street address is in [HUD's low-income housing tax credit list](https://www.huduser.gov/portal/datasets/lihtc/property.html), since many ads never say so. HUD is asked for the area around the city, never for an address. The list is a guide: ask the building for its limit. `goldblum find --income-restricted include|flag|exclude` (saved as `search.income_restricted`) ranks these homes with the rest, after the rest with a warning (the default), or leaves them out.

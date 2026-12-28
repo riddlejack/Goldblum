@@ -11,6 +11,7 @@ from typing import Mapping
 
 from .cities_meta import resolve_city_meta
 from .collectors import SUPPORTED_ADAPTERS
+from .managers import local_managers
 from .portals import automatic_sources, browser_pages
 
 
@@ -104,6 +105,8 @@ def _load(city: str) -> dict:
         document = _generic_catalog(city)
     if not isinstance(document, dict) or not isinstance(document.get("sources"), list):
         raise ValueError(f"Invalid source catalog for {city!r}")
+    known = {source.get("url") for source in document["sources"]} | {source.get("id") for source in document["sources"]}
+    document["sources"][:0] = [source for source in local_managers(city) if not {source["url"], source["id"]} & known]
     # A hand-written city catalog adds to the automatic portals and wins on a shared id or adapter.
     listed = {source.get("id") for source in document["sources"]} | {
         source.get("adapter") for source in document["sources"] if source.get("enabled")

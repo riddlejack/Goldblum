@@ -68,6 +68,13 @@
   /* The raw answer is several megabytes, mostly stops that a neighbouring stop already beats. Drop those: a stop is
    * kept only if walking to it is the quickest way to stand there. `slack` also drops stops that save less than that
    * many minutes. Rows are [lat, lon, minutes, name, isRail]. */
+  /* How many places about 100 m apart are within half an hour. Where a city's own buses are missing, coaches and a line
+   * or two still leave a few (Columbus 4, Milwaukee 15, against 244 in Nashville), and drawing those looks like an answer. */
+  function placesInReach(answer) {
+    const near = ((answer && answer.all) || []).filter((item) => item.duration <= 30 && item.place && Number.isFinite(item.place.lat));
+    return new Set(near.map((item) => `${item.place.lat.toFixed(3)},${item.place.lon.toFixed(3)}`)).size;
+  }
+
   function stopsFromOneToAll(answer, slack) {
     const spare = slack || 0;
     const rows = [];
@@ -376,7 +383,7 @@
 
   const api = {
     WALK_M_PER_MIN, WALK_LIMIT_MIN, STOP_EXTRA_MIN, BIKE_M_PER_MIN, BIKE_DETOUR,
-    metres, arrivalTime, oneToAllUrl, stopsFromOneToAll, stopName, minutesAt, fits, makeGrid, minutesField, combine,
+    metres, arrivalTime, oneToAllUrl, placesInReach, stopsFromOneToAll, stopName, minutesAt, fits, makeGrid, minutesField, combine,
     nameAt, bestAreas, closestMiss,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

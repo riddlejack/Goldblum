@@ -20,10 +20,10 @@ from housing import find
 from housing.cli import seed_demo, state
 from housing.collectors import PARSABLE_ADAPTERS
 from housing.config import default_config, save_config
-from housing.ranking import WEIGHT_PRESETS, score_all
+from housing.ranking import WEIGHT_PRESETS, score_all, shown_minutes
 from housing.routing import rank_listings
 from housing.server import Handler
-from housing.picks import read_message, save_picks
+from housing.picks import code_of, read_message, save_picks
 from housing.share import render_share_html
 from housing.store import Store
 
@@ -156,6 +156,7 @@ def test_a_running_search_shows_matched_workplaces_and_can_be_stopped(app, monke
             time.sleep(0.01)
 
     monkeypatch.setattr(find, "gather", gather)
+    monkeypatch.setattr(find, "has_timetable", lambda *_: True)
     post(url + "/api/find", {"city": "Austin, TX", "beds": 2, "people": 2, "work": ["Alex: 500 W 2nd St, 40 min, transit or bike"]})
     status = until(url, lambda s: s["stage"] == "collect")
     assert status["workplaces"] == [{"name": "Alex", "place": "500 W 2nd St", "matched": "500 W 2nd St, AUSTIN, TX", "lat": 30.26, "lon": -97.75, "cap": 40, "modes": ["transit", "bike", "walk"]}]
@@ -244,3 +245,98 @@ def test_the_first_form_asks_for_an_optional_move_in_date():
     html = (ROOT / "housing/web/index.html").read_text(encoding="utf-8")
     form = html[html.index('id="start-form"'):html.index("</form>", html.index('id="start-form"'))]
     assert 'id="start-move-in" type="date">' in form and "Move in by (optional)" in form
+
+
+def card(page, name):
+    return page[page.index(f'data-name="{name}"'):].split("</article>")[0]
+
+
+def test_the_shared_page_says_which_apartments_miss_a_limit_and_by_how_much(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    current = state(store)
+    args = current["listings"], current["config"], current["rankings"]
+    page = render_share_html(*args)
+    assert '<p class="over">$222 each over the rent limit</p>' in card(page, "New-Build 3BR")
+    assert '<p class="over">$27 each over the rent limit</p>' in card(page, "Vintage Classic Six")
+    assert 'data-band="over"' in card(page, "Greystone Floor-Through") and 'class="over"' not in card(page, "Skyline 3BR")
+    by_id = {str(item["listing_id"]): item for item in current["scored"]}
+    # Every card on the page that breaks a limit says so in red, and the line at the top counts them.
+    missing = [part for part in page.split('<article class="card"')[1:] if 'class="over"' in part or 'data-band="over"' in part]
+    assert missing and f"{len(missing)} miss a limit, marked in red." in page
+    assert any(not item["eligible"] for item in by_id.values())
+    # The other limits are said in words too.
+    search = {"max_rent": None, "min_rent": 6000, "min_bedrooms": 4, "min_bathrooms": 2.5, "min_sqft": 1600, "pets_required": True, "parking_required": True, "move_in_date": "2020-01-01"}
+    strict = render_share_html(args[0], {**args[1], "search": {**args[1]["search"], **search}}, args[2], picks={"Priya": [row["id"] for row in args[0]]})
+    for words in ("each under the lowest rent asked for", "3 bed, 4 asked for", "2 bath, 2.5 asked for", "sq ft smaller than asked for", "No parking", "No pets", "Not free until"):
+        assert words in strict, words
+
+
+def test_the_shared_page_lists_apartments_inside_every_limit_before_near_misses(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    for row in state(store)["listings"]:
+        store.update_pipeline(row["id"], stage="found")
+        store.annotate(row["id"], "none", "")
+    current = state(store)
+    page = render_share_html(current["listings"], current["config"], current["rankings"])
+    missed = ['class="over"' in part or 'data-band="over"' in part for part in page.split('<article class="card"')[1:]]
+    assert True in missed and missed == sorted(missed)
+
+
+def test_a_saved_apartment_is_always_on_the_shared_page(tmp_path):
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    config = json.loads(json.dumps(state(store)["config"]))
+    for person in config["people"]:  # Every commute is now far past its limit, and every rent far above it.
+        person["max_minutes"] = 5
+    config["search"].update(max_rent=500, budget_per_person=None)
+    save_config(store.workspace, config)
+    for row in state(store)["listings"]:
+        store.update_pipeline(row["id"], stage="found")
+        store.annotate(row["id"], "none", "")
+    current = state(store)
+    low = [item["listing_id"] for item in current["scored"] if item["tier"] == "ruled_out" and item["group_lead"] == item["listing_id"]]
+    assert len(low) > 3
+    draw = lambda **more: render_share_html(state(store)["listings"], state(store)["config"], state(store)["rankings"], **more)  # noqa: E731
+    codes = [f'data-code="{code_of(ident)}"' for ident in low]
+    assert not any(code in draw() for code in codes)
+    for ident in low[:3]:
+        store.annotate(ident, "shortlist", "")
+    store.update_pipeline(low[0], live_status="unavailable")
+    page = draw(max_items=1)  # The cut to a short list never takes a saved one either.
+    cards = {code: next(part for part in page.split('<article class="card"')[1:] if code in part) for code in codes[:3]}
+    assert all('class="over"' in part and 'data-band="over"' in part and "over the rent limit" in part for part in cards.values())
+    assert "The ad is gone" in cards[codes[0]] and "The ad is gone" not in cards[codes[1]]
+    store.annotate(low[1], "rejected", "")  # Taken off by hand, so it goes.
+    assert codes[1] not in draw()
+
+
+def test_a_trip_just_past_its_limit_is_rounded_up_on_every_page(tmp_path):
+    assert [shown_minutes(30.2, 30), shown_minutes(30.04, 30), shown_minutes(30.0, 30), shown_minutes(29.6, 30), shown_minutes(30.2)] == [31, 31, 30, 30, 30]
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    value = json.loads(json.dumps(state(store)))
+    ranking = value["rankings"][0]
+    person = ranking["people"][0]
+    person.update(worst_leg_minutes=30.04, max_minutes=30, over_cap=True, status="over", complete=True)
+    ranking.update(over_cap_count=1, over_cap_people=[person["person_id"]], complete=True)
+    value["scored"] = score_all(value["listings"], value["config"], value["rankings"])
+    row = next(r for r in find.home_rows(value) if r["id"] == ranking["listing_id"])
+    assert row["commutes"][0]["minutes"] == 31 and any("(31 min)" in text for text in row["warnings"])
+    store.annotate(ranking["listing_id"], "shortlist", "")
+    page = render_share_html(state(store)["listings"], value["config"], value["rankings"])
+    assert "<b>31 min</b>, limit 30" in page and "<b>30 min</b>, limit 30" not in page
+
+
+def test_the_shared_page_carries_the_senders_date_in_the_evening(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    class Evening(datetime):
+        @classmethod
+        def now(cls, tz=None):  # 9 pm in Chicago on the 27th, which is already the 28th in UTC
+            here = datetime(2026, 12, 27, 21, 0, tzinfo=timezone(timedelta(hours=-6)))
+            return here.astimezone(tz) if tz else here.replace(tzinfo=None)
+
+    monkeypatch.setattr("housing.share.datetime", Evening)
+    assert "Updated December 27" in render_share_html([], {"city": "Chicago"}, [])

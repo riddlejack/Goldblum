@@ -104,6 +104,12 @@ test("one-to-all answers shrink without changing the answer", () => {
   const stops = R.stopsFromOneToAll({ all });
   assert.deepEqual(stops.map((s) => [s[2], s[3], s[4]]), [[5, "Main St", 1], [20, "Hill/Oak", 0]]);
   assert.deepEqual(R.stopsFromOneToAll({}), []);
+  const at = (n, duration) => ({ place: { lat: 43.04 + n / 500, lon: -87.91 }, duration });
+  const row = (count, duration) => Array.from({ length: count }, (_, n) => at(n, duration));
+  // Milwaukee: 15 places in half an hour, some with a stop on each side of the street, and the far ends of its coach lines
+  assert.equal(R.placesInReach({ all: [...row(15, 20), ...row(15, 21), ...row(200, 70)] }), 15);
+  assert.equal(R.placesInReach({ all: row(244, 25) }), 244);
+  assert.equal(R.placesInReach({}), 0);
 });
 
 test("arrival is 9:00 local on an ordinary weekday soon", () => {

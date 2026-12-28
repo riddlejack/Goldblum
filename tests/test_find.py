@@ -57,6 +57,7 @@ def world(monkeypatch):
     monkeypatch.setattr("housing.collectors.collect_source", collect_source)
     monkeypatch.setattr("housing.geocode.geocode_any", geocode_any)
     monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
+    monkeypatch.setattr(find, "has_timetable", lambda config, spots: told.get("timetable", True))
 
     def compute(listings, config, output, **_):
         listings = list(listings)
@@ -125,13 +126,160 @@ def test_running_again_keeps_the_search_and_times_only_new_homes(tmp_path, world
     assert person["max_minutes"] == 40 and person["destinations"][0]["lat"] == 30.26 and person["modes"] == ["transit", "walk"]
 
 
-def test_a_failed_router_or_unknown_workplace_leaves_a_usable_shortlist(tmp_path, world, monkeypatch):
+def test_a_failed_router_leaves_a_usable_shortlist(tmp_path, world, monkeypatch):
     monkeypatch.setattr(routing, "compute_routes", lambda *a, **k: (_ for _ in ()).throw(routing.RoutingError("router down")))
-    result = find.run_find(Store(tmp_path), {**ASK, "work": ASK["work"] + ["Sam: Nowhere Ltd, 20 min", "Kim: Springfield Plant"]})
+    result = find.run_find(Store(tmp_path), ASK)
     assert result["counts"]["homes"] == 3 and len(result["top"]) == 3
     assert any("router down" in p for p in result["problems"])
-    assert [w["matched"] is not None for w in result["workplaces"]] == [True, False, False]
-    assert "far from Austin" in result["workplaces"][2]["error"]
+
+
+def test_a_workplace_that_cannot_be_placed_stops_the_search_before_any_site_is_read(tmp_path, world, monkeypatch):
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    with pytest.raises(find.NeedsAnswer) as asked:
+        find.run_find(Store(tmp_path), {**ASK, "work": ASK["work"] + ["Sam: Nowhere Ltd, 20 min", "Kim: Springfield Plant"]})
+    said = str(asked.value)
+    assert '"Nowhere Ltd" was not found' in said and "far from Austin" in said and "SPRINGFIELD, IL" in said and "No rental site has been read yet" in said
+    saved = load_config(tmp_path)
+    assert [p["name"] for p in saved["people"]] == ["Alex"]  # What was found is kept, and the form shows the rest as typed, with why.
+    assert [(p["name"], p["place"]) for p in saved["not_placed"]] == [("Sam", "Nowhere Ltd"), ("Kim", "Springfield Plant")]
+    assert "far from Austin" in saved["not_placed"][1]["why"]
+
+
+COLUMBUS = {"city": "Columbus, OH", "center": [39.9612, -82.9988], "currency": "USD"}
+STATEHOUSE_COURT = {"address": "1 STATEHOUSE CT, DAYTON, OH, 45459", "lat": 39.64, "lon": -84.05}
+STATEHOUSE = {"address": "Ohio Statehouse, 1, South High Street, Columbus, Franklin County, Ohio, 43215, United States", "lat": 39.9613, "lon": -82.9988}
+
+
+@pytest.fixture
+def maps(monkeypatch):
+    """Two address services: the Census, which knows only streets, and OpenStreetMap."""
+    known = {"census": [], "nominatim": [], "asked": []}
+
+    def geocode_any(query, cache, *, provider="auto", **_):
+        known["asked"].append(provider)
+        found = known["nominatim"] if provider == "nominatim" else known["census"] or known["nominatim"]
+        return {"matches": found, "provider": provider}
+
+    monkeypatch.setattr("housing.geocode.geocode_any", geocode_any)
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
+    return known
+
+
+def test_a_building_is_looked_up_by_name_and_not_as_a_street(tmp_path, maps):
+    maps.update(census=[STATEHOUSE_COURT], nominatim=[STATEHOUSE])
+    spot = find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
+    assert (spot["lat"], spot["lon"]) == (39.9613, -82.9988) and set(maps["asked"]) == {"nominatim"}
+    maps["census"] = [{"address": "1 S HIGH ST, COLUMBUS, OH, 43215", "lat": 39.96, "lon": -83.0}]
+    assert find.locate("1 South High St", Store(tmp_path), COLUMBUS)["lat"] == 39.96
+    assert maps["asked"][-1] == "auto"
+
+
+def test_a_match_in_another_town_is_asked_about_unless_the_town_was_typed(tmp_path, maps):
+    maps["nominatim"] = [STATEHOUSE_COURT]
+    with pytest.raises(ValueError, match=r"only matched somewhere far from Columbus, OH: 1 STATEHOUSE CT, DAYTON, OH, 45459, about 6\d miles away. If that is the place, add its town"):
+        find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
+    assert find.locate("1 Statehouse Court, Dayton", Store(tmp_path), COLUMBUS)["lat"] == 39.64
+
+
+def test_a_city_with_no_bus_times_is_said_before_any_site_is_read(tmp_path, world, monkeypatch):
+    world["timetable"] = False
+    store, collect = Store(tmp_path), find.cli.collect
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    with pytest.raises(find.NeedsAnswer, match="no bus or train times for Austin, TX.*can't time the trip for Alex. Choose bike, walk or drive"):
+        find.run_find(store, ASK)
+    assert load_config(tmp_path)["no_timetable"] is True
+    prepared = find.run_find(store, ASK, prepare=True)
+    assert any("no bus or train times" in p for p in prepared["problems"])
+    # Someone who also cycles can still be timed, so the search goes on and says what it left out.
+    monkeypatch.setattr(find.cli, "collect", collect)
+    result = find.run_find(store, {**ASK, "work": ["Alex: 500 W 2nd St, 35 min, transit or bike"]})
+    assert result["counts"]["passing"] and any("timed without them" in p for p in result["problems"])
+    world["timetable"] = True
+    find.run_find(store, ASK)
+    assert "no_timetable" not in load_config(tmp_path)
+
+
+def test_one_long_distance_coach_stop_is_not_a_bus_network(monkeypatch):
+    stops, asked = [], []
+
+    def answer(url):
+        asked.append(url)
+        return {"all": [{"place": {"lat": 40 + n / 500, "lon": -83}, "duration": 10} for n in range(stops[len(asked) - 1])]}
+
+    monkeypatch.setattr(reach, "_get", answer)
+    here = {**default_config("Columbus, OH"), "center": [39.96, -83.0]}
+    stops[:] = [1, 2]
+    assert reach.has_timetable(here, [(39.99, -83.01), (39.96, -83.0)]) is False and len(asked) == 2
+    stops[:], asked[:] = [15], []  # Milwaukee, whose own buses are missing from the planner
+    assert reach.has_timetable(here, [(43.04, -87.91)]) is False
+    stops[:], asked[:] = [200], []
+    assert reach.has_timetable(here, [(39.99, -83.01), (39.96, -83.0)]) is True and len(asked) == 1  # Volunteers run it, so ask once.
+    monkeypatch.setattr(reach, "_get", lambda url: (_ for _ in ()).throw(RuntimeError("busy")))
+    assert reach.has_timetable(here, [(39.99, -83.01)]) is None
+
+
+VARSITY = {"address": "Statehouse Varsity, 1500, North Pearl Street, University District, Columbus, Franklin County, Ohio, 43201, United States", "lat": 39.9936, "lon": -83.0045}
+PLANNER = [{"name": "Statehouse Parking", "lat": 39.9611, "lon": -83.0002}, {"name": "Statehouse Varsity", "lat": 39.9936, "lon": -83.0045},
+           {"name": "Ohio Statehouse", "lat": 39.9617, "lon": -82.9995, "areas": [{"name": "Columbus", "default": True}]}]
+
+
+def test_a_similar_name_in_the_right_city_gives_way_to_the_exact_one(tmp_path, maps, monkeypatch):
+    maps["nominatim"] = [VARSITY]
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: PLANNER)
+    spot = find.locate("Ohio Statehouse", Store(tmp_path), COLUMBUS)
+    assert (spot["lat"], spot["lon"], spot["matched"]) == (39.9617, -82.9995, "Ohio Statehouse")
+
+
+def test_a_place_with_no_exact_match_is_asked_about_and_the_answer_is_kept(tmp_path, world, monkeypatch):
+    near = {**VARSITY, "address": VARSITY["address"].replace("Columbus", "Austin").replace("Ohio", "Texas").replace("Franklin", "Travis"), "lat": 30.28, "lon": -97.74}
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: {"matches": [near], "provider": "test"})
+    collect = find.cli.collect
+    monkeypatch.setattr(find.cli, "collect", lambda *a, **k: pytest.fail("a rental site was read"))
+    store, label = Store(tmp_path), "Statehouse Varsity, 1500 North Pearl Street, University District, Austin, Texas"
+    with pytest.raises(find.NeedsAnswer, match=f'"Ohio Statehouse" has no exact match near Austin, TX. Did you mean "{label}"[?]'):
+        find.run_find(store, {**ASK, "work": ["Alex: Ohio Statehouse, 35 min, transit"]})
+    assert load_config(tmp_path)["not_placed"][0]["maybe"] == [{"matched": label, "lat": 30.28, "lon": -97.74}]
+    # Given back as written, it is that spot, with no second lookup, now and when the form is sent again.
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda place, *a, **k: pytest.fail("looked up again") if "Pearl" in place else {"matches": []})
+    monkeypatch.setattr(find.cli, "collect", collect)
+    for _ in range(2):
+        placed, = find.run_find(store, {**ASK, "work": [f"Alex: {label}, 35 min, transit"]})["workplaces"]
+        assert (placed["matched"], placed["lat"]) == (label, 30.28)
+
+
+def test_a_name_that_several_places_share_is_asked_about(tmp_path, maps):
+    shops = [{"address": f"Whole Foods Market, {number}, {road}, Columbus, Franklin County, Ohio, United States", "lat": lat, "lon": -83.0}
+             for number, road, lat in ((1555, "West Lane Avenue", 40.0), (3670, "West Dublin-Granville Road", 40.1))]
+    maps["nominatim"] = shops
+    with pytest.raises(find.UnsurePlace, match="is more than one place near Columbus, OH") as asked:
+        find.locate("Whole Foods Market", Store(tmp_path), COLUMBUS)
+    assert [spot["lat"] for spot in asked.value.maybe] == [40.0, 40.1]
+    assert find.locate("Whole Foods Market, 1555 W Lane Ave", Store(tmp_path), COLUMBUS)["lat"] == 40.0
+
+
+@pytest.mark.parametrize("place, address, same", [
+    ("Ohio Statehouse", STATEHOUSE["address"], True),
+    ("Ohio Statehouse Columbus OH", STATEHOUSE["address"], True),
+    ("Ohio Statehouse", VARSITY["address"], False),
+    ("Ohio Statehouse", "Statehouse Parking, Columbus", False),
+    ("Ohio State University", "The Ohio State University, 281, West Lane Avenue, Columbus, Ohio", True),
+    ("St. Ann's Hospital", "Saint Anns Hospital, 500, South Cleveland Avenue, Columbus, Ohio", True),
+    ("University of Columbus", "University, Columbus, Ohio", False),
+    ("Nationwide", "Nationwide Children's Hospital, Columbus, Ohio", False),
+    ("Willis Tower, 233 South Wacker Drive", "Willis Tower, 233, South Wacker Drive, Loop, Chicago, Illinois", True),
+    ("Willis Tower, 100 Main St", "Willis Tower, 233, South Wacker Drive, Loop, Chicago, Illinois", False),
+    ("500 West Second Street Suite 1200, Columbus, OH 43215", "500 W 2ND ST, COLUMBUS, OH, 43215", True),
+    ("500 W 2nd St", "Some Company, 500, West 2nd Street, Columbus, Ohio", True),
+    ("500 W 2nd St", "510 W 2ND ST, COLUMBUS, OH, 43215", False),
+    ("100 High St N", "100 S HIGH ST, COLUMBUS, OH, 43215", False),
+    ("500 W 2nd St", "West 2nd Street, Columbus, Ohio", False),
+    ("High St & Broad St", "S HIGH ST & E BROAD ST, COLUMBUS, OH, 43215", True),
+    ("Johnson and Johnson", "Johnson Street, Columbus, Ohio", False),
+    ("Friedrichstraße 43, Berlin", "43, Friedrichstraße, Mitte, Berlin, 10117, Deutschland", True),
+    ("Łódź Café", "Łódź Cafe, 3, Piotrkowska, Łódź", True),
+])
+def test_only_the_whole_name_or_the_whole_address_is_an_exact_match(place, address, same):
+    assert find.is_the_place(place, address, "Columbus, OH") is same
 
 
 @pytest.mark.parametrize("address,known", [
@@ -456,8 +604,10 @@ def test_only_people_whose_workplace_was_found_share_the_rent(tmp_path, world, m
 
     monkeypatch.setattr(find, "locate", locate)
     find.run_find(store, {"city": "Austin, TX", "beds": 1, "budget": 1500, "work": ["Alex: 500 W 2nd St, 35 min, transit"]})
-    result = find.run_find(store, {"work": ["Kim: Nowhere Plaza, 30 min, transit"]})
-    assert result["search"]["residents"] == 1 and result["search"]["max_rent"] == 1500 and "not counted" in " ".join(result["problems"])
+    with pytest.raises(find.NeedsAnswer):
+        find.run_find(store, {"work": ["Kim: Nowhere Plaza, 30 min, transit"]})
+    search = load_config(tmp_path)["search"]
+    assert search["residents"] == 1 and search["max_rent"] == 1500
     assert find.run_find(store, {})["search"]["max_rent"] == 1500
 
 
@@ -527,7 +677,7 @@ def test_prepare_saves_the_search_and_reads_no_rental_site(tmp_path, world, monk
     saved = load_config(tmp_path)
     assert saved["filled_by_agent"] is True and saved["search"]["max_rent"] == 3300
     # Someone whose place was not found stays on the form with what was typed
-    assert saved["not_placed"] == [{"name": "Sam", "place": "Nowhere Hall", "minutes": 25, "modes": ["bike"]}]
+    assert saved["not_placed"] == [{"name": "Sam", "place": "Nowhere Hall", "minutes": 25, "modes": ["bike"], "why": "not found"}]
 
 
 def test_the_plug_in_and_the_package_carry_one_version():

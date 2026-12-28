@@ -25,6 +25,7 @@ TIMEOUT_SECONDS = 60
 MAX_RESPONSE_BYTES = 40 * 1024 * 1024
 MAX_MANY = 120  # Transitous accepts at most 128 points in one one-to-many request.
 GRID_SIDE = 22
+FEW_STOPS = 30  # Milwaukee, whose own buses are missing, still reaches 15 in half an hour by other lines. Nashville reaches 244.
 # Straight-line reach in km/h, generous so the grid covers everywhere the person could get to.
 SPEEDS = {"walk": 4.5, "bike": 15.0, "drive": 50.0}
 PROFILES = {"walk": "WALK", "bike": "BIKE", "drive": "CAR"}
@@ -135,6 +136,20 @@ def _grid(base: str, lat: float, lon: float, mode: str, limit: int) -> tuple[lis
     return thin(reached), round(spacing)
 
 
+def has_timetable(config: dict, spots) -> bool | None:
+    """Whether the router knows any local bus or train here: one request, or one more where a workplace has none nearby.
+
+    None means it could not be asked. Long-distance coaches and a line or two leave a few stops, which is not a way to commute.
+    """
+    arrive = datetime.fromisoformat(f"{commute_date(config)}T09:00:00").replace(tzinfo=ZoneInfo(config.get("timezone") or "UTC"))
+    try:
+        base = _api_base(config)
+        return any(len(_transit(base, round(lat, 4), round(lon, 4), arrive.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), 30)) > FEW_STOPS
+                   for lat, lon in spots)
+    except (RuntimeError, ValueError):
+        return None
+
+
 def _write(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = path.with_suffix(".tmp")
@@ -187,4 +202,4 @@ def reach(workspace: Path, config: dict) -> dict:
     return {"people": people}
 
 
-__all__ = ["commute_date", "reach", "thin"]
+__all__ = ["commute_date", "has_timetable", "reach", "thin"]

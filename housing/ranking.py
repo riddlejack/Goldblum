@@ -51,6 +51,11 @@ def limit_band(value: float | None, limit: float | None) -> str | None:
     return "under"
 
 
+def shown_minutes(value: float, limit: float | None = None) -> int:
+    """Whole minutes to show. A trip past its limit rounds up, so 30.2 with a limit of 30 never reads as 30."""
+    return math.ceil(value) if limit_band(value, limit) == "over" else round(value)
+
+
 def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
     return max(low, min(high, value))
 
@@ -300,9 +305,9 @@ def score_listing(
                 reasons.append(f"Within commute cap ({round(cstats['worst_leg'])} min worst leg)")
         else:
             names = {str(p.get("id")): str(p.get("name") or p.get("id")) for p in people}
-            legs = {p["person_id"]: p["worst_leg"] for p in cstats["people"]}
+            legs = {str(p.get("person_id")): (_number(p.get("worst_leg_minutes")), _number(p.get("max_minutes"))) for p in commute_rank["people"]}
             over = ", ".join(
-                f"{names.get(str(pid), pid)} ({round(legs.get(str(pid), cstats['worst_leg']))} min)"
+                f"{names.get(str(pid), pid)} ({shown_minutes(*legs[str(pid)])} min)"
                 for pid in cstats["over_cap_people"]
             )
             warnings.append(f"Over commute cap for {over}")

@@ -134,11 +134,13 @@
     if (value >= limit * (1 - TIGHT_SHARE)) return "tight";
     return "under";
   }
+  // A trip past its limit rounds up, so 30.2 with a limit of 30 never reads as 30
+  const shownMinutes = (value, limit) => (capBand(value, limit) === "over" ? Math.ceil(value) : Math.round(value));
 
+  // Each person's share of the most the place may cost, which is the figure that rules apartments out
   function budgetEach() {
     const search = state.config.search || {};
-    const res = residentsCount();
-    return num(search.budget_per_person) ?? (num(search.max_rent) !== null ? num(search.max_rent) / res : null);
+    return num(search.max_rent) !== null ? num(search.max_rent) / residentsCount() : num(search.budget_per_person);
   }
 
   function setNotice(msg, tone) {
@@ -215,7 +217,7 @@
     }
     if (commute && commute.over_cap_count > 0) {
       const names = personNames();
-      const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${Math.round(p.worst_leg_minutes)} min)`);
+      const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${shownMinutes(p.worst_leg_minutes, num(p.max_minutes))} min)`);
       warnings.push(`Over the cap for ${over.join(", ")}`);
     } else if (commute && (commute.no_trip_people || []).length) {
       const names = personNames();
@@ -277,7 +279,7 @@
         const same = Object.entries(state.weightPresets).find(([, w]) => Object.keys(w).every((k) => Number(w[k]) === Number(liveWeights[k])));
         activePreset = same ? same[0] : "custom";
       }
-      if (!compareIds.length && state.listings.length) compareIds = computeHomes().filter(isSaved).slice(0, 4).map((x) => x.listing.id);
+      syncCompare();
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
       cityEl.replaceChildren();
@@ -289,8 +291,8 @@
       renderCompare();
       renderSaved();
       if (!opts.preserveForms) {
-        renderBriefForm();
-        renderHouseholdForm();
+        renderBriefForm({ afresh: opts.afresh });
+        if (!opts.keepHousehold) renderHouseholdForm(); // roommates added there and not saved yet stay
       }
       renderSourcesPanel();
       if (activeTab === "homes") ensureMap();
@@ -300,7 +302,35 @@
     }
   }
 
-  function switchTab(tab) {
+  // Compare follows the saved apartments: a new one joins while there is room, and one that is put away leaves.
+  // One that was unticked stays out, here and after a reload.
+  let compareSeen = null; // every saved apartment that has already had its chance to join
+  function syncCompare() {
+    if (!state.listings.length) return;
+    if (!compareSeen) {
+      let kept = {};
+      try { kept = (!demo && JSON.parse(remembers("goldblum-compare"))) || {}; } catch (_) { /* written by hand or cut short */ }
+      compareSeen = new Set(kept.seen || []);
+      compareIds = kept.ids || [];
+    }
+    const saved = computeHomes().filter(isSaved).map((x) => x.listing.id);
+    compareIds = compareIds.filter((id) => saved.includes(id));
+    saved.forEach((id) => { if (!compareSeen.has(id) && compareIds.length < 4) compareIds.push(id); });
+    compareSeen = new Set(saved);
+    keepCompare();
+  }
+  function keepCompare() {
+    if (!demo) remembers("goldblum-compare", JSON.stringify({ ids: compareIds, seen: [...(compareSeen || [])] }));
+  }
+
+  // Tabs and an open apartment are steps the browser's Back button can undo
+  function visitStep(step, how) {
+    const now = history.state || {};
+    if (now.tab === step.tab && (now.id || null) === (step.id || null)) return;
+    history[how](step, "", `#${step.tab}`);
+  }
+
+  function switchTab(tab, { step = "pushState" } = {}) {
     activeTab = tab;
     closePop();
     document.body.dataset.tab = tab;
@@ -310,11 +340,19 @@
       b.setAttribute("aria-selected", String(on));
     });
     $$(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== tab; });
-    if (location.hash.slice(1) !== tab) history.replaceState(null, "", `#${tab}`);
+    if (step) visitStep({ tab, id: tab === "homes" ? selectedId : null }, step);
     window.scrollTo(0, 0);
     if (tab === "homes") ensureMap();
     if (tab === "compare") renderCompare();
     if (tab === "saved") renderSaved();
+  }
+
+  function goBack({ state: step }) {
+    const tab = (step && step.tab) || TABS[location.hash.slice(1)] || "homes";
+    const id = (step && step.id) || null;
+    closePop();
+    if (tab !== activeTab) switchTab(tab, { step: null });
+    if (tab === "homes" && id !== selectedId) { if (id) showDetail(id); else hideDetail(); }
   }
 
   function renderSourceSelect() {
@@ -370,6 +408,7 @@
 
   const atLeast = (v) => (num(v) ? `${v}+` : "Any");
 
+  const rentUpsideDown = () => num(limits().min_rent) !== null && num(limits().max_rent) !== null && limits().min_rent > limits().max_rent;
   function rentRange() {
     const share = view.each ? residentsCount() : 1;
     const part = (v) => (num(v) === null ? null : Math.round(v / share));
@@ -384,21 +423,36 @@
 
   function limitsChanged() {
     rowLimit = PAGE;
+    syncForms();
     rerank();
     saveSoon();
   }
 
   let saving = 0;
+  let unsaved = false; // the notice on show is about limits that did not save
   function saveSoon() {
     clearTimeout(saving);
     saving = setTimeout(saveLimits, 500);
   }
+  const limitsToSave = () => ({ ...state.config, people: people().map((p) => ({ ...p, max_minutes: capOverrides[p.id] ?? p.max_minutes ?? null })) });
   async function saveLimits() {
     clearTimeout(saving);
     saving = 0;
     try {
-      await post("/api/config", { ...state.config, people: people().map((p) => ({ ...p, max_minutes: capOverrides[p.id] ?? p.max_minutes ?? null })) });
-    } catch (err) { setNotice(`Your limits are not saved yet: ${err.message}`, "warning"); }
+      await post("/api/config", limitsToSave());
+      if (unsaved) setNotice("");
+      unsaved = false;
+    } catch (err) {
+      setNotice(`Your limits are not saved yet: ${err.message}`, "warning");
+      unsaved = true;
+    }
+  }
+  // Closing or reloading the page right after a change still saves it
+  function saveOnLeaving() {
+    if (!saving || demo) return;
+    clearTimeout(saving);
+    saving = 0;
+    fetch("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(limitsToSave()), keepalive: true });
   }
 
   const snapshot = () => JSON.stringify([limits(), people().map((p) => [p.id, capOf(p)])]);
@@ -512,7 +566,7 @@
       const note = el("p", "sec-note");
       const say = () => {
         const max = num(limits().max_rent);
-        note.textContent = (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees and spreads out any free months.";
+        note.textContent = rentUpsideDown() ? "The lowest is above the highest, so nothing can fit." : (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees and spreads out any free months.";
       };
       row.append(
         moneyField("At least", range.min, "No minimum", (v) => { changeLimits({ min_rent: v === null ? null : v * share }); say(); }),
@@ -703,7 +757,7 @@
       if (field === "sqft") return [`Only ${Math.round(l.sqft).toLocaleString()} sq ft`];
       if (field === "available_date") return [`Not free until ${fmtDate(l.available_date)}`];
       if (field === "commute") {
-        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.max(1, Math.round(p.worst_leg_minutes - p.max_minutes))} min over`);
+        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
         return [...over, ...(item.commute.no_trip_people || []).map((id) => `No trip found for ${names.get(String(id)) || id}`)];
       }
       return [{ pets: "No pets", parking: "No parking", income_restricted: "Has income limits" }[field] || field];
@@ -894,6 +948,14 @@
       button("Clear them", "btn-ink", () => { $("#search-input").value = ""; view.source = ""; view.known = false; renderHomes(); });
       return;
     }
+    if (rentUpsideDown()) {
+      const each = residentsCount() > 1 ? " each" : "";
+      const share = (v) => fmtMoney(v / residentsCount());
+      $("#empty-title").textContent = "Your lowest rent is above your highest";
+      msg.textContent = `You asked for at least ${share(limits().min_rent)}${each} and at most ${share(limits().max_rent)}${each}, so nothing can fit.`;
+      button("Drop the lowest rent", "btn-ink", () => changeLimits({ min_rent: null }));
+      return;
+    }
     const near = missed.find((x) => x.excluded.length === 1) || missed[0];
     $("#empty-title").textContent = "Loosen one limit";
     msg.textContent = `The closest is ${nameOf(near)}: ${missesOf(near).join(", ")}.`;
@@ -935,7 +997,7 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${Math.round(worst)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
+      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
       box.append(trip);
     });
     return box;
@@ -1038,8 +1100,14 @@
   // ------------------------------------------------------------------ Homes: one home in full, over the map
   let selectedId = null;
   function openDetail(id) {
+    // From one apartment to the next is one step, so Back goes to the list and not through each of them
+    if (selectedId && activeTab === "homes") visitStep({ tab: "homes", id, over: (history.state || {}).over }, "replaceState");
+    else visitStep({ tab: "homes", id, over: activeTab }, "pushState");
+    showDetail(id);
+  }
+  function showDetail(id) {
     selectedId = id;
-    if (activeTab !== "homes") switchTab("homes");
+    if (activeTab !== "homes") switchTab("homes", { step: null });
     markSelected();
     renderDetail(true);
     updateMapMarkers();
@@ -1048,6 +1116,11 @@
     at.focus({ preventScroll: true });
   }
   function closeDetail() {
+    if ((history.state || {}).over === "homes") { history.back(); return; } // the list is the step before
+    visitStep({ tab: "homes", id: null }, "replaceState");
+    hideDetail();
+  }
+  function hideDetail() {
     const was = selectedId;
     selectedId = null;
     markSelected();
@@ -1109,7 +1182,7 @@
       const body = el("tbody");
       item.commute.people.forEach((p) => {
         const d = (p.destinations || [])[0] || {};
-        const min = (v) => (num(v) === null ? "—" : `${Math.round(v)}`);
+        const min = (v) => (num(v) === null ? "—" : `${shownMinutes(num(v), num(p.max_minutes))}`);
         const tr = el("tr");
         const who = el("td");
         who.append(el("b", "", names.get(String(p.person_id)) || p.person_id), el("span", "cell-sub", p.best_mode ? `by ${{ transit: "bus or train", drive: "car" }[p.best_mode] || p.best_mode}` : p.status === "no_trip" ? "no trip found" : "not timed"));
@@ -1565,7 +1638,7 @@
           const pr = legs[idx];
           if (!pr) return lines("Not computed", null, "cell-quiet");
           const d = (pr.destinations || [])[0] || {};
-          const worst = Math.round(num(pr.worst_leg_minutes));
+          const worst = shownMinutes(num(pr.worst_leg_minutes), cap);
           const band = capBand(num(pr.worst_leg_minutes), cap);
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
@@ -1610,6 +1683,7 @@
   ];
   const STAGE_CHOICES = [["verified", "Not contacted yet"], ["contacted", "Contacted"], ["replied", "They replied"], ["tour_booked", "Tour booked"], ["toured", "Toured"], ["applied", "Applied"], ["signed", "Signed"], ["dropped", "Not for us"]];
   let editing = null;
+  const drafts = new Map(); // notes typed and not saved yet, which the page must not lose when it redraws
 
   async function updateHome(id, changes) {
     try {
@@ -1651,6 +1725,7 @@
       if (!box.checked) compareIds = compareIds.filter((id) => id !== l.id);
       else if (compareIds.length < 4) compareIds.push(l.id);
       else { box.checked = false; setNotice("You can compare four apartments at once. Untick one first.", "warning"); window.scrollTo(0, 0); }
+      keepCompare();
     });
     cmp.append(box, el("span", "", "Compare"));
     status.append(cmp);
@@ -1665,7 +1740,11 @@
     if (note) line("Note", note);
     const edit = el("button", "text-btn is-link", editing === item.listing_id ? "Cancel" : say.childNodes.length ? "Edit notes" : "Add a tour time or note");
     edit.type = "button";
-    edit.addEventListener("click", () => { editing = editing === item.listing_id ? null : item.listing_id; renderSaved(); });
+    edit.addEventListener("click", () => {
+      if (editing === item.listing_id) drafts.delete(editing);
+      editing = editing === item.listing_id ? null : item.listing_id;
+      renderSaved();
+    });
     foot.append(say, edit);
     row.append(foot);
     if (editing === item.listing_id) row.append(notesForm(item, pipe, note));
@@ -1674,10 +1753,12 @@
 
   function notesForm(item, pipe, note) {
     const form = el("form", "saved-form");
+    const draft = drafts.get(item.listing_id) || {};
     const field = (label, value, attrs) => {
       const wrap = el("label", "field");
       const input = document.createElement("input");
-      Object.assign(input, attrs, { value: value || "" });
+      Object.assign(input, attrs, { value: draft[label] ?? value ?? "" });
+      input.addEventListener("input", () => { draft[label] = input.value; drafts.set(item.listing_id, draft); });
       wrap.append(el("span", "", label), input);
       form.append(wrap);
       return input;
@@ -1692,6 +1773,7 @@
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       editing = null;
+      drafts.delete(item.listing_id);
       updateHome(item.listing_id, { tour_time: tour.value || null, follow_up_due: due.value || null, next_action: next.value, note: own.value });
     });
     return form;
@@ -1755,20 +1837,43 @@
   }
 
   // ------------------------------------------------------------------ Brief, Household & Sources Tab
-  function renderBriefForm() {
+  // Each box follows the search it was filled from. One that someone has typed in keeps what they typed until its own limit changes.
+  function fill(id, value) {
+    const input = $(id);
+    const now = String(value ?? "");
+    if (input.dataset.from === now) return;
+    input.dataset.from = now;
+    if (input.type === "checkbox") input.checked = value === true; else input.value = now;
+  }
+
+  function renderBriefForm({ afresh = false } = {}) {
+    if (afresh) $$("#setup-form [data-from]").forEach((input) => { delete input.dataset.from; });
     const s = state.config.search || {};
-    $("#setup-city").value = state.config.city || "";
-    $("#setup-residents").value = String(residentsCount());
-    $("#setup-currency").value = currencyCode();
-    $("#setup-timezone").value = state.config.timezone || "UTC";
-    $("#setup-budget").value = num(s.budget_per_person) ?? "";
-    $("#setup-max-rent").value = num(s.max_rent) ?? "";
-    $("#setup-bedrooms").value = num(s.min_bedrooms) ?? "";
-    $("#setup-bathrooms").value = num(s.min_bathrooms) ?? "";
-    $("#setup-sqft").value = num(s.min_sqft) ?? "";
-    $("#setup-move-in").value = s.move_in_date || "";
-    $("#setup-pets").checked = s.pets_required === true;
-    $("#setup-parking").checked = s.parking_required === true;
+    fill("#setup-city", state.config.city);
+    fill("#setup-residents", residentsCount());
+    fill("#setup-currency", currencyCode());
+    fill("#setup-timezone", state.config.timezone || "UTC");
+    fill("#setup-budget", budgetEach() === null ? null : Math.round(budgetEach() * 100) / 100);
+    fill("#setup-max-rent", num(s.max_rent));
+    fill("#setup-bedrooms", num(s.min_bedrooms));
+    fill("#setup-bathrooms", num(s.min_bathrooms));
+    fill("#setup-sqft", num(s.min_sqft));
+    fill("#setup-move-in", s.move_in_date);
+    fill("#setup-pets", s.pets_required === true);
+    fill("#setup-parking", s.parking_required === true);
+  }
+
+  // A limit changed in the bar at the top is changed in the setup forms too, or saving them would put the old one back
+  let formCaps = {};
+  function syncForms() {
+    renderBriefForm();
+    let moved = false;
+    people().forEach((p) => {
+      const mine = draftPeople.find((d) => d.id === p.id);
+      if (mine && formCaps[p.id] !== capOf(p) && capOverrides[p.id] !== undefined) { mine.max_minutes = capOf(p); moved = true; }
+      formCaps[p.id] = capOf(p);
+    });
+    if (moved) renderPeopleEditor();
   }
 
   function renderHouseholdForm() {
@@ -1782,6 +1887,7 @@
     $("#route-date-input").value = r.date || "";
     $("#routing-json").value = JSON.stringify(r, null, 2);
     draftPeople = JSON.parse(JSON.stringify(state.config.people || []));
+    formCaps = Object.fromEntries(people().map((p) => [p.id, capOf(p)]));
     renderPeopleEditor();
   }
 
@@ -1843,22 +1949,30 @@
         daysF.append(daysI);
 
         const geoBtn = el("button", "btn btn-quiet btn-sm", "Lookup"); geoBtn.type = "button";
-        geoBtn.title = "Geocode destination address via US Census / OpenStreetMap Nominatim";
+        geoBtn.title = "Find this place on the map";
+        const maybe = el("div", "p-lost p-maybe");
+        const settle = (spot, via) => {
+          d.lat = Number(spot.lat.toFixed(5));
+          d.lon = Number(spot.lon.toFixed(5));
+          latI.value = String(d.lat); lonI.value = String(d.lon);
+          d.matched_address = spot.address;
+          maybe.replaceChildren();
+          matched.textContent = `Matched to ${spot.address}`;
+          setNotice(`Located via ${via}: ${spot.address}`);
+        };
         geoBtn.addEventListener("click", async () => {
           const query = dni.value.trim();
           if (!query) return;
           geoBtn.disabled = true; geoBtn.textContent = "…";
+          // The old spot goes first, so an unanswered question can't be saved as the new place in the old one's position
+          d.lat = d.lon = null; latI.value = lonI.value = "";
+          delete d.matched_address;
+          matched.textContent = "";
+          maybe.replaceChildren();
           try {
             const res = await api("/api/geocode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: query }) });
-            if (res.matches && res.matches.length) {
-              d.lat = Number(res.matches[0].lat.toFixed(5));
-              d.lon = Number(res.matches[0].lon.toFixed(5));
-              latI.value = String(d.lat); lonI.value = String(d.lon);
-              d.matched_address = res.matches[0].address;
-              setNotice(`Located via ${res.provider}: ${res.matches[0].address}`);
-            } else {
-              setNotice("No address match found. Try adding city/country.", "warning");
-            }
+            if (res.matches.length) settle(res.matches[0], res.provider);
+            else maybe.append(...placeChoices(res.maybe, (spot) => { dni.value = d.name = spot.matched; settle({ ...spot, address: spot.matched }, "your choice"); }));
           } catch (err) {
             setNotice(err.message, "error");
           } finally {
@@ -1867,8 +1981,8 @@
         });
 
         dr.append(dn, latF, lonF, daysF, geoBtn);
-        box.append(dr);
-        if (d.matched_address) box.append(el("p", "matched-note", `Matched to ${d.matched_address}`));
+        const matched = el("p", "matched-note", d.matched_address ? `Matched to ${d.matched_address}` : "");
+        box.append(dr, maybe, matched);
       });
       list.append(box);
     });
@@ -1928,6 +2042,16 @@
   let startSkipped = false;
   const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
 
+  // The closest places to one that has no exact match, as buttons
+  function placeChoices(spots, pick) {
+    return [el("p", "", "The map isn’t sure about this place. Is it one of these? If not, type the full street address."), ...spots.map((spot) => {
+      const choice = el("button", "btn btn-sm btn-quiet", spot.matched);
+      choice.type = "button";
+      choice.addEventListener("click", () => pick(spot));
+      return choice;
+    })];
+  }
+
   function addStartPerson(person = {}) {
     const row = el("div", "start-person");
     const field = (label, cls, attrs, value) => {
@@ -1950,7 +2074,18 @@
     drop.type = "button";
     drop.addEventListener("click", () => { row.remove(); if (!$("#start-people").children.length) addStartPerson(); countStart(); });
     row.append(wrap, drop);
-    if (person.lost) row.append(el("p", "p-lost", "Couldn’t find this place on the map. Try the full street address."));
+    if (person.lost && (person.maybe || []).length) {
+      const ask = el("div", "p-lost p-maybe");
+      ask.append(...placeChoices(person.maybe, (spot) => { row.querySelector(".p-place input").value = spot.matched; ask.remove(); }));
+      row.append(ask);
+    } else if (person.lost) row.append(el("p", "p-lost", person.why || "Couldn’t find this place on the map. Try the full street address."));
+    if (state.config.no_timetable) {
+      const none = el("p", "p-lost", `Goldblum has no bus or train times for ${cityName() || "this city"} yet, so pick bike, walk or drive.`);
+      const check = () => { none.hidden = select.value !== "transit"; };
+      select.addEventListener("change", check);
+      check();
+      row.append(none);
+    }
     $("#start-people").append(row);
     countStart();
   }
@@ -1965,26 +2100,28 @@
 
   const howOf = (modes) => (modes.includes("transit") ? (modes.includes("bike") ? "transit or bike" : "transit") : ["bike", "drive", "walk"].find((m) => modes.includes(m)));
   const cityName = () => String(state.config.city || "").replace(/\s*\(.*\)\s*$/, "");
-  function openStart() {
+  function openStart({ asked } = {}) {
     const search = state.config.search || {};
     const people = state.config.people || [];
-    if (!$("#start-people").children.length || people.length || state.config.filled_by_agent) {
+    if (!$("#start-people").children.length || people.length || state.config.filled_by_agent || (state.config.not_placed || []).length) {
       $("#start-city").value = (demo ? cityName() : state.config.city) || $("#start-city").value;
       [["#start-beds", search.min_bedrooms], ["#start-baths", search.min_bathrooms], ["#start-budget", search.budget_per_person]].forEach(([id, v]) => { if (num(v) !== null) $(id).value = v; });
       if (search.move_in_date) $("#start-move-in").value = search.move_in_date;
       $("#start-people").replaceChildren();
-      const rows = people.map((p) => {
+      const lost = new Set((state.config.not_placed || []).map((p) => String(p.name || "").toLowerCase()));
+      const rows = people.filter((p) => !lost.has(String(p.name || p.id).toLowerCase())).map((p) => {
         const how = howOf(p.modes || []);
         return { name: p.name || p.id, place: ((p.destinations || [])[0] || {}).name, minutes: p.max_minutes, how };
       });
-      (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true }));
+      (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true, why: p.why, maybe: p.maybe }));
       (state.config.at_home || []).forEach((name) => rows.push({ name }));
       const count = Math.max(1, rows.length ? num(search.residents) || 0 : 0, rows.length);
       while (rows.length < count) rows.push({});
       rows.forEach(addStartPerson);
     }
     countStart();
-    $("#start-agent").hidden = !state.config.filled_by_agent;
+    $("#start-agent").hidden = asked !== true && !state.config.filled_by_agent;
+    $("#start-agent").textContent = asked === true ? "Goldblum stopped before reading any rental site. Fix what’s marked below, then press Find apartments." : "This is what you told your agent. Check it and change anything, then press Find apartments.";
     // Named before the first read, since the choice of sites is the reader's
     const sites = demo ? [] : (state.config.sources || []).filter((s) => s.enabled).map((s) => String(s.name || s.id).split(` ${cityName().split(",")[0]}`)[0]);
     $("#start-sites").hidden = !sites.length;
@@ -2079,6 +2216,11 @@
     $("#run-close").hidden = false;
     $("#top-refresh-btn").disabled = false;
     await loadState({ keepWeights: !first, searched: true });
+    if (status.needs_answer) { // the form says what is missing beside each person, so the box above it would only repeat that
+      $("#run").hidden = true;
+      openStart({ asked: true });
+      return;
+    }
     if (status.error && !state.listings.length) openStart();
     else if (first) switchTab("homes");
     $("#run-steps").open = Boolean(status.error);
@@ -2142,6 +2284,8 @@
 
   // ------------------------------------------------------------------ Event Bindings
   function bindEvents() {
+    window.addEventListener("popstate", goBack);
+    window.addEventListener("pagehide", saveOnLeaving);
     $$(".tab-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
     $$("[data-tab-link]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); switchTab(b.dataset.tabLink); }));
 
@@ -2192,9 +2336,10 @@
 
     $("#compare-fill-btn").addEventListener("click", () => {
       compareIds = computeHomes().filter(isSaved).slice(0, 4).map((x) => x.listing.id);
+      keepCompare();
       renderCompare();
     });
-    $("#compare-clear-btn").addEventListener("click", () => { compareIds = []; renderCompare(); });
+    $("#compare-clear-btn").addEventListener("click", () => { compareIds = []; keepCompare(); renderCompare(); });
     $("#share-btn").addEventListener("click", () => {
       const open = $("#share-box").hidden;
       $("#share-box").hidden = !open;
@@ -2205,7 +2350,7 @@
       const say = $("#picks-say");
       try {
         const { saved } = await post("/api/picks", { message: $("#picks-text").value });
-        await loadState();
+        await loadState({ preserveForms: true, keepWeights: true });
         $("#picks-text").value = "";
         say.textContent = saved.map((p) => `Added ${p.likes} from ${p.name}${p.not_found ? `. ${plural(p.not_found, "pick")} no longer on your list` : ""}`).join(". ") + ".";
       } catch (err) { say.textContent = err.message; }
@@ -2252,9 +2397,16 @@
     $("#run-more").addEventListener("click", () => openRun(!$("#run").classList.contains("is-open")));
     $("#run-close").addEventListener("click", () => { $("#run").hidden = true; });
 
+    // The share and the total are one limit said two ways, so changing either changes the other
+    const each = () => num($("#setup-budget").value);
+    const ways = () => Math.max(1, num($("#setup-residents").value) || 1);
+    ["#setup-residents", "#setup-budget"].forEach((id) => $(id).addEventListener("input", () => { $("#setup-max-rent").value = each() === null ? "" : Math.round(each() * ways()); }));
+    $("#setup-max-rent").addEventListener("input", () => { const total = num($("#setup-max-rent").value); $("#setup-budget").value = total === null ? "" : Math.round(total / ways() * 100) / 100; });
+
     $("#setup-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const st = $("#setup-status");
+      if (saving) await saveLimits();
       const residents = num($("#setup-residents").value) || 1;
       const budget = num($("#setup-budget").value);
       const maxRent = num($("#setup-max-rent").value) ?? (budget !== null ? residents * budget : null);
@@ -2268,6 +2420,7 @@
             currency: $("#setup-currency").value.trim() || null,
             include_sources: true,
             search: {
+              ...limits(), // the ones this form doesn't show, such as a lowest rent
               residents,
               budget_per_person: budget,
               max_rent: maxRent,
@@ -2282,7 +2435,7 @@
         });
         st.textContent = `Saved (${res.config.timezone}, ${res.config.currency}). Press Refresh to look for apartments with it.`;
         st.dataset.tone = "success";
-        await loadState({ keepWeights: true });
+        await loadState({ keepWeights: true, afresh: true, keepHousehold: true });
       } catch (err) { st.textContent = err.message; st.dataset.tone = "error"; }
     });
 
@@ -2305,6 +2458,7 @@
     $("#config-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const st = $("#config-status");
+      if (saving) await saveLimits();
       try {
         let routing = JSON.parse($("#routing-json").value || "{}");
         routing.engine = $("#route-engine-select").value;
@@ -2312,9 +2466,16 @@
         routing.return_time = $("#route-return-input").value || "17:30";
         if ($("#route-date-input").value) routing.date = $("#route-date-input").value;
         if (routing.engine === "motis") routing.motis_url = $("#motis-url-input").value.trim();
-        const cfg = { ...state.config, routing, people: draftPeople };
+        const search = { ...limits() };
+        const sharing = draftPeople.length + (state.config.at_home || []).length;
+        const grown = sharing > residentsCount();
+        if (grown) { // a new roommate pays a share too: the share stays, and the total grows
+          const share = budgetEach();
+          Object.assign(search, { residents: sharing, budget_per_person: share, max_rent: share === null ? null : share * sharing });
+        }
+        const cfg = { ...state.config, search, routing, people: draftPeople };
         await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
-        st.textContent = "Household & routing saved.";
+        st.textContent = `Household & routing saved.${grown ? ` The rent is now split ${sharing} ways${search.max_rent ? `, up to ${fmtMoney(search.max_rent)} in all` : ""}.` : ""}`;
         st.dataset.tone = "success";
         await loadState({ keepWeights: true });
       } catch (err) { st.textContent = err.message; st.dataset.tone = "error"; }
@@ -2327,7 +2488,7 @@
       try {
         const res = await api("/api/routes", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         setNotice(`Computed ${res.summary.available_roundtrips} round-trip commute(s) via ${res.engine.name}.`);
-        await loadState({ keepWeights: true });
+        await loadState({ preserveForms: true, keepWeights: true });
       } catch (err) { setNotice(err.message, "error"); }
       finally { btn.disabled = false; btn.textContent = "Compute routes"; }
     });
@@ -2374,7 +2535,7 @@
 
   bindEvents();
   const TABS = { map: "homes", shortlist: "homes", pipeline: "saved", homes: "homes", saved: "saved", compare: "compare", brief: "brief" }; // old links still land
-  switchTab(TABS[location.hash.slice(1)] || "homes");
+  switchTab(TABS[location.hash.slice(1)] || "homes", { step: "replaceState" });
   loadState().then(async () => {
     if (demo) return;
     try {

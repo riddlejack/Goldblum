@@ -27,6 +27,7 @@ h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; font-siz
 .where, .meta { color: var(--ink-3); }
 .facts { color: var(--ink-2); }
 .warn { color: var(--tight); }
+.over { font-weight: 600; color: var(--over); }
 .trips { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 5px; color: var(--ink-2); }
 .trips span { white-space: nowrap; }
 .trips b { color: var(--ink); }
