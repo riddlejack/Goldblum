@@ -19,7 +19,7 @@ REPO = "https://github.com/riddlejack/Goldblum"
 DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every apartment here is invented, the photos are <a href="photos/CREDITS.txt">stock pictures</a> of other buildings, and nothing you change is saved.
       <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
 SNAPSHOT = SITE / "snapshot.json.gz"  # one city's real listings on one day, made by site/make_snapshot.py
-SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes:,} different listings from {sites} sites, not a live search, so some are gone by now. Each one links to its own ad. The people are made up, and nothing you change is saved.
+SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes} different listings from {sites} sites, not a live search, so some are gone by now.{repeats} Each one links to its own ad. The people are made up, and nothing you change is saved.
       <a href="{repo}#readme">Install Goldblum</a> for today's listings in your city.</p></aside>"""
 PHOTOS = {  # Stock pictures, credited in demo/photos/CREDITS.txt. The rest say "No photo", as some real ads do.
     "example-manager:south-loop-4b": "brandon-griggs-wR11KBaB86U", "example-managebuilding:chinatown-4n": "krzysztof-hepner-978RAXoXnH4",
@@ -104,7 +104,10 @@ def build_demo(out: Path, snapshot: Path | None = None) -> None:
             one_row_each(current, saved["homes"])
             day = datetime.fromisoformat(max(home["last_seen"] for home in saved["homes"]))
             sites = {link["source"] for home in saved["homes"] for link in home["links"]}
-            bar = SNAPSHOT_BAR.format(city=saved["config"]["city"].split(",")[0], day=f"{day:%B} {day.day}, {day.year}", homes=saved["summary"]["unique"], sites=len(sites), repo=REPO)
+            estimate = saved["summary"].get("estimate")
+            homes = f"about {estimate:,}" if estimate else f"{saved['summary']['unique']:,}"
+            repeats = f" It shows {len(saved['homes']):,} rows, because some repeats are still in it." if estimate else ""
+            bar = SNAPSHOT_BAR.format(city=saved["config"]["city"].split(",")[0], day=f"{day:%B} {day.day}, {day.year}", homes=homes, repeats=repeats, sites=len(sites), repo=REPO)
         table = export_csv(store.listings())
     page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
     current["routes"].pop("results")

@@ -128,3 +128,7 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     assert odd["price_flag"]["short"] == "Check this: $1,200 here, $2,500 on Domu"
     assert all(ranking["complete"] for ranking in state["rankings"])
     assert "<b>Chicago, December 28, 2026.</b> A saved copy of 3 different listings from 2 sites" in (out / "index.html").read_text(encoding="utf-8")
+    load("make_snapshot").make(tmp_path, tmp_path / "city.json.gz", timed, estimate=2)
+    load("build").build_demo(out, tmp_path / "city.json.gz")
+    page = (out / "index.html").read_text(encoding="utf-8")
+    assert "A saved copy of about 2 different listings from 2 sites" in page and "It shows 3 rows, because some repeats are still in it." in page

@@ -1,8 +1,9 @@
-"""Turn what `goldblum city` saved into the demo's data: python site/make_snapshot.py FOLDER_WITH_LISTINGS_JSON
+"""Turn what `goldblum city` saved into the demo's data: python site/make_snapshot.py FOLDER_WITH_LISTINGS_JSON [ESTIMATE]
 
 Adds the example people from housing/examples and times their commutes with Transitous, then writes site/snapshot.json.gz.
 It holds facts and links only: no ad text, photos or contact details. Homes found only on a site that leaves old ads up
 are left out, and so are single rooms. Apartments inside the example limits get exact commutes, and the rest a rough figure the app shows as "about".
+ESTIMATE is how many different listings there are once repeats found by hand are taken off, such as 28000. The demo then says "about 28,000".
 """
 
 import gzip
@@ -26,13 +27,14 @@ def commutes(store) -> dict:
     return routes
 
 
-def make(folder: Path, out: Path, timed=commutes) -> dict:
+def make(folder: Path, out: Path, timed=commutes, estimate: int | None = None) -> dict:
     from build import open_snapshot
     from housing.store import Store
     from housing.adverts import ROOM_TAG
     from housing.wholecity import often_old
     homes = [home for home in json.loads((folder / "listings.json").read_text(encoding="utf-8")) if not often_old(home) and ROOM_TAG not in home["flags"]]
     summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
+    summary["estimate"] = estimate
     config = json.loads((SITE.parent / "housing/examples/household.json").read_text(encoding="utf-8"))
     config["city"] = summary["city"]
     config["search"]["min_sqft"] = None  # Only about a quarter of real ads give a size, so asking for one would hide most of them.
@@ -47,7 +49,7 @@ def make(folder: Path, out: Path, timed=commutes) -> dict:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
-    done = make(Path(sys.argv[1]), SITE / "snapshot.json.gz")
+    done = make(Path(sys.argv[1]), SITE / "snapshot.json.gz", estimate=int(sys.argv[2]) if len(sys.argv) == 3 else None)
     print(f"Saved {len(done['homes']):,} homes and {len(done['routes'].get('results') or []):,} trips. Look at it with: python site/build.py --serve")
