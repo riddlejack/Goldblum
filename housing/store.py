@@ -302,7 +302,10 @@ class Store:
         rows = tidy([json.loads(row[0]) for row in rows])
         if not ad_pages:
             return rows
-        rows = self._add_ad_pages(rows)
+        return self._mark_bed_prices(self._add_ad_pages(rows))
+
+    @staticmethod
+    def _mark_bed_prices(rows):
         cheap = priced_by_bed(rows)
         for row in rows:
             if row["id"] in cheap:
@@ -462,7 +465,7 @@ class Store:
                 "previous_rent": previous.get("rent") if previous else None,
             }
             result.append(row)
-        return self._add_ad_pages(result)
+        return self._mark_bed_prices(self._add_ad_pages(result))
 
     def record_run(self, source, result):
         with self.connect() as db:

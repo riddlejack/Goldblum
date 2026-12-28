@@ -89,7 +89,9 @@ def test_a_big_apartment_far_cheaper_than_small_ones_in_its_building_may_be_pric
     def tagged(name, *rows):
         store = Store(tmp_path / name)
         store.import_rows([listing(str(n), **{**building, **row}) for n, row in enumerate(rows)])
-        return [row["source_id"] for row in store.listings() if "Price may be per bed" in row["amenities"]]
+        found, shown = ([row["source_id"] for row in rows if "Price may be per bed" in row["amenities"]] for rows in (store.listings(), store.review_listings()))
+        assert sorted(found) == sorted(shown)  # The app reads the second one.
+        return found
 
     three, one = {"bedrooms": 3.0, "rent": 5299.0}, {"bedrooms": 1.0, "rent": 2100.0}
     four = {"bedrooms": 4.0, "rent": 1452.0, "grain": "floorplan"}
