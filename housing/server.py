@@ -38,7 +38,7 @@ class FindJob:
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "workplaces": [], "needs_answer": False, "started_at": None, "finished_at": None}
+                        "workplaces": [], "needs_answer": False, "changes": 0, "started_at": None, "finished_at": None}
         self._stop = threading.Event()
 
     def status(self) -> dict:
@@ -73,6 +73,9 @@ class FindJob:
 
         def report(stage, status, message):
             self._progress(stage, status, message)
+            if stage in ("collect", "locate"):  # Another site has answered, so the page can show what is saved so far.
+                with self._guard:
+                    self._status["changes"] += 1
             if stage == "workplaces" and status in ("done", "warning"):  # Shown while the rest runs, so a wrong match is caught early.
                 people = load_config(store.workspace)["people"]
                 places = [{"name": p.get("name") or p["id"], "place": d.get("name"), "matched": d.get("matched_address"),
@@ -81,7 +84,7 @@ class FindJob:
                     self._status["workplaces"] = places
 
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False,
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0,
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 
@@ -247,7 +250,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send(200, self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"}))
                 return
-            if not self.lock.acquire(blocking=False):
+            if not self.lock.acquire(timeout=0.5):  # The last write answers a moment before it lets go.
                 self.send(409, {"error": "Another write or route calculation is running"})
                 return
             handed_over = False

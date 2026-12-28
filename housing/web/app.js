@@ -880,7 +880,8 @@
     const missed = shown.filter((x) => !x.eligible);
     if (!sort) missed.sort((a, b) => gapOf(a) - gapOf(b) || b.score - a.score);
 
-    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits` : "No apartment fits all your limits";
+    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits`
+      : runActive && untimed.length ? `${plural(untimed.length, "apartment")} so far, commutes still to come` : runActive ? "Nothing that fits so far" : "No apartment fits all your limits";
     const wider = isWider();
     renderPool(scored);
     const early = ((state.status && state.status.stopped_early) || []).map(sourceName);
@@ -2093,6 +2094,7 @@
 
   // ------------------------------------------------------------------ First search: one form, then live progress
   let runActive = false;
+  let firstRun = false; // nothing was saved before this search, so there is no list until a site answers
   let startSkipped = false;
   const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
 
@@ -2243,6 +2245,7 @@
 
   function watchRun(status, first) {
     runActive = true;
+    firstRun = first;
     document.body.classList.toggle("is-first-run", first);
     $("#run").hidden = false;
     $("#run-steps").open = first;
@@ -2253,8 +2256,19 @@
     $("#run-close").hidden = true;
     $("#top-refresh-btn").disabled = true;
     renderRun(status);
+    let shown = 0;
     const poll = async () => {
       try { status = await api("/api/find/status"); } catch (_) { setTimeout(poll, 3000); return; } // the program may be busy or restarting
+      if (status.running && status.changes > shown && !saving && !unsaved) { // each site's apartments join the list as it answers
+        shown = status.changes;
+        await loadState({ keepWeights: !first, preserveForms: !first });
+        if (first && state.listings.length) {
+          first = false;
+          document.body.classList.remove("is-first-run");
+          $("#run-steps").open = false;
+          switchTab("homes");
+        }
+      }
       renderRun(status);
       if (status.running) setTimeout(poll, 1000);
       else await endRun(status, first);
@@ -2263,12 +2277,13 @@
   }
 
   async function endRun(status, first) {
-    runActive = false;
+    runActive = firstRun = false;
     document.body.classList.remove("is-first-run");
     $("#run-stop").hidden = true;
     $("#run-change").hidden = Boolean(status.error && !state.listings.length);
     $("#run-close").hidden = false;
     $("#top-refresh-btn").disabled = false;
+    if (unsaved) await saveLimits(); // changed while the search was still writing
     await loadState({ keepWeights: !first, searched: true });
     if (status.needs_answer) { // the form says what is missing beside each person, so the box above it would only repeat that
       $("#run").hidden = true;
@@ -2296,7 +2311,7 @@
     line.classList.toggle("is-warn", Boolean(status.error));
     if (status.running) {
       const seconds = Math.max(0, (Date.now() - Date.parse(status.started_at)) / 1000);
-      title.textContent = state.listings.length ? "Looking for new apartments" : "Finding your apartments";
+      title.textContent = firstRun ? "Finding your apartments" : "Looking for new apartments";
       $("#run-time").textContent = clock(seconds);
       line.textContent = `${now ? `${now.label}. ${now.message}` : "Starting"}`;
     } else {

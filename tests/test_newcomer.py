@@ -7,11 +7,12 @@ from http.server import ThreadingHTTPServer
 import json
 import subprocess
 import threading
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
 from housing.cli import seed_demo, state
+from housing.config import default_config, save_config
 from housing.server import Handler
 from housing.store import Store
 from test_browser import CHROME
@@ -49,10 +50,13 @@ async function reload() { sessionStorage.memory = JSON.stringify(memory); locati
 
 
 @pytest.fixture
-def visit(tmp_path):
+def visit(tmp_path, request):
     """Open the demo in Chrome, run one script in it and return what the script returns."""
     store = Store(tmp_path / "workspace")
-    seed_demo(store)
+    if getattr(request, "param", True):
+        seed_demo(store)
+    else:
+        save_config(store.workspace, default_config("Chicago, IL"))
     answer, came = {}, threading.Event()
 
     class Visited(Handler):
@@ -100,6 +104,7 @@ def visit(tmp_path):
         assert "error" not in answer, answer["error"]
         return answer["value"]
 
+    run.url = f"http://127.0.0.1:{server.server_port}"
     yield run
     for each in (plain, server):
         each.shutdown()
@@ -378,3 +383,30 @@ def test_square_feet_and_the_map_area_narrow_the_list(visit):
       return [all, near, [back, $("#in-map-check").checked], $('.filter[data-filter="space"] .filter-value').textContent, [fits, $("#count-line").textContent].map((t) => parseInt(t, 10))];""")
     assert 0 <= close_up < everything and again == [everything, False]
     assert roomy == "1,300+" and fewer[1] < fewer[0]
+
+
+@pytest.mark.parametrize("visit", [False], indirect=True)
+def test_a_first_search_shows_each_site_as_it_answers(visit, monkeypatch):
+    from housing import find
+    row = {"source": "one", "title": "Invented flat", "address": "1 Example St, Chicago, IL", "rent": 1500, "bedrooms": 1, "bathrooms": 1}
+    seen = threading.Event()
+
+    def slow(store, ask, progress):
+        store.import_rows([{**row, "source_id": "1"}])
+        progress("collect", "running", "One: 1 apartment")
+        assert seen.wait(40)
+        store.import_rows([{**row, "source_id": "2", "address": "2 Example St, Chicago, IL"}])
+        progress("collect", "running", "Two: 1 apartment")
+        threading.Event().wait(3)
+        return {"counts": {"homes": 2, "new": 2, "passing": 2, "to_check": 0, "untimed": 0}}
+
+    monkeypatch.setattr(find, "run_find", slow)
+    urlopen(Request(visit.url + "/api/find", b"{}", {"Content-Type": "application/json"})).close()
+    monkeypatch.setattr(Store, "annotate", lambda *_: seen.set() or {})
+    assert visit("""
+      const during = [$$("#listing-stack .home").length, $("#run-title").textContent, shown($("#listing-stack"))];
+      await send("/api/annotation", { id: "any" });
+      await until(() => $$("#listing-stack .home").length === 2, "the second site");
+      const running = !$("#run").classList.contains("is-done");
+      await until(() => $("#run").classList.contains("is-done"), "the end");
+      return [...during, running, $("#run-title").textContent];""") == [1, "Finding your apartments", True, True, "Search finished"]
