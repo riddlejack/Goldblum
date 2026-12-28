@@ -134,6 +134,8 @@
     if (value >= limit * (1 - TIGHT_SHARE)) return "tight";
     return "under";
   }
+  // A trip past its limit rounds up, so 30.2 with a limit of 30 never reads as 30
+  const shownMinutes = (value, limit) => (capBand(value, limit) === "over" ? Math.ceil(value) : Math.round(value));
 
   // Each person's share of the most the place may cost, which is the figure that rules apartments out
   function budgetEach() {
@@ -215,7 +217,7 @@
     }
     if (commute && commute.over_cap_count > 0) {
       const names = personNames();
-      const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${Math.round(p.worst_leg_minutes)} min)`);
+      const over = commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} (${shownMinutes(p.worst_leg_minutes, num(p.max_minutes))} min)`);
       warnings.push(`Over the cap for ${over.join(", ")}`);
     } else if (commute && (commute.no_trip_people || []).length) {
       const names = personNames();
@@ -755,7 +757,7 @@
       if (field === "sqft") return [`Only ${Math.round(l.sqft).toLocaleString()} sq ft`];
       if (field === "available_date") return [`Not free until ${fmtDate(l.available_date)}`];
       if (field === "commute") {
-        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.max(1, Math.round(p.worst_leg_minutes - p.max_minutes))} min over`);
+        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
         return [...over, ...(item.commute.no_trip_people || []).map((id) => `No trip found for ${names.get(String(id)) || id}`)];
       }
       return [{ pets: "No pets", parking: "No parking", income_restricted: "Has income limits" }[field] || field];
@@ -995,7 +997,7 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${Math.round(worst)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
+      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
       box.append(trip);
     });
     return box;
@@ -1180,7 +1182,7 @@
       const body = el("tbody");
       item.commute.people.forEach((p) => {
         const d = (p.destinations || [])[0] || {};
-        const min = (v) => (num(v) === null ? "—" : `${Math.round(v)}`);
+        const min = (v) => (num(v) === null ? "—" : `${shownMinutes(num(v), num(p.max_minutes))}`);
         const tr = el("tr");
         const who = el("td");
         who.append(el("b", "", names.get(String(p.person_id)) || p.person_id), el("span", "cell-sub", p.best_mode ? `by ${{ transit: "bus or train", drive: "car" }[p.best_mode] || p.best_mode}` : p.status === "no_trip" ? "no trip found" : "not timed"));
@@ -1636,7 +1638,7 @@
           const pr = legs[idx];
           if (!pr) return lines("Not computed", null, "cell-quiet");
           const d = (pr.destinations || [])[0] || {};
-          const worst = Math.round(num(pr.worst_leg_minutes));
+          const worst = shownMinutes(num(pr.worst_leg_minutes), cap);
           const band = capBand(num(pr.worst_leg_minutes), cap);
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
@@ -1947,22 +1949,26 @@
         daysF.append(daysI);
 
         const geoBtn = el("button", "btn btn-quiet btn-sm", "Lookup"); geoBtn.type = "button";
-        geoBtn.title = "Geocode destination address via US Census / OpenStreetMap Nominatim";
+        geoBtn.title = "Find this place on the map";
+        const maybe = el("div", "p-lost p-maybe");
+        const settle = (spot, via) => {
+          d.lat = Number(spot.lat.toFixed(5));
+          d.lon = Number(spot.lon.toFixed(5));
+          latI.value = String(d.lat); lonI.value = String(d.lon);
+          d.matched_address = spot.address;
+          maybe.replaceChildren();
+          matched.textContent = `Matched to ${spot.address}`;
+          setNotice(`Located via ${via}: ${spot.address}`);
+        };
         geoBtn.addEventListener("click", async () => {
           const query = dni.value.trim();
           if (!query) return;
           geoBtn.disabled = true; geoBtn.textContent = "…";
+          maybe.replaceChildren();
           try {
             const res = await api("/api/geocode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: query }) });
-            if (res.matches && res.matches.length) {
-              d.lat = Number(res.matches[0].lat.toFixed(5));
-              d.lon = Number(res.matches[0].lon.toFixed(5));
-              latI.value = String(d.lat); lonI.value = String(d.lon);
-              d.matched_address = res.matches[0].address;
-              setNotice(`Located via ${res.provider}: ${res.matches[0].address}`);
-            } else {
-              setNotice("No address match found. Try adding city/country.", "warning");
-            }
+            if (res.matches.length) settle(res.matches[0], res.provider);
+            else maybe.append(...placeChoices(res.maybe, (spot) => { dni.value = d.name = spot.matched; settle({ ...spot, address: spot.matched }, "your choice"); }));
           } catch (err) {
             setNotice(err.message, "error");
           } finally {
@@ -1971,8 +1977,8 @@
         });
 
         dr.append(dn, latF, lonF, daysF, geoBtn);
-        box.append(dr);
-        if (d.matched_address) box.append(el("p", "matched-note", `Matched to ${d.matched_address}`));
+        const matched = el("p", "matched-note", d.matched_address ? `Matched to ${d.matched_address}` : "");
+        box.append(dr, maybe, matched);
       });
       list.append(box);
     });
@@ -2032,6 +2038,16 @@
   let startSkipped = false;
   const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
 
+  // The closest places to one that has no exact match, as buttons
+  function placeChoices(spots, pick) {
+    return [el("p", "", "The map isn’t sure about this place. Is it one of these? If not, type the full street address."), ...spots.map((spot) => {
+      const choice = el("button", "btn btn-sm btn-quiet", spot.matched);
+      choice.type = "button";
+      choice.addEventListener("click", () => pick(spot));
+      return choice;
+    })];
+  }
+
   function addStartPerson(person = {}) {
     const row = el("div", "start-person");
     const field = (label, cls, attrs, value) => {
@@ -2056,13 +2072,7 @@
     row.append(wrap, drop);
     if (person.lost && (person.maybe || []).length) {
       const ask = el("div", "p-lost p-maybe");
-      ask.append(el("p", "", "The map isn’t sure about this place. Is it one of these? If not, type the full street address."));
-      person.maybe.forEach((spot) => {
-        const pick = el("button", "btn btn-sm btn-quiet", spot.matched);
-        pick.type = "button";
-        pick.addEventListener("click", () => { row.querySelector(".p-place input").value = spot.matched; ask.remove(); });
-        ask.append(pick);
-      });
+      ask.append(...placeChoices(person.maybe, (spot) => { row.querySelector(".p-place input").value = spot.matched; ask.remove(); }));
       row.append(ask);
     } else if (person.lost) row.append(el("p", "p-lost", person.why || "Couldn’t find this place on the map. Try the full street address."));
     if (state.config.no_timetable) {

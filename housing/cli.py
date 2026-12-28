@@ -678,8 +678,8 @@ def main(argv=None):
     p.add_argument("--refresh", action="store_true", help="replace existing inputs and rebuild the derived graph next run")
     p = sub.add_parser("import", help="import JSON or CSV listings")
     p.add_argument("path", type=Path)
-    p = sub.add_parser("geocode", help="explicitly geocode one address (US Census + OpenStreetMap Nominatim)")
-    p.add_argument("address", help="Street address to geocode")
+    p = sub.add_parser("geocode", help="find one place the way a search does, or ask one address service with --provider")
+    p.add_argument("address", help="Street address or place name")
     p.add_argument("--provider", choices=("auto", "census", "nominatim"), default="auto")
     p = sub.add_parser("geocode-listings", help="look up missing listing coordinates worldwide")
     p.add_argument("--limit", type=int, default=25)
@@ -810,9 +810,10 @@ def main(argv=None):
             load_config(store.workspace)
             print_json(store.import_rows(read_listings(args.path)))
         elif args.command == "geocode":
+            from .find import look_up
             from .geocode import geocode_any
             cfg = load_config(store.workspace)
-            print_json(geocode_any(args.address, store.workspace / "geocodes", city=cfg.get("city", ""), currency=cfg.get("currency", "USD"), provider=args.provider))
+            print_json(look_up(args.address, store, cfg) if args.provider == "auto" else geocode_any(args.address, store.workspace / "geocodes", city=cfg.get("city", ""), currency=cfg.get("currency", "USD"), provider=args.provider))
         elif args.command == "geocode-listings":
             print_json(geocode_listings(store, args.limit, provider=args.provider))
         elif args.command == "network":

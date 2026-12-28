@@ -20,7 +20,7 @@ from housing import find
 from housing.cli import seed_demo, state
 from housing.collectors import PARSABLE_ADAPTERS
 from housing.config import default_config, save_config
-from housing.ranking import WEIGHT_PRESETS, score_all
+from housing.ranking import WEIGHT_PRESETS, score_all, shown_minutes
 from housing.routing import rank_listings
 from housing.server import Handler
 from housing.picks import code_of, read_message, save_picks
@@ -310,6 +310,23 @@ def test_a_saved_apartment_is_always_on_the_shared_page(tmp_path):
     assert "The ad is gone" in cards[codes[0]] and "The ad is gone" not in cards[codes[1]]
     store.annotate(low[1], "rejected", "")  # Taken off by hand, so it goes.
     assert codes[1] not in draw()
+
+
+def test_a_trip_just_past_its_limit_is_rounded_up_on_every_page(tmp_path):
+    assert [shown_minutes(30.2, 30), shown_minutes(30.04, 30), shown_minutes(30.0, 30), shown_minutes(29.6, 30), shown_minutes(30.2)] == [31, 31, 30, 30, 30]
+    store = Store(tmp_path / "demo")
+    seed_demo(store)
+    value = json.loads(json.dumps(state(store)))
+    ranking = value["rankings"][0]
+    person = ranking["people"][0]
+    person.update(worst_leg_minutes=30.04, max_minutes=30, over_cap=True, status="over", complete=True)
+    ranking.update(over_cap_count=1, over_cap_people=[person["person_id"]], complete=True)
+    value["scored"] = score_all(value["listings"], value["config"], value["rankings"])
+    row = next(r for r in find.home_rows(value) if r["id"] == ranking["listing_id"])
+    assert row["commutes"][0]["minutes"] == 31 and any("(31 min)" in text for text in row["warnings"])
+    store.annotate(ranking["listing_id"], "shortlist", "")
+    page = render_share_html(state(store)["listings"], value["config"], value["rankings"])
+    assert "<b>31 min</b>, limit 30" in page and "<b>30 min</b>, limit 30" not in page
 
 
 def test_the_shared_page_carries_the_senders_date_in_the_evening(tmp_path, monkeypatch):

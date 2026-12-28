@@ -14,7 +14,7 @@ from . import cli
 from .adverts import ROOM_TAG
 from .cities_meta import _US_STATES, resolve_city_meta
 from .config import default_config, load_config, save_config
-from .ranking import _fmt_money
+from .ranking import _fmt_money, shown_minutes
 from .reach import API, USER_AGENT, commute_date, has_timetable
 from .recheck import open_ads
 from .search import APPROXIMATE, LISTING_FLAGS, income_restricted, listing_flags, might_fit
@@ -243,7 +243,8 @@ def locate(place: str, store, config: dict) -> dict:
         return chosen
     city, center = config.get("city", ""), config.get("center")
     names_city = city.split(",")[0].strip().lower() in place.lower()
-    queries = [place, f"{place}, {city}"] if names_city else [f"{place}, {city}", place]
+    queries = [place] if not city else [place, f"{place}, {city}"] if names_city else [f"{place}, {city}", place]
+    near_city = f"near {city}" if city else "on the map"
     if re.match(r"^\d", place) and "," in place and names_city:
         queries = queries[:1]
     # The US Census knows streets and not buildings: asked for "Ohio Statehouse" it answers with a Statehouse Court two hours away.
@@ -299,7 +300,7 @@ def locate(place: str, store, config: dict) -> dict:
             maybe.setdefault(label, {"matched": label, "lat": match["lat"], "lon": match["lon"]})
         maybe = list(maybe.values())[:3]
         said = "is more than one place" if several else "has no exact match"
-        raise UnsurePlace(f'"{place}" {said} near {city}. Did you mean {" or ".join(chr(34) + spot["matched"] + chr(34) for spot in maybe)}? '
+        raise UnsurePlace(f'"{place}" {said} {near_city}. Did you mean {" or ".join(chr(34) + spot["matched"] + chr(34) for spot in maybe)}? '
                           f"If so, give it exactly as written here. If not: {advice[0].lower()}{advice[1:]}", maybe)
     if far:
         address, km = far
@@ -308,7 +309,20 @@ def locate(place: str, store, config: dict) -> dict:
         raise ValueError(f'"{place}" only matched somewhere far from {city}: {address}, about {away} away.{town} {advice}')
     if failure:
         raise ValueError(f'"{place}" could not be looked up ({failure}). {advice}')
-    raise ValueError(f'"{place}" was not found near {city}. {advice}')
+    raise ValueError(f'"{place}" was not found {near_city}. {advice}')
+
+
+def look_up(place: str, store, config: dict) -> dict:
+    """``locate`` for the app and the command line: the one match, or the closest places to choose from in ``maybe``."""
+    if not isinstance(place, str) or not 0 < len(place.strip()) <= 500:
+        raise ValueError("Give one place, in 500 characters or fewer")
+    if config.get("city") and not config.get("center"):  # Without it, a match in another town can't be told from one nearby.
+        config = {**config, "center": _city_facts(config["city"], store, config)[0]["center"]}
+    try:
+        spot = locate(place.strip(), store, config)
+    except UnsurePlace as exc:
+        return {"matches": [], "maybe": exc.maybe, "message": str(exc)}
+    return {"matches": [{"address": spot["matched"], "lat": spot["lat"], "lon": spot["lon"]}], "maybe": [], "provider": spot["provider"]}
 
 
 def _city_facts(city: str, store, config: dict) -> tuple[dict, str | None]:
@@ -505,7 +519,7 @@ def home_rows(value: dict) -> list[dict]:
             "rent_total": scored.get("effective_monthly_cost"),
             "bedrooms": listing.get("bedrooms"), "bathrooms": listing.get("bathrooms"),
             "commutes": [
-                {"name": names.get(p["person_id"], p["person_id"]), "minutes": round(p["worst_leg_minutes"]) if p.get("worst_leg_minutes") is not None else None,
+                {"name": names.get(p["person_id"], p["person_id"]), "minutes": shown_minutes(p["worst_leg_minutes"], p.get("max_minutes")) if p.get("worst_leg_minutes") is not None else None,
                  "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")),
                  "status": p.get("status")}
                 for p in timed.get("people", [])

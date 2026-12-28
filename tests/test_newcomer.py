@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from housing.cli import seed_demo
+from housing.cli import seed_demo, state
 from housing.server import Handler
 from housing.store import Store
 from test_browser import CHROME
@@ -78,6 +78,8 @@ def visit(tmp_path):
         threading.Thread(target=each.serve_forever, daemon=True).start()
 
     def run(script):
+        answer.clear()
+        came.clear()
         Visited.script = f"""{HELPERS}
 (async () => {{
   let answer;
@@ -293,6 +295,66 @@ def test_a_workplace_with_no_exact_match_offers_the_closest_places(visit):
       const offered = row.querySelector(".p-maybe button");
       const words = offered.textContent;
       offered.click();
-      return [words, row.querySelector(".p-place input").value, $$(".p-maybe").length];""")
+      return [words, row.querySelector(".p-place input").value, $$(".start-person .p-maybe").length];""")
     assert offered == taken == "Statehouse Varsity, 1500 North Pearl Street, Columbus"
     assert left == 0
+
+
+def test_lookup_beside_a_workplace_matches_as_a_search_does(visit, monkeypatch):
+    court = {"address": "Statehouse Court, Sugarcreek Township, Greene County, Ohio, United States", "lat": 39.64, "lon": -84.05}
+    varsity = {"address": "Statehouse Varsity, 1500, North Pearl Street, Chicago, Illinois, United States", "lat": 41.9, "lon": -87.65}
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: {"matches": [court, varsity], "provider": "test"})
+    planner = []
+    monkeypatch.setattr("housing.find._transitous", lambda *a, **k: planner)
+    script = """
+      tab("brief");
+      const row = await until(() => $("#people-list .person-box"), "the roommates");
+      const [place, lat] = row.querySelectorAll(".dest-row input");
+      const before = lat.value;
+      type(place, "Ohio Statehouse");
+      const find = [...row.querySelectorAll("button")].find((b) => b.textContent === "Lookup");
+      find.click();
+      await until(() => find.textContent === "…", "the lookup to start");
+      await until(() => find.textContent === "Lookup", "an answer");
+      const untouched = lat.value === before;
+      const choice = row.querySelector(".p-maybe button");
+      const offered = choice && choice.textContent;
+      if (choice) choice.click();
+      const note = row.querySelector(".matched-note").textContent;
+      $("#save-config-btn").click();
+      await until(() => $("#config-status").textContent, "the household to save");
+      const kept = (await saved()).config.people[0].destinations[0];
+      return [untouched, offered, note, kept.name, kept.lat];"""
+    label = "Statehouse Varsity, 1500 North Pearl Street, Chicago, Illinois"
+    assert visit(script) == [True, label, f"Matched to {label}", label, 41.9]  # Nothing is saved until one is picked.
+    planner.append({"name": "Ohio Statehouse", "lat": 41.88, "lon": -87.63})
+    assert visit(script) == [False, None, "Matched to Ohio Statehouse", "Ohio Statehouse", 41.88]
+
+
+def test_a_trip_just_past_its_limit_never_reads_as_the_limit(visit, monkeypatch):
+    def slower(store, real=state):  # The demo's trips are whole minutes, and real ones are not.
+        value = real(store)
+        for person in (p for ranking in value["rankings"] for p in ranking["people"] if p.get("worst_leg_minutes")):
+            person["worst_leg_minutes"] += 0.3
+            for trip in person["destinations"]:
+                trip.update({key: trip[key] + 0.3 for key in ("outbound_minutes", "return_minutes") if trip.get(key)})
+        return value
+
+    monkeypatch.setattr("housing.server.state", slower)
+    rows, details = visit("""
+      const { config, rankings } = await saved();
+      // Limits a third of a minute under each person's own trip to the first apartment
+      const lead = $("#listing-stack .home").dataset.listing;
+      const trips = rankings.find((r) => r.listing_id === lead).people;
+      if (!memory.set) {
+        await send("/api/config", { ...config, people: config.people.map((p) => ({ ...p, max_minutes: Math.floor(trips.find((t) => t.person_id === p.id).worst_leg_minutes) })) });
+        memory.set = true;
+        await reload();
+      }
+      const wrong = (text, limit) => Number(text) <= Number(limit);
+      const said = $$(".trip[data-band=over]").map((t) => t.textContent.match(/([\\d.]+) min, limit ([\\d.]+)/));
+      $("#listing-stack .home-open").click();
+      await until(() => $(".commute-table"), "the apartment");
+      const cells = $$(".commute-table tbody tr").flatMap((tr) => [...tr.querySelectorAll(".is-over")].map((td) => [td.textContent, tr.lastElementChild.textContent]));
+      return [said.map((m) => wrong(m[1], m[2])), cells.map((c) => wrong(...c))];""")
+    assert rows and not any(rows) and details and not any(details)

@@ -350,20 +350,10 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Expected geocode options")
                     self.send(200, geocode_listings(self.store, body.get("limit", 25), provider=body.get("provider", "auto")))
                 elif self.path == "/api/geocode":
-                    from .geocode import geocode_any
+                    from .find import look_up
                     if not isinstance(body, dict):
                         raise ValueError("Expected an address object")
-                    cfg = load_config(self.store.workspace)
-                    self.send(
-                        200,
-                        geocode_any(
-                            body.get("address"),
-                            self.store.workspace / "geocodes",
-                            city=cfg.get("city", ""),
-                            currency=cfg.get("currency", "USD"),
-                            provider=body.get("provider", "auto"),
-                        ),
-                    )
+                    self.send(200, look_up(body.get("address"), self.store, load_config(self.store.workspace)))
                 else:
                     self.send(404, {"error": "Not found"})
             finally:
