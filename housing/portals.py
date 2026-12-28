@@ -390,14 +390,15 @@ def _parse_rentable(html: str, base_url: str, source: str, observed_at: str) -> 
         street = base._text(title)
         if address and not re.search(r"\d", address) and re.match(r"\d+(?:-\d+)?[A-Z]?\s+(?!(?:bed|br|bd|bath|room|unit|car)\w*\b)\w", street, re.I):
             address = street if address in street else f"{street}, {address}"  # Many homes carry their street in the title and only the town below it.
+        unit = base._extract_unit(address)[1] if beds is not None else None  # Then the ad is for that home, not for a size.
         rows.append(base._listing(
             source=source,
             provider_id=provider_id,
             url=base._canonical_url(base_url, link.attrs["href"]),
             title=base._text(title) or address,
             address=address,
-            unit=None,
-            grain="floorplan" if beds is not None else "property",
+            unit=unit,
+            grain="unit" if unit else "floorplan" if beds is not None else "property",
             rent=rent,
             bedrooms=beds,
             bathrooms=None,

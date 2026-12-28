@@ -156,6 +156,8 @@ class PortalParseTests(unittest.TestCase):
         self.assertEqual((many["bedrooms"], many["rent"], many["grain"]), (None, None, "property"))
         self.assertIn("$999 - 1,599", many["notes"])
         self.assertIsNone(room["rent"], "a per-room price is not the home's rent")
+        named = collectors.parse("rentable", tile(15, "$1,800", "2 BR").replace("15 Sample St", "15 Sample St Unit 2D"), "https://www.rentable.co/x", "r", SEEN)[0]
+        self.assertEqual((named["unit"], named["grain"]), ("2D", "unit"))
         for title, address in (("347 E 48th St", "347 E 48th St, Chicago, IL"), ("2 Bedroom Flat", "Chicago, IL")):
             page = tile(14, "$900", "1 BR").replace("Sample Flats", title).replace("14 Sample St Round Rock, TX", "Chicago, IL")
             self.assertEqual(collectors.parse("rentable", page, "https://www.rentable.co/x", "r", SEEN)[0]["address"], address)

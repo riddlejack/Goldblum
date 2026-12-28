@@ -311,3 +311,11 @@ def test_income_limited_homes_rank_after_open_ones_unless_asked():
     assert [r["listing_id"] for r in score_all(homes, config)] == ["1", "2"]
     config["search"]["income_restricted"] = "exclude"
     assert [r["eligible"] for r in score_all(homes, config)] == [True, False]
+
+
+def test_a_page_read_as_a_range_and_by_size_does_not_count_the_building_again():
+    page = {"address": "1200 Invented Ln, Austin, TX", "url": "https://x.test/loft", "bathrooms": None, "sqft": None}
+    whole = home("rentable:7", **page, grain="property", bedrooms=None, rent=None)
+    one, two = home("rentable:7-1bed", **page, grain="floorplan", bedrooms=1, rent=1500), home("rentable:7-2bed", **page, grain="floorplan", bedrooms=2, rent=1900)
+    assert ids(whole, one, two) == [["rentable:7", "rentable:7-1bed"]]
+    assert ids({**whole, "url": "https://x.test/other"}, one, two) == []

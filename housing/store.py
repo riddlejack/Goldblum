@@ -684,7 +684,7 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Six kinds of evidence count, strongest first:
+    Seven kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
@@ -701,9 +701,10 @@ def duplicate_groups(rows):
        such ads, at the same pin and rent.
     6. An ad for all the building's homes of one size, when a home of that size with a unit of its own is listed there within
        2% of its price: the ad is already covered by that home, and joins the one nearest in price.
+    7. One page read twice, as a building with a range of sizes and again size by size: the range joins its cheapest size.
 
     For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
-    Floorplans group only by 5 and 6, and whole buildings only by 4 and 5.
+    Floorplans group only by 5 and 6, and whole buildings only by 4, 5 and 7.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -824,6 +825,16 @@ def duplicate_groups(rows):
                 join(i, j)
                 if cluster[i] is cluster[j]:
                     break
+
+    pages: dict = {}
+    for i, home in enumerate(facts):
+        if home["grain"] in ("floorplan", "property") and rows[i].get("url"):
+            pages.setdefault((home["source"], rows[i]["url"]), {}).setdefault(home["grain"], []).append(i)
+    for page in pages.values():
+        sizes = sorted(page.get("floorplan", []), key=lambda j: (facts[j]["asked"] or math.inf, str(ids[j])))
+        for i in page.get("property", []):
+            if sizes and facts[i]["bedrooms"] is None:
+                join(sizes[0], i)
 
     groups, seen = [], set()
     for i in range(len(rows)):
