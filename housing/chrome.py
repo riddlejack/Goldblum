@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 from typing import Callable
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from . import collectors as base
 
@@ -29,12 +29,20 @@ PACE = (3.0, 5.0)
 WAIT_FOR_PERSON = 15 * 60
 SITES = ("redfin", "apartments", "rentcafe", "zillow", "zumper", "realtor")
 SITE_NAMES = {"redfin": "Redfin", "apartments": "Apartments.com", "rentcafe": "RentCafe", "zillow": "Zillow", "zumper": "Zumper", "realtor": "Realtor.com"}
-# How each site writes its later pages. RentCafe's and Realtor.com's are not known yet, so only their first page is read.
-_LATER = {"redfin": "{}/page-{}", "apartments": "{}{}/", "zillow": "{}{}_p/", "zumper": "{}?page={}"}
+# How each site writes its later pages.
+_LATER = {"redfin": "{}/page-{}", "apartments": "{}{}/", "zillow": "{}{}_p/", "zumper": "{}?page={}", "rentcafe": "{}?page={}", "realtor": "{}/pg-{}"}
 _PLACES = {
     "darwin": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
     "win32": [r"%ProgramFiles%\Google\Chrome\Application\chrome.exe", r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe", r"%LocalAppData%\Google\Chrome\Application\chrome.exe"],
 }
+
+
+def _same_page(expected: str, actual: str) -> bool:
+    wanted, shown = urlsplit(expected), urlsplit(actual)
+    hosts = ((part.hostname or "").removeprefix("www.") for part in (wanted, shown))
+    first, second = hosts
+    return (first == second and wanted.path.rstrip("/") == shown.path.rstrip("/")
+            and set(parse_qsl(wanted.query, keep_blank_values=True)) <= set(parse_qsl(shown.query, keep_blank_values=True)))
 
 
 class NoChrome(RuntimeError):
@@ -101,9 +109,19 @@ class _Socket:
 class Window:
     """One visible Chrome window with a profile of its own, kept between runs so an answered check stays answered."""
 
-    def __init__(self, profile: Path, chrome: str | None = None, extra: tuple[str, ...] = ()):
+    def __init__(self, profile: Path, chrome: str | None = None, extra: tuple[str, ...] = (), *, reuse: bool = False):
+        self.keep_open = False
         profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         port_file = profile / "DevToolsActivePort"
+        if reuse and port_file.exists():
+            try:
+                self._connect(port_file)
+            except (OSError, ValueError):
+                pass  # A previous Chrome process can leave its port file behind.
+            else:
+                self.process = None
+                self.new_tab()
+                return
         port_file.unlink(missing_ok=True)
         self.process = subprocess.Popen(
             [chrome or find_chrome(), f"--user-data-dir={profile}", "--remote-debugging-port=0", "--no-first-run",
@@ -115,13 +133,16 @@ class Window:
                 if time.monotonic() > deadline or self.process.poll() is not None:
                     raise NoChrome("Chrome opened but did not answer. Close Goldblum's Chrome window and try again.")
                 time.sleep(0.2)
-            port, path = port_file.read_text().split()
-            self.number, self.socket = 0, _Socket(f"ws://127.0.0.1:{port}{path}")
+            self._connect(port_file)
             page = next(t for t in self._ask("Target.getTargets")["targetInfos"] if t["type"] == "page")
-            self.session = self._ask("Target.attachToTarget", {"targetId": page["targetId"], "flatten": True})["sessionId"]
+            self._attach(page["targetId"])
         except BaseException:
             self.process.terminate()
             raise
+
+    def _connect(self, port_file: Path) -> None:
+        port, path = port_file.read_text().split()
+        self.number, self.socket = 0, _Socket(f"ws://127.0.0.1:{port}{path}")
 
     def _ask(self, method: str, params: dict | None = None, session: str | None = None) -> dict:
         self.number += 1
@@ -133,6 +154,13 @@ class Window:
                 if "error" in answer:
                     raise RuntimeError(answer["error"].get("message"))
                 return answer["result"]
+
+    def _attach(self, target_id: str) -> None:
+        self.target_id = target_id
+        self.session = self._ask("Target.attachToTarget", {"targetId": target_id, "flatten": True})["sessionId"]
+
+    def new_tab(self) -> None:
+        self._attach(self._ask("Target.createTarget", {"url": "about:blank"})["targetId"])
 
     def run(self, script: str):
         result = self._ask("Runtime.evaluate", {"expression": script, "returnByValue": True}, self.session)
@@ -151,7 +179,30 @@ class Window:
             except RuntimeError:
                 pass  # Between two pages there is nothing to ask.
 
+    def verified_page(self, url: str) -> dict | None:
+        """Read a previously challenged tab only if the person has reached the requested results."""
+        original = self.target_id
+        for target in self._ask("Target.getTargets")["targetInfos"]:
+            if target["type"] != "page" or not _same_page(url, target["url"]):
+                continue
+            self._attach(target["targetId"])
+            try:
+                page = read_page(self)
+            except RuntimeError:
+                self._attach(original)
+                continue
+            if page.get("homes") and not (page.get("check") or page.get("refused")):
+                return page
+            self._attach(original)
+        return None
+
     def close(self) -> None:
+        if self.process is None:
+            try:
+                self._ask("Target.closeTarget", {"targetId": self.target_id})
+            except (OSError, RuntimeError):
+                pass
+            return
         try:
             self._ask("Browser.close")
         except (OSError, RuntimeError):
@@ -168,7 +219,7 @@ def read_page(window: Window) -> dict:
 
 def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, list[str]], None], say: Callable[[str], None] = print,
                more: Callable[[str, dict], list[str]] = lambda url, page: [], wait_for_person: float = WAIT_FOR_PERSON,
-               pace: tuple[float, float] = PACE) -> dict:
+               pace: tuple[float, float] = PACE, initial_page: dict | None = None) -> dict:
     """Read each address in turn, telling ``on_page`` what it held and what is left. Stops at a refusal or an unanswered check."""
     queue, seen, done, empty = list(urls), set(), 0, 0
     while queue:
@@ -176,13 +227,15 @@ def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, li
         if url in seen:
             continue
         seen.add(url)
-        window.open(url)
-        time.sleep(random.uniform(*pace))
-        page = read_page(window)
+        if initial_page is None:
+            window.open(url)
+            time.sleep(random.uniform(*pace))
+            page = read_page(window)
+        else:
+            page, initial_page = initial_page, None
         site = urlsplit(url).hostname
-        if page.get("refused"):
-            return {"status": "refused", "pages": done, "left": [url, *queue], "message": f"{site} refused, so Goldblum left it alone"}
-        if page.get("check"):
+        had_check = bool(page.get("check"))
+        if had_check:
             say(f"{site} is asking for a person. Please answer it in the Goldblum Chrome window; the search carries on by itself.")
             deadline = time.monotonic() + wait_for_person
             while page.get("check") and time.monotonic() < deadline:
@@ -193,10 +246,17 @@ def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, li
                     continue
             if page.get("check"):
                 return {"status": "waiting", "pages": done, "left": [url, *queue], "message": f"{site} is still waiting for a person"}
-            if not page.get("homes"):  # Answering often lands on another page, so ask for the one that was wanted.
+            if not page.get("refused") and (not page.get("homes") or not _same_page(url, window.run("location.href") or "")):
+                # Verification sometimes redirects to the city landing page.
                 window.open(url)
                 time.sleep(random.uniform(*pace))
                 page = read_page(window)
+        if page.get("refused"):
+            return {"status": "refused", "pages": done, "left": [url, *queue], "message": f"{site} refused, so Goldblum left it alone"}
+        if page.get("check"):
+            return {"status": "waiting", "pages": done, "left": [url, *queue], "message": f"{site} is still waiting for a person"}
+        if had_check and not _same_page(url, window.run("location.href") or ""):
+            return {"status": "stopped", "pages": done, "left": [url, *queue], "message": f"{site} returned a different page after verification"}
         empty = 0 if page.get("homes") else empty + 1
         if empty >= 3:
             return {"status": "stopped", "pages": done, "left": [url, *queue], "message": "Three pages in a row showed no homes, so the site may have changed or refused"}
@@ -222,38 +282,95 @@ def city_page(city: str, site: str, number: int = 1) -> str | None:
 
 
 def read_city(window: Window, city: str, sites: list[str], pages: int, folder: Path, save: Callable[[list[dict]], None],
-              say: Callable[[str], None] = print, pace: tuple[float, float] = PACE) -> dict:
-    """Read up to ``pages`` result pages of each site, saving homes page by page, with each page kept in ``folder`` so its layout can be checked."""
+              say: Callable[[str], None] = print, pace: tuple[float, float] = PACE, *, progress: dict | None = None,
+              checkpoint: Callable[[dict], None] = lambda _: None) -> dict:
+    """Save each page and its next page number before loading more results."""
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    report = {}
+    report = progress if progress is not None else {}
+    leave_check_open = False
+
+    def finish_page(entry):
+        pending = entry["pending"]
+        if pending["rows"]:
+            save(pending["rows"])
+        entry.update(pending["progress"])
+        del entry["pending"]
+        checkpoint(report)
+
     for site in sites:
-        said = {"homes": 0, "site_total": None}
-        read: list[str] = []
+        if site not in report:
+            report[site] = {"homes": 0, "site_total": None, "pages": 0, "next_page": 1, "status": "running", "message": ""}
+        entry = report[site]
+        if "pending" in entry:
+            finish_page(entry)
+        number = entry["next_page"]
+        if entry["status"] == "refused" or number is None or number > pages:
+            continue
+        first = city_page(city, site, number)
+        if not first:
+            entry.update(status="no page for this city", next_page=None)
+            checkpoint(report)
+            continue
+        initial_page = None
+        if entry["status"] == "waiting":
+            initial_page = window.verified_page(first)
+            if initial_page is None:
+                continue
+        elif leave_check_open:
+            window.new_tab()
+        leave_check_open = False
+        following, empty_result = None, False
 
         def more(url, page):
-            last = min(pages, page.get("pages") or pages)
-            following = city_page(city, site, len(read) + 2) if len(read) + 1 < last and page.get("homes") else None
-            return [following] if following else []
+            nonlocal following
+            current = entry["next_page"]
+            site_pages = page.get("pages")
+            following = (current + 1 if page.get("homes") and (site_pages is None or current < site_pages)
+                         and city_page(city, site, current + 1) else None)
+            return [city_page(city, site, following)] if following is not None and following <= pages else []
 
         def keep(url, page, left):
-            read.append(url)
-            (folder / f"{site}-{len(read)}.html").write_text(window.run("document.documentElement.outerHTML") or "", encoding="utf-8")
+            nonlocal empty_result
             homes = page.get("homes") or []
-            if homes:
-                save(to_rows(site, homes, f"{site}-window", datetime.now(timezone.utc).isoformat()))
-            said["homes"] += len(homes)
-            said["site_total"] = page.get("total") or said["site_total"]
+            empty_result = not homes and bool(page.get("total") or entry["site_total"])
+            if empty_result:
+                (folder / f"{site}-empty-{entry['next_page']}.html").write_text(
+                    window.run("document.documentElement.outerHTML") or "", encoding="utf-8")
+                return
+            saved_page = folder / f"{site}-{entry['next_page']}.html"
+            temp = saved_page.with_suffix(".tmp")
+            temp.write_text(window.run("document.documentElement.outerHTML") or "", encoding="utf-8")
+            temp.replace(saved_page)
+            observed = datetime.fromtimestamp(saved_page.stat().st_mtime, timezone.utc).isoformat()
+            entry["pending"] = {
+                "rows": to_rows(site, homes, f"{site}-window", observed),
+                "progress": {"pages": entry["pages"] + 1, "homes": entry["homes"] + len(homes),
+                             "site_total": page.get("total") if page.get("total") is not None else entry["site_total"],
+                             "next_page": following},
+            }
+            checkpoint(report)
+            finish_page(entry)
 
-        first = city_page(city, site)
-        result = read_pages(window, [first], keep, say, more, pace=pace) if first else {"status": "no page for this city", "pages": 0, "message": ""}
-        report[site] = {**said, **{key: result[key] for key in ("status", "pages", "message")}}
-        say(f"{SITE_NAMES[site]}: {result['pages']} pages, {said['homes']} homes, {said['site_total'] or 'unknown'} on the site ({result['status']})")
+        entry.update(status="running", message="")
+        checkpoint(report)
+        result = read_pages(window, [first], keep, say, more, pace=pace, initial_page=initial_page)
+        entry.update(status="stopped" if empty_result else result["status"],
+                     message="The site reported results but returned no listing cards on this page" if empty_result else result["message"])
+        checkpoint(report)
+        if result["status"] in ("waiting", "refused"):
+            (folder / f"{site}-{result['status']}.html").write_text(
+                window.run("document.documentElement.outerHTML") or "", encoding="utf-8")
+        leave_check_open = result["status"] == "waiting"
+        if leave_check_open:
+            window.keep_open = True
+        say(f"{SITE_NAMES[site]}: {entry['pages']} pages, {entry['homes']} homes, "
+            f"{entry['site_total'] or 'unknown'} on the site ({entry['status']})")
     return report
 
 
 def _low(text: object):
     text = str(text or "").strip().lower()
-    return 0 if text.startswith("studio") else base._number((re.match(r"[\d,.]+", text) or [None])[0])
+    return 0 if text.startswith("studio") else base._number((re.match(r"[\d.]+", text.replace(",", "")) or [None])[0])
 
 
 def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list[dict]:
@@ -262,18 +379,35 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
     for home in homes:
         address, unit = base._extract_unit(home.get("address") or None)
         sizes = home.get("sizes") or []
-        ranged = "-" in str(home.get("beds") or "") or home.get("building")
+        bed_label = str(home.get("beds") or "")
+        bed_range = "-" in bed_label or "–" in bed_label or bed_label.endswith("+")
+        ranged = bed_range or home.get("building")
+        property_facts = home.get("property_facts")
+        baths, sqft = str(home.get("baths") or ""), str(home.get("sqft") or "")
+        bath_range, sqft_range = re.search(r"[-–+]", baths), re.search(r"[-–+]", sqft)
         for beds, rent in sizes or [(_low(home.get("beds")) if home.get("beds") else None, base._money(home.get("price") or ""))]:
             plan = bool(sizes) or bool(ranged)
-            if ranged and not sizes:
-                beds = None  # Only a range is known, so no one size may be claimed.
+            if (bed_range or ranged and not property_facts) and not sizes:
+                beds = None  # A range does not specify one size.
+            notes = None
+            if sizes and rent is not None:
+                notes = "Lowest price for this size"
+            elif bed_range:
+                notes = f"Advertised bedrooms {bed_label}"
+            if property_facts:
+                notes = ". ".join(filter(None, (
+                    notes, f"Advertised rent {home['price_label']}" if home.get("price_label") else None,
+                    f"Advertised bathrooms {baths}" if bath_range else None,
+                    f"Advertised square feet {sqft}" if sqft_range else None,
+                ))) or None
             row = base._listing(
                 source=source, provider_id=f"{home['id']}-{beds}bed" if sizes else str(home["id"]), url=home.get("url"), title=home.get("name") or None,
                 address=address, unit=None if plan else unit, grain="floorplan" if sizes else "property" if plan else "unit", rent=rent or None,
-                bedrooms=beds, bathrooms=None if plan or "-" in str(home.get("baths")) else _low(home.get("baths")) or None,
-                sqft=None if plan or "-" in str(home.get("sqft")) else _low(home.get("sqft")) or None, pets=home.get("pets"), parking=home.get("parking"),
+                bedrooms=beds, bathrooms=None if (plan and not property_facts) or bath_range else _low(baths) or None,
+                sqft=None if (plan and not property_facts) or sqft_range else _low(sqft) or None,
+                pets=home.get("pets"), parking=home.get("parking"),
                 available_date=str(home.get("available") or "")[:10] or None, property_type="apartment", observed_at=observed_at,
-                notes="Lowest price for this size" if sizes else f"The site shows only a range for this building: {home.get('beds')} beds" if plan else None)
+                notes=notes)
             row["lat"], row["lon"] = home.get("lat"), home.get("lon")
             row["parser_version"] = f"{site}-window-v1"
             rows.append(row)

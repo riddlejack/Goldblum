@@ -3,10 +3,11 @@
 (() => {
   const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
   const host = location.hostname.replace(/^www\./, "");
-  const text = document.body ? document.body.innerText.slice(0, 1500) : "";
+  const text = document.body ? (document.body.innerText || "").slice(0, 1500) : "";
   const shown = document.title + " " + text;
   if (/press & hold|are you a (robot|human)|might be a robot|verify (that )?you are|attention required|client challenge|unusual (traffic|activity)/i.test(shown)) return { check: true, homes: [] };
-  if (/access denied|have been blocked/i.test(shown)) return { refused: true, homes: [] };   // Nobody is being asked anything, so there is nothing to wait for.
+  if (/access (?:to this (?:page|site) (?:has been |is )?)?denied|have been blocked|403 forbidden|do not have permission to access/i.test(shown)) return { refused: true, homes: [] };   // Nobody is being asked anything, so there is nothing to wait for.
+  if (host === "realtor.com" && document.querySelector('.disclaimer')?.textContent.includes("unblockrequest@realtor.com")) return { refused: true, homes: [] };
   const homes = [], pins = {};
   const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
   const walk = (v) => {
@@ -23,7 +24,7 @@
     price: (words.replace(/\$[\d,]+\s*off\b/gi, "").match(/\$[\d,]+/) || [""])[0], beds: (words.match(/studio(?:\s*-\s*\d+)?|\d+(?:\s*-\s*\d+)?(?=\s*(?:beds?|bds?|br)\b)/i) || [""])[0],
     baths: (words.match(/[\d.]+(?:\s*-\s*[\d.]+)?(?=\s*(?:baths?|ba)\b)/i) || [""])[0], sqft: (words.match(/[\d,]+(?:\s*-\s*[\d,]+)?(?=\s*sq\.? ?ft)/i) || [""])[0], ...extra,
   });
-  let total = null, pages = null;
+  let total = null, pages = null, next = null;
   if (host === "redfin.com") {
     total = (text.match(/([\d,]+) rentals?/) || [])[1];
     // The page links only reach a few pages ahead; "Viewing page 2 of 149" is the real count.
@@ -54,10 +55,90 @@
       // A single unit's card has no address line; its title is the address.
       add(card.dataset.listingid, link.href, name, address || (/^\d.*, [A-Z]{2} \d{5}$/.test(clean(name)) ? name : ""), words, pins[key(link.href)], boxes, {});
     });
+  } else if (host === "realtor.com") {
+    total = clean(document.querySelector('[data-testid="total-results"]')?.textContent);
+    const pager = document.querySelector('[data-testid="pagination"]');
+    const links = [...(pager?.querySelectorAll('a[href]') || [])];
+    const current = Number((location.pathname.match(/\/pg-(\d+)$/) || [])[1]) || 1;
+    pages = Math.max(current, ...links.map((a) => Number((a.getAttribute("href").match(/\/pg-(\d+)$/) || [])[1]) || 1));
+    next = links.find((a) => a.getAttribute("aria-label") === "Go to next page")?.href || null;
+    const records = new Map();
+    document.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
+      try {
+        const payload = JSON.parse(script.textContent);
+        const entry = (Array.isArray(payload) ? payload : [payload]).find((item) => item["@type"] === "CollectionPage");
+        for (const item of entry?.mainEntity?.itemListElement || []) {
+          if (item.url) records.set(key(item.url), {item, url: item.url});
+        }
+      } catch { /* another script may contain the list */ }
+    });
+    document.querySelectorAll('[data-testid="property-list"] [data-testid="property-card"]').forEach((card) => {
+      const link = card.querySelector('a[href^="/rentals/details/"],a[href*="realtor.com/rentals/details/"]');
+      if (!link) return;
+      const path = key(link.href);
+      records.set(path, {...records.get(path), card, url: link.href});
+    });
+    for (const [path, {item, card, url}] of records) {
+      const entity = item?.mainEntity;
+      const lines = [...(card?.querySelectorAll('[class*="tov_ellipsis"][class*="max-w_100%"]') || [])]
+        .map((line) => clean(line.textContent)).filter(Boolean);
+      const last = lines.at(-1) || "";
+      const building = /,\s*[A-Z]{2}(?:\s+\d{5})?$/.test(last) && last.split(",").length >= 3;
+      const address = item?.name || (building ? last : lines.slice(-2).join(", "));
+      const meta = (field) => clean(card?.querySelector(`[data-testid="property-meta-${field}"] [data-testid="meta-value"]`)?.textContent);
+      const finite = (v) => /^(?:\d+|\d*\.\d+)$/.test(clean(v)) ? clean(v) : "";
+      const priceField = clean(card?.querySelector('[data-rui="Price"]')?.textContent);
+      const price = (priceField.match(/\$[\d,]+/) || [])[0] || (finite(item?.offers?.price) ? `$${item.offers.price}` : "");
+      const priceLabel = priceField && priceField !== price ? priceField : "";
+      const facts = entity?.floorSize;
+      add(path.split("_").at(-1), url, building ? lines.at(-2) : "", address, "", pins[path], [], {
+        building, property_facts: true, price, price_label: priceLabel,
+        beds: meta("beds") || finite(entity?.numberOfBedrooms),
+        baths: meta("baths") || finite(entity?.numberOfBathroomsTotal),
+        sqft: meta("sqft") || (facts?.unitCode === "FTK" ? finite(facts.value) : ""),
+      });
+    }
+  } else if (host === "rentcafe.com") {
+    const label = document.querySelector(".rental-count")?.textContent || document.querySelector("#searchResultTitle")?.getAttribute("aria-label");
+    total = (clean(label).match(/([\d,]+) Rentals? Available/i) || [])[1];
+    pages = Math.max(1, ...[...document.querySelectorAll('#paginationContainer a[aria-label^="Page "]')]
+      .map((a) => Number(a.getAttribute("aria-label").slice(5)) || 1));
+    const seen = new Set();
+    document.querySelectorAll("#listings article.listing-details").forEach((card) => {
+      const link = card.querySelector(".listing-name a[href]");
+      const id = card.dataset.value;
+      if (!link || !id || seen.has(id)) return;
+      seen.add(id);
+      const address = card.querySelector(".listing-address");
+      const part = (name) => clean(address?.querySelector(`[itemprop="${name}"]`)?.textContent);
+      const cityState = [part("addressRegion"), part("postalCode")].filter(Boolean).join(" ");
+      const where = [part("streetAddress"), part("addressLocality"), cityState].filter(Boolean).join(", ");
+      const prices = [...card.querySelectorAll(".listing-bed-price .listing-bed")].flatMap((bed) => {
+        const label = clean(bed.textContent);
+        const number = label.match(/^(\d+)\s*(?:bds?|beds?)$/i);
+        const amount = clean(bed.parentElement.querySelector(".listing-price")?.textContent).match(/^\$([\d,]+)/);
+        if (!/^studio$/i.test(label) && !number) return [];
+        return [[number ? Number(number[1]) : 0, amount ? Number(amount[1].replace(/,/g, "")) : null]];
+      });
+      const priceText = clean(card.querySelector(".listing-bed-price")?.textContent);
+      add(id, link.href, link.textContent, where, prices.length ? "" : priceText, pins[key(link.href)], prices, {building: true});
+    });
   } else if (host === "zumper.com") {
-    const lists = window.__PRELOADED_STATE__?.currentSearch?.listables;
+    let lists = window.__PRELOADED_STATE__?.currentSearch?.listables;
+    if (!lists) {
+      // A read-only browser bridge can see the inline search data, but not the site's JavaScript globals.
+      const prefix = "window.__PRELOADED_STATE__ = ";
+      const script = [...document.scripts].find((s) => s.textContent.includes(prefix));
+      const payload = script?.textContent.split(prefix)[1]?.split(/;\s*window\./)[0];
+      try { lists = JSON.parse(payload).currentSearch?.listables; } catch { /* no listing state */ }
+    }
     if (lists) {
-      total = lists.matching; pages = Math.ceil(lists.matching / (lists.listables.length || 25));
+      total = lists.matching;
+      const current = Number(new URLSearchParams(location.search).get("page")) || 1;
+      const showing = clean(document.body.innerText).match(/Showing ([\d,]+)\s*[-–]\s*([\d,]+) of [\d,]+ results/i);
+      const count = (v) => Number(v.replace(/,/g, ""));
+      const pageSize = showing && (current === 1 ? count(showing[2]) : (count(showing[1]) - 1) / (current - 1));
+      pages = Math.ceil(lists.matching / (pageSize || lists.listables.length || 25));
       [...(lists.featured || []), ...lists.listables].forEach((h) => {
         const building = Boolean(h.building_id) && h.floorplan_count > 1;
         homes.push({ id: building ? "b" + h.building_id : String(h.listing_id), url: new URL(h.url, location.href).href, name: clean(h.building_name), building,
@@ -77,5 +158,5 @@
         (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), {}));
     } catch { /* the caller reports a page with no homes */ }
   }
-  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes };
+  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}) };
 })()

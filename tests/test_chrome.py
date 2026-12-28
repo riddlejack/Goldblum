@@ -1,5 +1,6 @@
 """The Chrome window, driven for real against made-up pages on this computer. Skipped where there is no Chrome to use."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -28,8 +29,8 @@ class PageTests(unittest.TestCase):
     def test_every_site_has_a_chicago_page(self) -> None:
         self.assertEqual({site: chrome.city_page("Chicago, IL", site, 2) or chrome.city_page("Chicago, IL", site) for site in chrome.SITES}, {
             "redfin": "https://www.redfin.com/city/29470/IL/Chicago/rentals/page-2", "apartments": "https://www.apartments.com/chicago-il/2/",
-            "rentcafe": "https://www.rentcafe.com/apartments-for-rent/chicago-il/", "zillow": "https://www.zillow.com/chicago-il/rentals/2_p/",
-            "zumper": "https://www.zumper.com/apartments-for-rent/chicago-il?page=2", "realtor": "https://www.realtor.com/apartments/Chicago_IL"})
+            "rentcafe": "https://www.rentcafe.com/apartments-for-rent/chicago-il/?page=2", "zillow": "https://www.zillow.com/chicago-il/rentals/2_p/",
+            "zumper": "https://www.zumper.com/apartments-for-rent/chicago-il?page=2", "realtor": "https://www.realtor.com/apartments/Chicago_IL/pg-2"})
         self.assertIsNone(chrome.city_page("Leeds, UK", "zillow"))
 
 
@@ -87,6 +88,128 @@ class WindowTests(unittest.TestCase):
         result = chrome.read_pages(self.window, [f"{self.site}/no", f"{self.site}/two"], lambda *_: self.fail("read past a refusal"),
                                    lambda _: self.fail("nobody was asked anything"), pace=(0, 0.1))
         self.assertEqual((result["status"], result["pages"]), ("refused", 0))
+
+    def read_markup(self, host, markup):
+        self.window.run(f"document.body.innerHTML = {json.dumps(markup)}")
+        reader = files("housing").joinpath("site_reader.js").read_text(encoding="utf-8")
+        return self.window.run(reader.replace('location.hostname.replace(/^www\\./, "")', json.dumps(host), 1))
+
+    def test_rentcafe_reads_building_cards_without_guessing_unit_facts(self):
+        page = self.read_markup("rentcafe.com", """
+          <span class="rental-count">1,234 Rentals Available</span>
+          <div id="paginationContainer"><a aria-label="Page 20" href="?page=20">20</a></div>
+          <div id="listings">
+            <article class="listing-details" data-value="12">
+              <div class="listing-name"><a href="https://www.rentcafe.com/apartments/example/">Birch Court</a></div>
+              <div class="listing-address"><span itemprop="streetAddress">10 Birch Ct</span>
+                <span itemprop="addressLocality">Chicago</span><span itemprop="addressRegion">IL</span>
+                <span itemprop="postalCode">60601</span></div>
+              <div class="listing-bed-price">
+                <div><span class="listing-bed">Studio</span><span class="listing-price">$1,840+</span></div>
+                <div><span class="listing-bed">2 bd</span><span class="listing-price">Ask for pricing</span></div>
+              </div>
+            </article>
+            <article class="listing-details" id="12-clone" data-value="12">
+              <div class="listing-name"><a href="https://www.rentcafe.com/apartments/example/">Birch Court</a></div>
+            </article>
+            <article class="listing-details" data-value="13">
+              <div class="listing-name"><a href="https://www.rentcafe.com/housing/example/">Oak Flats</a></div>
+              <div class="listing-bed-price"><span class="listing-price">Ask for pricing</span></div>
+            </article>
+          </div>""")
+        self.assertEqual((page["total"], page["pages"], len(page["homes"])), (1234, 20, 2))
+        rows = chrome.to_rows("rentcafe", page["homes"], "rentcafe-window", "2026-12-28T00:00:00+00:00")
+        self.assertEqual([(r["source_id"], r["bedrooms"], r["rent"], r["bathrooms"], r["sqft"]) for r in rows],
+                         [("12-0bed", 0, 1840, None, None), ("12-2bed", 2, None, None, None), ("13", None, None, None, None)])
+        self.assertEqual(rows[0]["address"], "10 Birch Ct, Chicago, IL 60601")
+        self.assertEqual(rows[0]["url"], "https://www.rentcafe.com/apartments/example/")
+
+    def test_realtor_combines_card_facts_with_the_public_listing_list(self):
+        page = self.read_markup("realtor.com", """
+          <span data-testid="total-results">1,800</span>
+          <nav data-testid="pagination">
+            <a href="/apartments/Chicago_IL/pg-2" aria-label="Go to next page">Next</a>
+            <a href="/apartments/Chicago_IL/pg-30">30</a>
+          </nav>
+          <script type="application/ld+json">[{"@type":"CollectionPage","mainEntity":{"itemListElement":[
+            {"url":"https://www.realtor.com/rentals/details/birch_M12345-67890","name":"21 Birch Ct, Chicago, IL 60601"},
+            {"url":"https://www.realtor.com/rentals/details/oak_M11111-22222","name":"11 Oak Pl Unit 3, Chicago, IL 60602",
+             "offers":{"price":"1234"},"mainEntity":{"numberOfBedrooms":0,"floorSize":{"value":580,"unitCode":"FTK"}}}
+          ]}}]</script>
+          <div data-testid="property-list">
+            <div data-testid="property-card">
+              <a href="https://www.realtor.com/rentals/details/birch_M12345-67890">Birch</a>
+              <div data-rui="Price">$1,500 - $2,000</div>
+              <div data-testid="property-meta-beds"><span data-testid="meta-value">1 - 2</span></div>
+              <div data-testid="property-meta-baths"><span data-testid="meta-value">1.5</span></div>
+              <div data-testid="property-meta-sqft"><span data-testid="meta-value">800 - 900</span></div>
+              <div class="tov_ellipsis max-w_100%">Birch Flats</div>
+              <div class="tov_ellipsis max-w_100%">21 Birch Ct, Chicago, IL 60601</div>
+            </div>
+          </div>""")
+        self.assertEqual((page["total"], page["pages"], len(page["homes"])), (1800, 30, 2))
+        self.assertTrue(page["next"].endswith("/apartments/Chicago_IL/pg-2"))
+        rows = chrome.to_rows("realtor", page["homes"], "realtor-window", "2026-12-28T00:00:00+00:00")
+        self.assertEqual([(r["source_id"], r["bedrooms"], r["rent"], r["bathrooms"], r["sqft"]) for r in rows],
+                         [("M12345-67890", None, 1500, 1.5, None), ("M11111-22222", 0, 1234, None, 580)])
+        self.assertEqual(rows[0]["address"], "21 Birch Ct, Chicago, IL 60601")
+        self.assertIn("$1,500 - $2,000", rows[0]["notes"])
+        self.assertIn("800 - 900", rows[0]["notes"])
+        self.assertEqual(chrome.to_rows("realtor", [page["homes"][1] | {"sqft": "1,200"}],
+                                        "realtor-window", "2026-12-28T00:00:00+00:00")[0]["sqft"], 1200)
+
+    def test_realtor_unblock_page_is_a_refusal(self):
+        page = self.read_markup("realtor.com", """
+          <h1>This is taking longer than usual</h1>
+          <div class="disclaimer"><a href="mailto:unblockrequest@realtor.com">Contact us</a>
+            at unblockrequest@realtor.com</div>""")
+        self.assertEqual(page, {"refused": True, "homes": []})
+
+    def test_a_larger_page_limit_resumes_at_the_next_unread_page(self):
+        rows, progress = [], {}
+        kept = Path(self.folder.name) / "resume"
+        homes = {"check": False, "pages": 3, "total": 3,
+                 "homes": [{"id": "a", "address": "1 Elm St, Chicago, IL 60601", "beds": "2", "price": "$2,000"}]}
+        with mock.patch.object(chrome, "city_page", lambda city, site, number=1: f"{self.site}/{number}"), mock.patch.object(chrome, "read_page", return_value=homes):
+            chrome.read_city(self.window, "Chicago, IL", ["zillow"], 1, kept, rows.extend,
+                             lambda _: None, (0, 0), progress=progress)
+            self.assertEqual(progress["zillow"]["next_page"], 2)
+            chrome.read_city(self.window, "Chicago, IL", ["zillow"], 3, kept, rows.extend,
+                             lambda _: None, (0, 0), progress=progress)
+        self.assertEqual((progress["zillow"]["pages"], progress["zillow"]["next_page"], len(rows)), (3, None, 3))
+
+    def test_resume_replays_a_prepared_page_without_opening_it_again(self):
+        kept = Path(self.folder.name) / "interrupted"
+        progress, loaded = {}, []
+        homes = {"check": False, "pages": 2, "total": 2, "homes": [{"id": "a", "address": "1 Elm St"}]}
+
+        def interrupted(_):
+            raise RuntimeError("stopped during import")
+
+        with mock.patch.object(chrome, "city_page", lambda city, site, number=1: f"{self.site}/{number}"), mock.patch.object(chrome, "read_page", return_value=homes):
+            with mock.patch.object(self.window, "open", wraps=self.window.open) as open_page:
+                with self.assertRaisesRegex(RuntimeError, "stopped during import"):
+                    chrome.read_city(self.window, "Chicago, IL", ["zillow"], 2, kept, interrupted,
+                                     lambda _: None, (0, 0), progress=progress)
+                prepared = progress["zillow"]["pending"]["rows"]
+                chrome.read_city(self.window, "Chicago, IL", ["zillow"], 2, kept, loaded.extend,
+                                 lambda _: None, (0, 0), progress=progress)
+                self.assertEqual([call.args[0] for call in open_page.call_args_list], [f"{self.site}/1", f"{self.site}/2"])
+        self.assertEqual(loaded[0], prepared[0])
+        self.assertEqual(progress["zillow"]["pages"], 2)
+
+    def test_empty_response_with_results_keeps_the_current_page(self):
+        kept = Path(self.folder.name) / "empty"
+        progress, rows = {}, []
+        empty = {"check": False, "pages": 1, "total": 1, "homes": []}
+        filled = empty | {"homes": [{"id": "a", "address": "1 Elm St"}]}
+        with mock.patch.object(chrome, "city_page", lambda city, site, number=1: f"{self.site}/{number}"), mock.patch.object(chrome, "read_page", side_effect=[empty, filled]):
+            chrome.read_city(self.window, "Chicago, IL", ["zillow"], 1, kept, rows.extend,
+                             lambda _: None, (0, 0), progress=progress)
+            self.assertEqual((progress["zillow"]["status"], progress["zillow"]["next_page"]), ("stopped", 1))
+            chrome.read_city(self.window, "Chicago, IL", ["zillow"], 1, kept, rows.extend,
+                             lambda _: None, (0, 0), progress=progress)
+        self.assertEqual((progress["zillow"]["status"], progress["zillow"]["next_page"], len(rows)), ("done", None, 1))
 
     def test_a_site_is_read_page_by_page_and_its_pages_are_kept(self) -> None:
         rows, kept = [], Path(self.folder.name) / "kept"
