@@ -2070,6 +2070,7 @@
         const { folder } = await post("/api/your-chrome/folder", {});
         const steps = el("ol", "chrome-steps");
         const step = (words, copied) => { const li = el("li", "", words); if (copied) li.append(" ", el("code", "", copied), " ", copyButton(copied)); steps.append(li); };
+        if (!/Chrome\//.test(navigator.userAgent)) step("Open this page in Chrome instead of this browser:", location.origin);
         step("Open a new tab in Chrome and go to", "chrome://extensions");
         step("Turn on Developer mode, at the top right.");
         step("Press Load unpacked and pick this folder:", folder);

@@ -48,7 +48,7 @@ The map uses one request per workplace, which returns the travel time to every s
 
 ## More sources
 
-Realtor.com works through [HomeHarvest](https://github.com/ZacharyHampton/HomeHarvest): install with `uv tool install "goldblum[collect] @ git+https://github.com/riddlejack/Goldblum"`. You can add AppFolio, ManageBuilding and ShowMojo property managers or any JSON feed by pasting a link. Zillow, Redfin, Apartments.com, RentCafe, Compass, Domu and others are read through your own browser. [All sources](collection.md).
+Realtor.com works through [HomeHarvest](https://github.com/ZacharyHampton/HomeHarvest): install with `uv tool install "goldblum[collect] @ git+https://github.com/riddlejack/Goldblum"`. You can add AppFolio, ManageBuilding and ShowMojo property managers or any JSON feed by pasting a link. Zillow, Realtor.com, Redfin and RentCafe can be read [in your own Chrome](collection.md#sites-that-answer-only-a-real-browser), and an agent can read Apartments.com, Compass, Domu and others from pages open in your browser. [All sources](collection.md).
 
 **Commutes** work wherever [Transitous](https://transitous.org/sources/) has timetables, which covers much of North America and Europe and parts of the rest of the world. Some large US cities have none there, Columbus, Ohio among them (checked December 2026). Goldblum checks before it reads any rental site, and asks for bike, walk or drive instead. It also asks when a workplace has no exact match on the map, and shows the closest places to pick from.
 
@@ -80,6 +80,7 @@ Everything else stays in a `.goldblum/` folder on your computer.
 
 - It reads `robots.txt`, goes slowly, and stops when a site says no.
 - It opens up to 40 Craigslist ads per search, three seconds apart, because the results page leaves out photos and addresses.
+- The Chrome extension reads only if you add it. It never answers a check for you, does not check `robots.txt`, and uses the browser you're signed in with.
 - The optional HomeHarvest source makes its own requests and does not check `robots.txt`.
 
 **The risk:** some sites' terms ban automated reading, [Craigslist's](https://www.craigslist.org/about/terms.of.use.html) and [Rightmove's](https://www.rightmove.co.uk/c/terms-of-use/) among them, and a site could block you. Both are on by default. Switch any site off under **Brief & sources**. [Every other setting](collection.md).
