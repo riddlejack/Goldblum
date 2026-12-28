@@ -859,7 +859,7 @@ def table(result: dict) -> str:
         remarks = [LISTING_FLAGS[flag] for flag in row["flags"]]
         if row["over_limits"]:
             remarks.append("over your limit on " + ", ".join(x.replace("_", " ") for x in row["over_limits"]))
-        silent = [x.replace("_", " ") for x in row["unknown"] if x not in ("commute", "income_restricted", "short_stay")]
+        silent = [x.replace("_", " ") for x in row["unknown"] if x not in ("commute", "income_restricted", "short_stay", "per_bed")]
         if silent:
             remarks.append("not stated: " + ", ".join(silent))
         if row["approximate"] and any(c["minutes"] is not None for c in row["commutes"]):

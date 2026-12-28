@@ -90,7 +90,7 @@
     return p || 1;
   }
 
-  const unsaid = (item) => item.needs_check.filter((f) => !["commute", "income_restricted", "short_stay"].includes(f)).map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
+  const unsaid = (item) => item.needs_check.filter((f) => !["commute", "income_restricted", "short_stay", "per_bed"].includes(f)).map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
   const isUntimed = (item) => item.eligible && item.needs_check.includes("commute");
   const FIELD_LABEL = { sqft: "sq ft", bathrooms: "baths", available_date: "move-in date", pets: "pet policy", rent: "rent" };
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -207,6 +207,7 @@
     if (amenities.includes("Waiting list")) warnings.push("Waiting list, not open now");
     if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole place");
     if (amenities.includes("Furnished short stay")) warnings.push("Furnished short stay. Ask what a longer lease costs");
+    if (amenities.includes("Price may be per bed")) warnings.push("May be the price of one bed. Smaller apartments here cost far more");
     const flags = [...warnings];
     if (item.price_flag) warnings.push(item.price_flag.note);
     if (averagedCost(item) !== null) reasons.push(`Averages ${fmtMoney(averagedCost(item) / residentsCount())} each with ${plural(num(row.concession_months), "month")} free`);
@@ -2234,7 +2235,7 @@
       const status = await post("/api/find", ask);
       closeStart();
       if (demo) { startSkipped = true; await loadState(); switchTab("homes"); return; }
-      watchRun(status, !state.listings.length);
+      watchRun(status, status.first);
       window.scrollTo(0, 0);
     } catch (err) {
       if ($("#start").hidden) setNotice(err.message, "error"); else throw err;
@@ -2610,7 +2611,7 @@
     if (demo) return;
     try {
       const status = await api("/api/find/status");
-      if (status.running) { closeStart(); watchRun(status, !state.listings.length); }
+      if (status.running) { closeStart(); watchRun(status, status.first); }
     } catch (_) { /* the shortlist works without it */ }
   });
 })();

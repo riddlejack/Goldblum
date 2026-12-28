@@ -38,7 +38,7 @@ class FindJob:
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "workplaces": [], "needs_answer": False, "changes": 0, "started_at": None, "finished_at": None}
+                        "workplaces": [], "needs_answer": False, "changes": 0, "first": False, "started_at": None, "finished_at": None}
         self._stop = threading.Event()
 
     def status(self) -> dict:
@@ -83,8 +83,9 @@ class FindJob:
                 with self._guard:
                     self._status["workplaces"] = places
 
+        first = store.is_empty()  # Nothing to show yet, so the page says so until a site answers.
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0,
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0, "first": first,
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 

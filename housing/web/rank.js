@@ -161,6 +161,7 @@
     if (search.income_restricted === "exclude" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) excluded.push("income_restricted");
     else if (search.income_restricted !== "include" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) needs.push("income_restricted");
     if ((listing.amenities || []).includes("Furnished short stay")) needs.push("short_stay");
+    if ((listing.amenities || []).includes("Price may be per bed")) needs.push("per_bed");
     if (ranking) {
       // A trip too long, or none at all, rules a home out even while another person's is unknown.
       if (ranking.over_cap_count > 0 || (ranking.no_trip_people || []).length) excluded.push("commute");

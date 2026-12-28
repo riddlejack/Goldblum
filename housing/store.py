@@ -12,10 +12,11 @@ import sqlite3
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 from urllib.parse import urlparse
 
-from .adverts import near_rent, room_price, same_pin, tidy, unknown_rents
-from .search import averaged_monthly_cost, effective_monthly_cost
+from .adverts import BY_BED_TAG, near_rent, room_price, same_pin, tag, tidy, unknown_rents
+from .search import averaged_monthly_cost, effective_monthly_cost, listing_flags
 
 FIELDS = (
     "id", "source", "source_id", "url", "title", "address", "unit", "grain",
@@ -299,7 +300,18 @@ class Store:
                 ROW_NUMBER() OVER (PARTITION BY listing_id ORDER BY observed_at DESC,seq DESC) rn
                 FROM observations) WHERE rn=1 ORDER BY listing_id""").fetchall()
         rows = tidy([json.loads(row[0]) for row in rows])
-        return self._add_ad_pages(rows) if ad_pages else rows
+        if not ad_pages:
+            return rows
+        rows = self._add_ad_pages(rows)
+        cheap = priced_by_bed(rows)
+        for row in rows:
+            if row["id"] in cheap:
+                tag(row, BY_BED_TAG, "Smaller apartments at this address cost far more, so this may be the price of one bed")
+        return rows
+
+    def is_empty(self) -> bool:
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is None
 
     def annotate(self, listing_id, status="none", note=""):
         if status not in ("none", "shortlist", "rejected") or not isinstance(note, str) or len(note) > 10000:
@@ -848,6 +860,30 @@ def duplicate_groups(rows):
 
 # An ad asking at most this share of what the same address asks on another site is worth a warning.
 CHEAPER_ELSEWHERE_SHARE = 0.70
+
+
+def priced_by_bed(rows) -> set:
+    """Apartments of two bedrooms or more that ask far less than smaller ones at the same address: their ids.
+
+    Buildings that let by the bed often advertise a four-bedroom apartment at the price of one of its beds. The middle
+    price of the smaller homes decides, so one odd ad among them doesn't.
+    """
+    places: dict = {}
+    for row in rows:
+        asked = row.get("rent") or row.get("total_monthly_cost")
+        if asked and row.get("bedrooms") is not None and row.get("grain") != "property" and not listing_flags(row):
+            home = {**_parse_address(row.get("address")), "asked": asked, **{key: row.get(key) for key in ("bedrooms", "lat", "lon")}}
+            if home["street"]:
+                places.setdefault(home["street"], []).append((row["id"], home))
+    found = set()
+    for homes in places.values():
+        for ident, home in homes:
+            if home["bedrooms"] < 2:
+                continue
+            smaller = [other["asked"] for _, other in homes if other["bedrooms"] < home["bedrooms"] and _same_place(home, other)]
+            if smaller and home["asked"] <= CHEAPER_ELSEWHERE_SHARE * median(smaller):
+                found.add(ident)
+    return found
 
 
 def cheaper_than_elsewhere(rows, home_of) -> dict:

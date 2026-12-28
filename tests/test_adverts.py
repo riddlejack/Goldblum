@@ -81,3 +81,23 @@ def test_a_price_that_is_no_rent_is_unknown_for_every_source(tmp_path, price):
         import json
         db.execute("INSERT INTO observations(listing_id, observed_at, digest, data) VALUES('site:z','2026-01-01','d',?)", (json.dumps(listing("z", rent=float(price))),))
     assert store.listings()[0]["rent"] is None and store.review_listings()[0]["rent"] is None
+
+
+def test_a_big_apartment_far_cheaper_than_small_ones_in_its_building_may_be_priced_by_the_bed(tmp_path):
+    building = {"address": "626 S Example Ave, Springfield", "lat": None, "lon": None, "grain": "unit"}
+
+    def tagged(name, *rows):
+        store = Store(tmp_path / name)
+        store.import_rows([listing(str(n), **{**building, **row}) for n, row in enumerate(rows)])
+        return [row["source_id"] for row in store.listings() if "Price may be per bed" in row["amenities"]]
+
+    three, one = {"bedrooms": 3.0, "rent": 5299.0}, {"bedrooms": 1.0, "rent": 2100.0}
+    four = {"bedrooms": 4.0, "rent": 1452.0}
+    assert tagged("both", three, one, four) == ["2"]
+    assert tagged("one odd small ad", {**one, "rent": 900.0}, one, three, four) == ["3"]
+    # A smaller gap, another building, a small home, one size for the whole building, or a price that isn't for everybody.
+    for n, change in enumerate(({"rent": 2900.0}, {"address": "628 S Example Ave, Springfield"}, {"bedrooms": 1.0}, {"grain": "property"}, {"amenities": ["Income-restricted"]})):
+        assert tagged(f"other{n}", three, one, {**four, **change}) == [], change
+    row = {**listing("4"), **four, "amenities": ["Price may be per bed"]}
+    verdict = assess(row, {"min_bedrooms": 3, "max_rent": 4000})
+    assert verdict["eligible"] and not verdict["passes"] and verdict["needs_check"] == ["per_bed"]

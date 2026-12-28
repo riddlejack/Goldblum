@@ -9,6 +9,7 @@ import re
 
 ROOM_TAG = "Room in a shared home"
 SHORT_STAY_TAG = "Furnished short stay"
+BY_BED_TAG = "Price may be per bed"
 INCOME_TAG = "Income-restricted"
 
 # No home rents for less than this a month in any currency we search. Sites use 0 or 1 for "ask us".
@@ -175,4 +176,4 @@ def tidy(rows: list[dict]) -> list[dict]:
     return rows
 
 
-__all__ = ["INCOME_TAG", "LOWEST_RENT", "ROOM_TAG", "SHORT_STAY_TAG", "is_room_ad", "join_notes", "mark_room_ad", "mark_terms", "near_rent", "room_price", "same_pin", "tag", "tidy", "unknown_rents"]
+__all__ = ["BY_BED_TAG", "INCOME_TAG", "LOWEST_RENT", "ROOM_TAG", "SHORT_STAY_TAG", "is_room_ad", "join_notes", "mark_room_ad", "mark_terms", "near_rent", "room_price", "same_pin", "tag", "tidy", "unknown_rents"]

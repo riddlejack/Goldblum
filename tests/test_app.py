@@ -78,6 +78,7 @@ def cases(store):
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
         case("income limits", limited={first, second}),
         case("short stays", limited={first, second}, tag="Furnished short stay"),
+        case("prices for one bed", limited={first, second}, tag="Price may be per bed"),
         case("income limits left out", limited={first, second}, limits={"income_restricted": "exclude"}),
         case("a busy router, one trip that does not exist", broken=broken),
         case("a busy router and looser caps", caps={"riley": 90, "sam": 12}, broken=broken),

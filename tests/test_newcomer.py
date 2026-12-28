@@ -187,6 +187,7 @@ def test_one_more_person_changes_the_total_and_not_the_share(visit):
       $("#setup-button").click();
       await until(() => /Saved/.test($("#setup-status").textContent), "the brief to save");
       tab("homes");
+      await until(() => /4/.test($("#people-box .filter-value").textContent), "the list to follow");
       return [(await saved()).config.search, rent(), $("#people-box .filter-value").textContent];""")
     assert (search["residents"], search["budget_per_person"], search["max_rent"]) == (4, 1300, 5200)
     assert (shown, detail) == ("Up to $1,300 each", "4 people")

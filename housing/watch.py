@@ -58,7 +58,7 @@ def describe_home(event: dict) -> str:
     if trips:
         lines.append(", ".join(trips))
     if home["unknown"]:
-        lines.append("Ask about: " + ", ".join({"income_restricted": "income limits or a waiting list", "short_stay": "the price of a longer lease"}.get(x) or x.replace("_", " ") for x in home["unknown"]))
+        lines.append("Ask about: " + ", ".join({"income_restricted": "income limits or a waiting list", "short_stay": "the price of a longer lease", "per_bed": "whether the price is for one bed"}.get(x) or x.replace("_", " ") for x in home["unknown"]))
     if home["url"]:
         lines.append(home["url"])
     return "\n".join(lines)
