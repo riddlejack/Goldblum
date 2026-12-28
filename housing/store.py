@@ -515,7 +515,9 @@ def export_csv(rows):
 
 
 _UNIT_WORD = r"(?:apartment|apt|unit|suite|ste|flat)"
-_UNIT_IN_ADDRESS = re.compile(rf"(?:\b{_UNIT_WORD}\b\.?\s*#?\s*|#\s*)(\d[a-z0-9-]*|[a-z]-?\d*[a-z]?)(?![a-z0-9])")
+_UNIT_IN_ADDRESS = re.compile(rf"(?:\b{_UNIT_WORD}\b\.?\s*#?\s*|#\s*)(\d[a-z0-9-]*|[a-z]-?\d*[a-z]?|garden|gdn|bsmt|basement|coach|rear)(?![a-z0-9])")
+_UNIT_AFTER_DASH = re.compile(r"\s-\s+(?:(\d+)\s*-\s*)?(\d[a-z0-9-]{0,7}|[a-z]\d{0,4}|garden|gdn|bsmt|basement|coach|rear)\s*(?=,|$)")  # "- 1F" or "- 952-505"
+_UNIT_ALONE = re.compile(r"\d{1,4}[a-z]{0,2}|[a-z](?:\d{3,4})?|garden|gdn|bsmt|basement|coach|rear")  # "Oak St, 2E, Chicago", but not "Oak Rd, E1, London"
 _STREET_TYPES = {
     "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "boulevard": "blvd", "drive": "dr", "lane": "ln",
     "court": "ct", "place": "pl", "terrace": "ter", "parkway": "pkwy", "square": "sq", "circle": "cir", "trail": "trl",
@@ -555,7 +557,12 @@ def _parse_address(raw) -> dict:
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     found = _UNIT_IN_ADDRESS.search(text)
     unit = _norm_unit(found.group(1)) if found else ""
-    parts = [re.findall(r"\w+", part) for part in _UNIT_IN_ADDRESS.sub(" ", text).split(",")]
+    text = _UNIT_IN_ADDRESS.sub(" ", text)
+    if not unit and (dashed := _UNIT_AFTER_DASH.search(text)):
+        door, unit = dashed.groups()
+        unit = _norm_unit(unit if not door or text.lstrip().startswith(door) else f"{door}-{unit}")
+        text = _UNIT_AFTER_DASH.sub(" ", text, count=1)
+    parts = [re.findall(r"\w+", part) for part in text.split(",")]
     parts = [part for part in parts if part]
     at = next((i for i, part in enumerate(parts) if _is_street_line(part, first=i == 0)), None)
     if at is None:
@@ -570,6 +577,8 @@ def _parse_address(raw) -> dict:
         tail, words = words[end + 1:], words[: end + 1]
         if not unit and len(tail) == 1 and re.fullmatch(r"\d{1,4}[a-z]?|[a-z]\d{1,3}", tail[0]):
             unit, tail = tail[0], []
+        elif not unit and at + 2 < len(parts) and len(parts[at + 1]) == 1 and _UNIT_ALONE.fullmatch(parts[at + 1][0]):
+            unit, rest = parts[at + 1][0], rest[1:]
         rest = tail + rest
     return {
         "street": " ".join(words),
@@ -582,7 +591,11 @@ def _parse_address(raw) -> dict:
 def _home_facts(row) -> dict:
     facts = _parse_address(row.get("address"))
     if row.get("unit"):
-        facts["unit"] = _norm_unit(row["unit"]) or facts["unit"]
+        door = facts["street"].split(" ")[0]
+        named = re.fullmatch(rf"\s*{re.escape(door)}\s*-\s*(\w.*)", str(row["unit"])) if door else None  # "952-505" at number 952
+        facts["unit"] = _norm_unit(named.group(1) if named else row["unit"]) or facts["unit"]
+    elif row.get("grain") == "property":
+        facts["unit"] = ""  # An ad for a whole building names no home in it.
     row_id = str(row["id"])
     facts["source"] = str(row.get("source") or row_id.split(":", 1)[0])
     facts["grain"], facts["title"] = row.get("grain"), row.get("title")
@@ -632,8 +645,8 @@ def _same_place(a, b) -> bool | None:
     apart = _metres_apart(a, b)
     if apart is not None and apart > 2000:
         return False
-    if a["postcode"] and b["postcode"]:
-        return a["postcode"] == b["postcode"]
+    if a["postcode"] and b["postcode"]:  # Sites do disagree on a building's postcode; its pins settle it.
+        return a["postcode"] == b["postcode"] or apart is not None and apart <= 150
     if a["place"] and b["place"] and (a["place"] <= b["place"] or b["place"] <= a["place"]):
         return True
     if apart is not None:
@@ -663,7 +676,7 @@ def _conflict(a, b) -> bool:
     """Known facts that two copies of one home cannot disagree on."""
     if a["unit"] and b["unit"] and a["unit"] != b["unit"]:
         return True
-    if a["source"] == b["source"] and not (a["unit"] and a["unit"] == b["unit"]) and not _repost(a, b):
+    if a["source"] == b["source"] and (a["grain"] == "floorplan") == (b["grain"] == "floorplan") and not (a["unit"] and a["unit"] == b["unit"]) and not _repost(a, b):
         return True
     return _within(a["bedrooms"], b["bedrooms"], 0) is False or _rent_within(a, b, 0.20) is False
 
@@ -671,13 +684,14 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Five kinds of evidence count, strongest first:
+    Six kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
     2. The same address on two different sites where one or both omit the unit, with equal bedrooms,
-       agreeing baths and size, and rents within 2%. Not used when the building shows more than one home
-       on any site or under any unit name: towers rent identical floorplans at identical prices.
+       agreeing baths and size, and rents within 2%. When the building shows more than one home on any site or
+       under any unit name, the baths must be stated and the rents equal: towers rent identical floorplans at identical
+       prices, so an ad that fits two of its homes joins neither.
     3. One of them has no street address: pins within 60 m, equal beds and baths, matching known size and equal rent.
 
     4. The same site carrying one home several times: exactly the same pin, equal bedrooms and nearly equal rents (see
@@ -685,9 +699,11 @@ def duplicate_groups(rows):
     5. The same street address and bedrooms, where one ad is for all the building's homes of that size and the other names
        no unit of its own. On two sites baths agree and rents are within 20%, or one gives none. On one site both are
        such ads, at the same pin and rent.
+    6. An ad for all the building's homes of one size, when a home of that size with a unit of its own is listed there within
+       2% of its price: the ad is already covered by that home, and joins the one nearest in price.
 
     For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
-    Floorplans group only by 5, and whole buildings only by 4 and 5.
+    Floorplans group only by 5 and 6, and whole buildings only by 4 and 5.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -734,15 +750,17 @@ def duplicate_groups(rows):
         per_source: dict = {}
         for i in members:
             per_source.setdefault(facts[i]["source"], set()).add(facts[i]["unit"] or f"ad {cluster[i][0]}")
-        if len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values()):
+        several = len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values())
+        if several:
             shared_buildings.update(members)
-            continue
         for i in by_unit.get("", []):
             for j in members:
                 a, b = facts[i], facts[j]
                 if i == j or (not b["unit"] and j < i) or a["source"] == b["source"]:
                     continue
-                if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.02):
+                if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.0 if several else 0.02):
+                    continue
+                if several and not _within(a["bathrooms"], b["bathrooms"], 0):
                     continue
                 if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
                     continue
@@ -791,6 +809,21 @@ def duplicate_groups(rows):
 
     for i, j in [edge for edge in edges if only_match(*edge) and only_match(edge[1], edge[0])]:
         join(i, j)
+
+    named: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and home["street"] and home["unit"] and home["asked"] and home["bedrooms"] is not None:
+            named.setdefault((home["street"], home["bedrooms"]), []).append(i)
+    for key, members in plans.items():
+        for i in members:
+            if facts[i]["grain"] != "floorplan" or not facts[i]["asked"] or any(facts[x]["unit"] for x in cluster[i]):
+                continue
+            near = [j for j in named.get(key, []) if _rent_within(facts[i], facts[j], 0.02) and _same_place(facts[i], facts[j])
+                    and _within(facts[i]["bathrooms"], facts[j]["bathrooms"], 0) is not False]
+            for j in sorted(near, key=lambda j: (abs(facts[i]["asked"] - facts[j]["asked"]), str(ids[j]))):
+                join(i, j)
+                if cluster[i] is cluster[j]:
+                    break
 
     groups, seen = [], set()
     for i in range(len(rows)):

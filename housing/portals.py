@@ -387,6 +387,9 @@ def _parse_rentable(html: str, base_url: str, source: str, observed_at: str) -> 
         seen.add(provider_id)
         title = base._first(card, lambda node: node.tag == "a" and bool(base._text(node))
                             and "contact" not in base._text(node).lower())
+        street = base._text(title)
+        if address and not re.search(r"\d", address) and re.match(r"\d+(?:-\d+)?[A-Z]?\s+(?!(?:bed|br|bd|bath|room|unit|car)\w*\b)\w", street, re.I):
+            address = street if address in street else f"{street}, {address}"  # Many homes carry their street in the title and only the town below it.
         rows.append(base._listing(
             source=source,
             provider_id=provider_id,

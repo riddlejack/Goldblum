@@ -45,7 +45,8 @@ def parse_zumper(html: str, base_url: str, source: str, observed_at: str) -> lis
         seen.add(provider_id)
         address, unit = base._extract_unit(base._as_text(item.get("address")))
         town = ", ".join(filter(None, (item.get("city"), f"{item.get('state') or ''} {item.get('zipcode') or ''}".strip())))
-        smallest, largest = item.get("min_square_feet") or None, item.get("max_square_feet") or None
+        # Zumper fills an unknown size with the largest number it can store.
+        smallest, largest = (size if size and size < 50_000 else None for size in (item.get("min_square_feet"), item.get("max_square_feet")))
         baths = item.get("min_bathrooms")
         halves = item.get("min_all_bathrooms") or []
         if isinstance(baths, (int, float)) and len(halves) == 2 and halves[1]:
@@ -90,6 +91,10 @@ def parse_domu(payload: str, base_url: str, source: str, observed_at: str) -> li
         building = item.get("type") == "building"
         beds = _domu_beds(item.get("bedroom") if building else item.get("bedroom_formatted"))
         address, unit = base._extract_unit(base._as_text(item.get("title" if building else "address")))
+        # Towers advertise a size, not a home: "#2/1.5" is two beds and one and a half baths.
+        size_only = None if building else re.search(r"(?i)\s*#\s*(?:\d(?:\.\d)?/\d(?:\.\d)?|studio|convertible)\b[^,]*", address or "")
+        if size_only:
+            address, unit = address.replace(size_only[0], ""), None
         town = re.search(r",\s*([^,]+,\s*[A-Z]{2}(?:\s+\d{5})?)\s*$", str(item.get("address") or ""))
         if town and address and town.group(1) not in address:
             address = f"{address}, {town.group(1)}"
@@ -97,7 +102,7 @@ def parse_domu(payload: str, base_url: str, source: str, observed_at: str) -> li
         row = base._listing(
             source=source, provider_id=f"{item['nid']}-{beds}bed" if building else str(item["nid"]),
             url=urljoin(base_url, f"/node/{item['nid']}"), title=base._as_text(item.get("title")),
-            address=address, unit=None if building else unit, grain="floorplan" if building else "unit",
+            address=address, unit=None if building else unit, grain="floorplan" if building or size_only else "unit",
             rent=base._money(str(item.get("price") or item.get("price_formatted") or "")), bedrooms=beds,
             bathrooms=base._coerce_number(item.get("bathroom_formatted")) if not building else None,
             sqft=(base._coerce_number(item.get("area")) or None) if not building else None,

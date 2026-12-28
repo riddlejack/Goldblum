@@ -188,9 +188,36 @@ def test_unit_missing_on_one_site_groups_only_when_unambiguous():
     # A second home in the building, on either site, makes the bare listing ambiguous.
     assert ids(named, bare, home("zil:3", address=street, unit="2", grain="unit")) == []
     assert ids(named, bare, home("cl:4", address=street)) == []
+    # Unless only one of them has its exact rent, and its baths are known.
+    dearer = home("zil:3", address=street, unit="2", grain="unit", rent=named["rent"] + 40)
+    assert ids(named, bare, dearer) == [["cl:2", "zil:1"]]
+    assert ids(named, {**bare, "bathrooms": None}, dearer) == []
     assert ids(named, {**bare, "rent": 3300}) == []
     assert ids(named, {**bare, "bedrooms": None}) == []
-    assert ids(named, {**bare, "grain": "floorplan"}) == []
+    # An ad for every home of this size is covered by the nearest priced one, and never joins two homes together.
+    size = {**bare, "grain": "floorplan"}
+    assert ids(named, size) == [["cl:2", "zil:1"]]
+    assert ids(named, size, home("zil:3", address=street, unit="2", grain="unit", rent=named["rent"] * 1.01)) == [["cl:2", "zil:1"]]
+    assert ids(named, {**size, "rent": named["rent"] * 1.1}) == []
+
+
+def test_a_unit_that_repeats_the_house_number_is_the_same_unit():
+    street = "952 W Example Ave, Chicago, IL 60640"
+    plain = home("domu:1", address=street, unit="505", grain="unit")
+    assert ids(plain, home("af:2", address="952 W. Example Ave. - 952-505, Chicago, IL 60640", grain="unit")) == [["af:2", "domu:1"]]
+    assert ids(plain, home("af:2", address=street, unit="952-505", grain="unit")) == [["af:2", "domu:1"]]
+    assert ids(plain, home("af:2", address=street, unit="952-506", grain="unit")) == []
+    for address, unit in (("7612 S Example Ave, 2E, Chicago, IL 60649", "2e"), ("5527 S. Example Ave - 1F, Chicago, IL", "1f"),
+                          ("6700 S Example Ave Apt GDN, Chicago, IL", "gdn"), ("7201 S Example Dr - 409-1, Chicago, IL", "4091"),
+                          ("10 Example Rd, E1, London", ""), ("1204 W Example St, Chicago, IL", "")):
+        assert _parse_address(address)["unit"] == unit
+
+
+def test_a_postcode_two_sites_disagree_on_is_settled_by_the_pins():
+    one = home("domu:1", address="6343 N Example Ave, Chicago, IL 60645", unit="3E", grain="unit", lat=41.9972, lon=-87.6883)
+    two = home("redfin:2", address="6343 N Example Ave, Chicago, IL 60659", unit="3E", grain="unit", lat=41.9972, lon=-87.6884)
+    assert ids(one, two) == [["domu:1", "redfin:2"]]
+    assert ids(one, {**two, "lat": 42.01}) == []
 
 
 def test_one_building_on_two_sites_is_one_home_per_size():
@@ -200,7 +227,7 @@ def test_one_building_on_two_sites_is_one_home_per_size():
     assert ids(one, two) == [["aptlist:2", "rentable:1"]]
     assert ids(one, {**two, "rent": None}) == [["aptlist:2", "rentable:1"]]
     assert ids(one, {**two, "grain": "unit", "title": street, "unit": None}) == [["aptlist:2", "rentable:1"]]
-    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204"}, {"source": "rentable"}):
+    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204", "rent": one["rent"] * 1.1}, {"source": "rentable"}):
         assert ids(one, {**two, **other}) == []
 
 
