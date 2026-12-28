@@ -1,11 +1,14 @@
 """Put the public page together: python site/build.py [OUT] (default dist/site). Add --serve to look at it on 127.0.0.1:8899."""
 
 import functools
+import gzip
 import http.server
 import json
 import shutil
 import sys
 import tempfile
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 SITE = Path(__file__).parent
@@ -14,12 +17,15 @@ SHARED = ["reach.js", "fonts", "vendor/leaflet"]  # the app's own copies, so the
 REPO = "https://github.com/riddlejack/Goldblum"
 DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every apartment here is invented, the photos are <a href="photos/CREDITS.txt">stock pictures</a> of other buildings, and nothing you change is saved.
       <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
+SNAPSHOT = SITE / "snapshot.json.gz"  # one city's real listings on one day, made by site/make_snapshot.py
+SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes:,} apartments from {sites} sites, not a live search, so some are gone by now. Each one links to its own ad. The people are made up, and nothing you change is saved.
+      <a href="{repo}#readme">Install Goldblum</a> for today's listings in your city.</p></aside>"""
 PHOTOS = {  # Stock pictures, credited in demo/photos/CREDITS.txt. The rest say "No photo", as some real ads do.
     "example-manager:south-loop-4b": "brandon-griggs-wR11KBaB86U", "example-managebuilding:chinatown-4n": "krzysztof-hepner-978RAXoXnH4",
     "example-showmojo:river-west-2b": "bernard-hermant-CLKGGwIBTaY", "example-appfolio:loop-2207": "saru-robert-9rP3mxf8qWI",
     "example-craigslist:little-italy-2w-board": "phil-hearing-IYfp2Ixe9nM", "example-showmojo:bronzeville-2c": "i-do-nothing-but-love-lAyXdl1-Wmc",
 }
-SKIP = shutil.ignore_patterns("build.py", "make-examples.mjs", "__pycache__", ".*")
+SKIP = shutil.ignore_patterns("build.py", "make_snapshot.py", "snapshot.json.gz", "make-examples.mjs", "__pycache__", ".*")
 
 
 def build(out: Path) -> Path:
@@ -30,12 +36,36 @@ def build(out: Path) -> Path:
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target)
-    build_demo(out / "demo")
+    build_demo(out / "demo", SNAPSHOT if SNAPSHOT.exists() else None)
     return out
 
 
-def build_demo(out: Path) -> None:
-    """The app itself on the bundled invented apartments, with its server's answers saved to a file."""
+def open_snapshot(store, saved: dict) -> None:
+    """Put a saved city into an empty workspace: its listings, the example people and their commutes."""
+    from housing.config import save_config
+    from housing.wholecity import app_rows
+    save_config(store.workspace, saved["config"])
+    store.import_rows(app_rows(saved["homes"]))
+    if saved.get("routes"):
+        (store.workspace / "routes.json").write_text(json.dumps(saved["routes"]), encoding="utf-8")
+
+
+def one_row_each(current: dict, homes: list[dict]) -> None:
+    """The snapshot already has one row for each home, so its own links say where else each was listed."""
+    links = {home["id"]: home["links"] for home in homes}
+    for item in current["scored"]:
+        item["group_lead"] = item["listing_id"]
+        item["also_on"] = [{"listing_id": item["listing_id"], "source": link["source"], "url": link["url"], "rent": link["rent"], "effective_monthly_cost": link["rent"]}
+                           for link in links[item["listing_id"]][1:]]
+    current["duplicate_groups"] = []
+    ads = Counter(link["source"] for home in homes for link in home["links"])
+    current["status"]["ads"] = dict(ads.most_common())
+    names = {link["source"]: link["site"] for home in homes for link in home["links"]}
+    current["config"]["sources"] = [{"id": source, "name": name} for source, name in sorted(names.items())]
+
+
+def build_demo(out: Path, snapshot: Path | None = None) -> None:
+    """The app itself on a saved city, or on the bundled invented apartments, with its server's answers saved to a file."""
     sys.path.insert(0, str(SITE.parent))
     from housing.cli import seed_demo, state
     from housing.picks import code_of
@@ -44,8 +74,20 @@ def build_demo(out: Path) -> None:
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         store = Store(Path(folder) / "demo")
-        seed_demo(store)
+        saved = json.loads(gzip.decompress(snapshot.read_bytes())) if snapshot else None
+        if saved:
+            open_snapshot(store, saved)
+        else:
+            seed_demo(store)
         current = state(store)
+        bar = DEMO_BAR
+        if saved:
+            if not current["routes"].get("results"):
+                raise SystemExit("The snapshot's commutes no longer match its homes. Run site/make_snapshot.py again.")
+            one_row_each(current, saved["homes"])
+            day = datetime.fromisoformat(max(home["last_seen"] for home in saved["homes"]))
+            sites = {link["source"] for home in saved["homes"] for link in home["links"]}
+            bar = SNAPSHOT_BAR.format(city=saved["config"]["city"].split(",")[0], day=f"{day:%B} {day.day}, {day.year}", homes=saved["summary"]["unique"], sites=len(sites), repo=REPO)
         table = export_csv(store.listings())
     page = render_share_html(current["listings"], current["config"], current["rankings"], picks=current["picks"])
     current["routes"].pop("results")
@@ -64,7 +106,7 @@ def build_demo(out: Path) -> None:
         ('<script src="/app.js"', '<script src="demo.js" defer></script>\n    <script src="app.js"'),
         ('"/api/share.html"', '"shortlist.html"'), ('"/api/export.csv"', '"apartments.csv"'),
         ("<title>Goldblum</title>", "<title>Goldblum demo: rank apartments by everyone's commute</title>"),
-        ("    </header>\n\n    <main", f"    </header>\n    {DEMO_BAR}\n\n    <main"),
+        ("    </header>\n\n    <main", f"    </header>\n    {bar}\n\n    <main"),
         ("Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.",
          f'<a href="{REPO}">Goldblum</a> is free and open source, and runs on your own computer.'),
     ):

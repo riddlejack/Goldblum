@@ -106,7 +106,7 @@ def collect_city(store, city: str, say: Callable[[str], None] = print) -> dict:
 
 
 def _site(row: dict) -> str:
-    return SITE_NAMES.get(str(row["source"]).split("-")[0], "Manager's own site")
+    return SITE_NAMES.get(str(row["source"]).split("-")[0], "the manager's own site")
 
 
 def snapshot(rows: list[dict], city: str, rings: list | None, first_seen: dict | None = None) -> tuple[list[dict], dict]:
