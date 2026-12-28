@@ -1,7 +1,8 @@
 """Turn what `goldblum city` saved into the demo's data: python site/make_snapshot.py FOLDER_WITH_LISTINGS_JSON
 
 Adds the example people from housing/examples and times their commutes with Transitous, then writes site/snapshot.json.gz.
-It holds facts and links only: no ad text, photos or contact details.
+It holds facts and links only: no ad text, photos or contact details. Homes found only on a site that leaves old ads up
+are left out. Apartments inside the example limits get exact commutes, and the rest a rough figure the app shows as "about".
 """
 
 import gzip
@@ -14,11 +15,22 @@ SITE = Path(__file__).parent
 sys.path[:0] = [str(SITE), str(SITE.parent)]
 
 
-def make(folder: Path, out: Path, timed=None) -> dict:
+def commutes(store) -> dict:
+    from housing.cli import _worth_timing
+    from housing.config import load_config
+    from housing.routing import compute_routes
+    config, listings = load_config(store.workspace), store.listings()
+    exact = {row["id"] for row in listings if _worth_timing(row, config["search"])}
+    routes = compute_routes(listings, config, SITE.parent / "dist/snapshot-routing", exact=exact)  # Kept, so a second run asks only what is missing.
+    print(f"{len(exact):,} homes timed exactly, with {routes['engine']['metadata']['requests_made']} requests to Transitous")
+    return routes
+
+
+def make(folder: Path, out: Path, timed=commutes) -> dict:
     from build import open_snapshot
-    from housing.cli import route
     from housing.store import Store
-    homes = json.loads((folder / "listings.json").read_text(encoding="utf-8"))
+    from housing.wholecity import often_old
+    homes = [home for home in json.loads((folder / "listings.json").read_text(encoding="utf-8")) if not often_old(home)]
     summary = json.loads((folder / "summary.json").read_text(encoding="utf-8"))
     config = json.loads((SITE.parent / "housing/examples/household.json").read_text(encoding="utf-8"))
     config["city"] = summary["city"]
@@ -27,7 +39,7 @@ def make(folder: Path, out: Path, timed=None) -> dict:
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as place:
         store = Store(Path(place) / "snapshot")
         open_snapshot(store, saved)
-        saved["routes"] = (timed or route)(store)
+        saved["routes"] = timed(store)
     out.write_bytes(gzip.compress(json.dumps(saved, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), 9, mtime=0))
     return saved
 

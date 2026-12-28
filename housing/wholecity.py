@@ -24,6 +24,14 @@ KINDS = {"floorplan": "one size in a building, from its lowest price", "property
 SITE_NAMES = {"apartmentlist": "Apartment List", "rentable": "Rentable", "affordablehousing": "AffordableHousing.com", "craigslist": "Craigslist",
               "zumper": "Zumper", "domu": "Domu", "redfin": "Redfin", "apartments": "Apartments.com", "rentcafe": "RentCafe", "zillow": "Zillow"}
 
+# Its pages say "available now" for years: of 40 homes found only there, 16 were posted over a year ago (Chicago, December 28, 2026).
+OFTEN_OLD = {"AffordableHousing.com"}
+
+
+def often_old(home: dict) -> bool:
+    """Whether a home is only on a site that leaves old ads up, so nothing else says it is still for rent."""
+    return {link["site"] for link in home["links"]} <= OFTEN_OLD
+
 
 def city_limits(city: str, folder) -> list | None:
     """The city's legal boundary from the US Census as rings of (lon, lat), kept in the workspace; None outside the US."""
@@ -135,10 +143,11 @@ def snapshot(rows: list[dict], city: str, rings: list | None, first_seen: dict |
             entry = by_site.setdefault(site, {"homes": 0, "only_here": 0})
             entry["homes"] += 1
             entry["only_here"] += len(sites) == 1
-    apartments = [home for home in homes if ROOM_TAG not in home["flags"]]
+    rooms = sum(ROOM_TAG in home["flags"] for home in homes)
+    apartments = [home for home in homes if ROOM_TAG not in home["flags"] and not often_old(home)]
     kinds = [KINDS.get(home["grain"], "an ad, exact home not stated") for home in apartments]
     return homes, {"city": city, "raw_rows": len(rows), "rows_in_city": len(kept), "rows_place_unknown": sum(a is None for _, a in judged),
-                   "unique": len(apartments), "rooms": len(homes) - len(apartments), "on_more_than_one_site": shared, "by_site": by_site,
+                   "unique": len(apartments), "rooms": rooms, "maybe_old": len(homes) - rooms - len(apartments), "on_more_than_one_site": shared, "by_site": by_site,
                    "by_kind": {kind: kinds.count(kind) for kind in sorted(set(kinds))},
                    "states": {fact: sum(h[fact] is not None for h in apartments) for fact in FACTS}}
 
@@ -149,4 +158,4 @@ def app_rows(homes: list[dict]) -> list[dict]:
              "observed_at": home["last_seen"], "parser_version": "city-snapshot-v1"} for home in homes]
 
 
-__all__ = ["app_rows", "city_limits", "collect_city", "in_city", "inside", "snapshot"]
+__all__ = ["app_rows", "city_limits", "collect_city", "in_city", "inside", "often_old", "snapshot"]
