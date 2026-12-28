@@ -642,18 +642,36 @@ def city_command(args) -> int:
 def window_command(args) -> int:
     from . import chrome
     store = _city_store(args)
+    path = store.workspace / "window.json"
+    progress = {}
+    if args.resume and path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous.get("city") != args.city or previous.get("version") != 1:
+            raise SystemExit("This workspace has no compatible window checkpoint for that city.")
+        progress = previous["sites"]
+
+    def checkpoint(sites):
+        _write_private(path, {"version": 1, "city": args.city, "read_at": datetime.now(timezone.utc).isoformat(), "sites": sites})
+
+    folder = store.workspace / "window-pages"
+    if not args.resume and path.exists():
+        raise SystemExit("This workspace already has window results. Use --resume or choose a different workspace.")
+    if args.pages < 1:
+        raise SystemExit("--pages must be at least 1.")
     print("Opening a separate Chrome window with none of your accounts in it. If a site asks whether you are human, answer it there.\n"
           "Closing the window stops the search.", flush=True)
-    window = chrome.Window(store.workspace / "chrome")
+    window = chrome.Window(store.workspace / "chrome", reuse=args.resume)
     saved = []
     try:
-        report = chrome.read_city(window, args.city, args.sites or list(chrome.SITES), args.pages, store.workspace / "window-pages",
-                                  lambda rows: saved.append(store.import_rows(rows)["received"]), lambda text: print(text, flush=True))
+        report = chrome.read_city(window, args.city, args.sites or list(chrome.SITES), args.pages, folder,
+                                 lambda rows: saved.append(store.import_rows(rows)["received"]), lambda text: print(text, flush=True),
+                                 progress=progress, checkpoint=checkpoint)
     finally:
-        window.close()
-    _write_private(store.workspace / "window.json", {"city": args.city, "read_at": datetime.now(timezone.utc).isoformat(), "sites": report})
+        if not window.keep_open:
+            window.close()
+    checkpoint(report)
     print(f"{sum(saved):,} listings saved in {store.workspace}")
-    return 0 if saved else 1
+    return 0 if saved or any(entry["homes"] for entry in report.values()) else 1
 
 
 def main(argv=None):
@@ -702,6 +720,7 @@ def main(argv=None):
                        description="Open the first result pages of Zillow, Apartments.com and others in a separate Chrome window, at a person's pace.")
     p.add_argument("city", help='for example "Chicago, IL"')
     p.add_argument("--pages", type=int, default=3, help="result pages to read on each site (default 3)")
+    p.add_argument("--resume", action="store_true", help="carry on from the last saved page in this workspace")
     p.add_argument("--sites", nargs="+", choices=("redfin", "apartments", "rentcafe", "zillow", "zumper", "realtor"), help="only these sites")
     p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
