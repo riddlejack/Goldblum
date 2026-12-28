@@ -24,7 +24,7 @@
     price: (words.replace(/\$[\d,]+\s*off\b/gi, "").match(/\$[\d,]+/) || [""])[0], beds: (words.match(/studio(?:\s*-\s*\d+)?|\d+(?:\s*-\s*\d+)?(?=\s*(?:beds?|bds?|br)\b)/i) || [""])[0],
     baths: (words.match(/[\d.]+(?:\s*-\s*[\d.]+)?(?=\s*(?:baths?|ba)\b)/i) || [""])[0], sqft: (words.match(/[\d,]+(?:\s*-\s*[\d,]+)?(?=\s*sq\.? ?ft)/i) || [""])[0], ...extra,
   });
-  let total = null, pages = null, next = null;
+  let total = null, pages = null, next = null, search = null;
   if (host === "redfin.com") {
     total = (text.match(/([\d,]+) rentals?/) || [])[1];
     // The page links only reach a few pages ahead; "Viewing page 2 of 149" is the real count.
@@ -150,7 +150,8 @@
     }
   } else if (host === "zillow.com") {
     try {
-      const state = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.searchPageState.cat1;
+      const { cat1: state, queryState } = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.searchPageState;
+      if (queryState) search = { regionSelection: queryState.regionSelection, mapBounds: queryState.mapBounds };
       total = state.searchList.totalResultCount; pages = state.searchList.totalPages;
       state.searchResults.listResults.forEach((h) => add(String(h.zpid || h.lotId), h.detailUrl, h.buildingName || h.statusText, [h.address, h.addressZipcode && !String(h.address).includes(h.addressZipcode) ? h.addressZipcode : ""].join(" "),
         `${h.price || ""} ${h.beds === 0 ? "studio" : h.beds ? h.beds + " bds" : ""} ${h.baths ? h.baths + " ba" : ""} ${h.area ? h.area + " sqft" : ""}`,
@@ -158,5 +159,5 @@
         (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), {}));
     } catch { /* the caller reports a page with no homes */ }
   }
-  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}) };
+  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}), ...(search && {search}) };
 })()

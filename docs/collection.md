@@ -36,7 +36,7 @@ Apartment List, Rentable, AffordableHousing.com and US property managers give st
 Zillow, Realtor.com, Redfin and RentCafe mostly refuse a plain request, and so does Zumper at times. A small extension reads them in the Chrome you already use, in US cities.
 
 - **Adding it.** Press **Read them in my Chrome** on the search form or under **Brief & sources**. Goldblum puts a folder called `Goldblum for Chrome` in your home folder and shows three steps to load it. Remove it at `chrome://extensions` whenever you like.
-- **What it does.** During a search it opens one tab for each site, goes to your search and turns the pages, three seconds apart and at most 25 pages a site. Listings appear as each page is read, and the tabs close by themselves.
+- **What it does.** During a search it opens one tab for each site, goes to your search and turns the pages, three seconds apart and at most 60 pages a site. Your bedrooms and rent go into the address where the site has a way to say them, so it reads only what could fit. Listings appear as each page is read, and the tabs close by themselves.
 - **When a site checks for a person,** its tab comes forward and waits up to 15 minutes for you. The extension never answers a check. After three checks from one site it stops there.
 - **When a site refuses,** Goldblum stops reading it, in later searches too, until you turn it back on under **Brief & sources**.
 - **What it can reach.** Only those five sites and Goldblum's own page. It refuses any address that isn't a rental search page. What it reads goes to Goldblum on your computer and nowhere else.

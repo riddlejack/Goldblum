@@ -590,7 +590,9 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP,
                 progress("collect", "running", f"{name}: {_plural(summary['homes'], 'apartment')}")
 
         cli.collect(store, progress=heard)
-        if not enabled:
+        if not enabled and config.get("sources") and not reading:
+            problem("collect", "Every source is turned off. Turn some on under Brief & sources.")
+        elif not enabled and not reading:
             problem("collect", f"There is no ready-made source for {config['city']} yet. Add a local property manager or a listings page in the app under Brief & sources.")
         if reading:
             progress("collect", "running", "Waiting for the sites open in your Chrome ...")

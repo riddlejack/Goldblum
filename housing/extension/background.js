@@ -4,9 +4,9 @@
 // whether you're human, its tab comes to the front and waits for you. When a site refuses, it closes the tab.
 
 const PAGES = {
-  zillow: /^https:\/\/www\.zillow\.com\/[a-z0-9-]+\/rentals\/(?:[\w.,-]+\/)*$/,
+  zillow: /^https:\/\/www\.zillow\.com\/[a-z0-9-]+\/rentals\/(?:\d+_p\/)?(?:\?searchQueryState=[\w%.~-]+)?$/,
   realtor: /^https:\/\/www\.realtor\.com\/apartments\/[A-Za-z-]+_[A-Z]{2}(?:\/[\w-]+)*$/,
-  redfin: /^https:\/\/www\.redfin\.com\/city\/\d+\/[A-Z]{2}\/[\w-]+\/rentals(?:\/[\w=,.-]+)*$/,
+  redfin: /^https:\/\/www\.redfin\.com\/city\/\d+\/[A-Z]{2}\/[\w-]+\/apartments-for-rent(?:\/[\w=,.-]+)*$/,
   rentcafe: /^https:\/\/www\.rentcafe\.com\/[a-z0-9-]*apartments-for-rent\/[a-z0-9-]+\/(?:[a-z0-9-]+\/)*(?:\?[\w=&-]*)?$/,
   zumper: /^https:\/\/www\.zumper\.com\/apartments-for-rent\/[a-z0-9-]+(?:\/[a-z0-9-]+)*(?:\?[\w=&-]*)?$/,
 };

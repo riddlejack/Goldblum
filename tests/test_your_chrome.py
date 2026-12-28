@@ -3,11 +3,13 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 import shutil
 import ssl
 import subprocess
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -34,18 +36,69 @@ def first(store, site):
     return next(row for row in your_chrome.plan(store)["sites"] if row["site"] == site)
 
 
+CITY = {"regionSelection": [{"regionId": 17426, "regionType": 6}], "mapBounds": {"west": -88.1, "east": -87.3, "south": 41.5, "north": 42.1}}
+
+
+def asked(url):
+    """The limits and place a Zillow address holds."""
+    state = json.loads(parse_qs(urlsplit(url).query)["searchQueryState"][0])
+    return state["filterState"].get("beds"), state["filterState"].get("mp"), state.get("regionSelection"), state["pagination"]
+
+
 def test_each_page_is_saved_and_leads_to_the_next(store):
+    take = lambda url, **page: your_chrome.take(store, {"site": "zillow", "url": url, "page": page})
     ready = first(store, "zillow")
-    assert ready["url"] == "https://www.zillow.com/chicago-il/rentals/3-_beds/" and ready["status"] == "ready"
-    after = your_chrome.take(store, {"site": "zillow", "url": ready["url"], "page": {"homes": [home(1), home(2), home(3, url="https://elsewhere.test/3")], "total": 3, "pages": 2}})
-    assert (after["homes"], after["pages"], after["of"], after["url"]) == (2, 1, 2, "https://www.zillow.com/chicago-il/rentals/3-_beds/2_p/")
+    assert ready["url"] == "https://www.zillow.com/chicago-il/rentals/" and ready["status"] == "ready"
+    # The city's own page says which city it is, and the searches with limits follow.
+    after = take(ready["url"], homes=[home(1), home(2), home(3, url="https://elsewhere.test/3")], total=9000, pages=20, search=CITY)
+    assert (after["homes"], after["pages"], after["of"]) == (2, 1, None)
+    assert after["url"].startswith("https://www.zillow.com/chicago-il/rentals/?searchQueryState=")
+    assert asked(after["url"]) == ({"min": 3}, {"max": 3900}, CITY["regionSelection"], {})
     assert {row["source_id"] for row in store.listings()} == {"1", "2"}
     with pytest.raises(ValueError, match="was not waiting"):  # a second tab, or a page asked for twice
-        your_chrome.take(store, {"site": "zillow", "url": ready["url"], "page": {"homes": [home(9)]}})
-    end = your_chrome.take(store, {"site": "zillow", "url": after["url"], "page": {"homes": [home(4)], "pages": 2}})
-    assert (end["status"], end["url"], end["homes"]) == ("done", None, 3)
+        take(ready["url"], homes=[home(9)])
+    second = take(after["url"], homes=[home(4)], total=50, pages=2)
+    assert second["url"].startswith("https://www.zillow.com/chicago-il/rentals/2_p/?") and asked(second["url"])[1:] == ({"max": 3900}, CITY["regionSelection"], {"currentPage": 2})
+    assert (second["pages"], second["of"]) == (2, 3)
+    end = take(second["url"], homes=[home(5)], total=50, pages=2)
+    assert (end["status"], end["url"], end["homes"]) == ("done", None, 5 - 1)
     your_chrome.begin(store)
     assert first(store, "zillow") == ready
+
+
+def test_more_than_zillow_shows_is_asked_for_in_two_halves(store):
+    take = lambda url, **page: your_chrome.take(store, {"site": "zillow", "url": url, "page": page})
+    after = take(first(store, "zillow")["url"], homes=[home(1)], pages=20, search=CITY)
+    prices = [home(n, price=f"${1000 + 200 * n:,}") for n in range(1, 13)]
+    low = take(after["url"], homes=prices, total=1900, pages=20)
+    assert asked(low["url"])[1] == {"max": 2400}
+    high = take(low["url"], homes=[home(30)], total=1, pages=1)
+    assert asked(high["url"])[1] == {"min": 2401, "max": 3900}
+    assert take(high["url"], homes=[], total=0, pages=0)["status"] == "done"
+
+
+def test_a_site_that_ignores_the_limits_is_stopped(store):
+    url = first(store, "realtor")["url"]
+    homes = [home(n, url=f"https://www.realtor.com/{n}", beds="1 bed") for n in range(8)]
+    after = your_chrome.take(store, {"site": "realtor", "url": url, "page": {"homes": homes, "pages": 30}})
+    assert not store.listings()  # one-bedrooms, in a search for three
+    assert after["status"] == "stopped" and "ignored your limits" in after["message"] and after["url"] is None
+
+
+def test_the_limits_go_into_every_address_the_extension_may_open(store):
+    allowed = (your_chrome.files("housing") / "extension/background.js").read_text(encoding="utf-8")
+    config = load_config(store.workspace)
+    firsts = {site: [your_chrome._address(site, search, {}) for search in your_chrome._searches(config, site)] for site in your_chrome.SITES}
+    assert firsts["realtor"] == ["https://www.realtor.com/apartments/Chicago_IL/beds-3/price-na-3900"]
+    assert firsts["redfin"] == ["https://www.redfin.com/city/29470/IL/Chicago/apartments-for-rent/filter/min-beds=3,max-price=3.9k"]
+    assert firsts["rentcafe"] == [f"https://www.rentcafe.com/apartments-for-rent/chicago-il/{n}-bedroom/" for n in (3, 4)]
+    assert firsts["zumper"] == [f"https://www.zumper.com/apartments-for-rent/chicago-il/{n}-beds/under-3900" for n in (3, 4, 5)]
+    for search in ({}, {"min_bedrooms": 2}, {"max_rent": 1950}, {"min_bedrooms": 6, "max_rent": 9000}):
+        for site in your_chrome.SITES:
+            pattern = re.search(rf"^  {site}: /(.+)/,$", allowed, re.M).group(1).replace("\\/", "/")
+            for asking in your_chrome._searches({**config, "search": search}, site):
+                for number in (1, 2):
+                    assert re.fullmatch(pattern, your_chrome._address(site, {**asking, "page": number}, {"place": CITY})), (site, search)
 
 
 def test_a_site_that_refuses_is_left_alone_until_the_person_turns_it_on(store):
@@ -95,7 +148,7 @@ def test_the_folder_is_written_once(tmp_path):
 def zillow_page(homes, pages):
     results = [{"zpid": h, "detailUrl": f"/homedetails/{h}", "address": f"{h} N Clark St, Chicago, IL 60610", "price": "$2,000/mo", "beds": 3, "baths": 2, "area": 900,
                 "latLong": {"latitude": 41.9, "longitude": -87.63}} for h in homes]
-    data = {"props": {"pageProps": {"searchPageState": {"cat1": {"searchList": {"totalResultCount": 3, "totalPages": pages}, "searchResults": {"listResults": results}}}}}}
+    data = {"props": {"pageProps": {"searchPageState": {"queryState": CITY, "cat1": {"searchList": {"totalResultCount": 3, "totalPages": pages}, "searchResults": {"listResults": results}}}}}}
     return f'<title>Rentals</title><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script><p>3 rentals</p>'
 
 
@@ -115,9 +168,9 @@ def sites(tmp_path):
             if not self.path.startswith("/favicon"):
                 visits.append((host, self.path))
             if host == "www.zillow.com":
-                second = self.path.endswith("/2_p/")
+                second = "/2_p/" in self.path
                 page = ('<title>Zillow</title><meta http-equiv="refresh" content="1"><p>Press & Hold to confirm you are a human</p>' if second and not person.is_set()
-                        else zillow_page(["3"] if second else ["1", "2"], 2))
+                        else zillow_page(["3"] if second else ["1", "2"] if "17426" in self.path else ["1"], 2))
             else:
                 page = "<title>Access denied</title><p>Access to this page has been denied</p>" if host == "www.realtor.com" else "<title>Rentals</title><p>Nothing here</p>"
             data = page.encode()
