@@ -832,6 +832,19 @@ textarea.input { height: auto; }
 .run-line { margin-top: 6px; font-size: 15px; line-height: 22px; color: var(--ink-2); overflow-wrap: anywhere; }
 .run-line.is-warn, .run-warn { color: var(--tight-text); }
 .run .sec-note { margin: 6px 0 0; }
+.run-chrome { margin: 14px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 24px; }
+.run-chrome li[data-state="waiting"] { color: var(--tight-text); }
+.run-chrome .text-btn { margin-left: 8px; }
+.run.is-done .run-chrome { display: none; }
+.chrome-ask { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; font-size: 14px; line-height: 21px; }
+.start-foot .chrome-ask { flex: 1 0 100%; padding-top: 14px; border-top: 1px solid var(--rule); }
+.start-foot .chrome-ask .btn { height: 34px; padding: 0 14px; font-size: 14px; }
+.chrome-ask p { margin: 0; max-width: 68ch; }
+.chrome-steps { margin: 0; padding-left: 20px; }
+.chrome-steps li { margin: 4px 0; overflow-wrap: anywhere; }
+#chrome-sites { margin-top: 24px; }
+#chrome-sites h3 { font-size: 15px; }
+#chrome-sites .chrome-ask { margin-top: 12px; }
 .run-places { margin-top: 20px; }
 .run-places ul { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 22px; }
 /* over: one line across the list, with the rest behind Details */

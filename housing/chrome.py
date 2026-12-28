@@ -280,9 +280,14 @@ def city_page(city: str, site: str, number: int = 1) -> str | None:
     known = {recipe: url for _, _, recipe, url in browser_pages(meta["name"], meta["region"])}
     known |= {source["adapter"]: source["url"] for source in automatic_sources(city)}
     known["realtor"] = f"https://www.realtor.com/apartments/{re.sub(r'[^A-Za-z]+', '-', meta['name'])}_{meta['region']}"
-    if number > 1:
-        return _LATER[site].format(known[site], number) if site in known and site in _LATER else None
-    return known.get(site)
+    return later_page(site, known[site], number) if site in known else None
+
+
+def later_page(site: str, first: str, number: int) -> str | None:
+    """A later page of the same results, or the first one itself."""
+    if number == 1:
+        return first
+    return _LATER[site].format(first, number) if site in _LATER else None
 
 
 def read_city(window: Window, city: str, sites: list[str], pages: int, folder: Path, save: Callable[[list[dict]], None],
@@ -427,4 +432,4 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
     return rows
 
 
-__all__ = ["NoChrome", "SITES", "Window", "city_page", "find_chrome", "read_city", "read_pages", "to_rows"]
+__all__ = ["NoChrome", "SITES", "Window", "city_page", "find_chrome", "later_page", "read_city", "read_pages", "to_rows"]

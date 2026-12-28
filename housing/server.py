@@ -38,8 +38,9 @@ class FindJob:
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "workplaces": [], "needs_answer": False, "changes": 0, "first": False, "started_at": None, "finished_at": None}
+                        "workplaces": [], "needs_answer": False, "changes": 0, "first": False, "reading": False, "started_at": None, "finished_at": None}
         self._stop = threading.Event()
+        self.reading = None  # Set while a search waits for sites open in the person's own Chrome.
 
     def status(self) -> dict:
         with self._guard:
@@ -66,13 +67,29 @@ class FindJob:
                         row["message"] = message
             self._status["log"] = (self._status["log"] + [message])[-200:]
 
+    def heard_from(self, entry) -> None:
+        """A page read in the person's own Chrome has been saved, so the list can show it."""
+        with self._guard:
+            self._status["changes"] += 1
+            if entry["message"]:
+                self._status["log"] = (self._status["log"] + [entry["message"]])[-200:]
+                row = next(row for row in self._status["stages"] if row["id"] == "collect")
+                row["warnings"].append(entry["message"])
+
     def start(self, store, ask, release) -> dict:
         """Start in a thread; ``release`` is called once when it ends."""
         from .find import STAGES, NeedsAnswer, run_find
+        from .your_chrome import Reading
         self._stop.clear()
+        ask = dict(ask)
+        self.reading = reading = Reading(self._stop) if ask.pop("your_chrome", None) is True else None
 
         def report(stage, status, message):
             self._progress(stage, status, message)
+            if stage == "collect" and reading and not reading.started:
+                reading.start(store)
+                with self._guard:
+                    self._status["reading"] = True
             if stage in ("collect", "locate"):  # Another site has answered, so the page can show what is saved so far.
                 with self._guard:
                     self._status["changes"] += 1
@@ -85,7 +102,7 @@ class FindJob:
 
         first = store.is_empty()  # Nothing to show yet, so the page says so until a site answers.
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0, "first": first,
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0, "first": first, "reading": False,
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 
@@ -93,7 +110,7 @@ class FindJob:
             result = failure = None
             asks = False
             try:
-                result = run_find(store, ask, report)
+                result = run_find(store, ask, report, **({"reading": reading} if reading else {}))
             except _Stopped:
                 failure = "Stopped. Homes found so far are saved."
             except (ValueError, OSError, RuntimeError) as exc:
@@ -102,8 +119,9 @@ class FindJob:
                 failure = f"{type(exc).__name__}: {exc}"
             finally:
                 release()
+                self.reading = None
                 with self._guard:
-                    self._status.update(running=False, stage=None, error=failure, result=result, needs_answer=asks, finished_at=now())
+                    self._status.update(running=False, reading=False, stage=None, error=failure, result=result, needs_answer=asks, finished_at=now())
 
         threading.Thread(target=work, daemon=True).start()
         return self.status()
@@ -159,6 +177,23 @@ class Handler(BaseHTTPRequestHandler):
     def job(self) -> FindJob:
         return self._jobs.setdefault(self.server, FindJob())
 
+    def your_chrome(self, body) -> dict:
+        from . import your_chrome
+        reading = self.job().reading
+        if self.path == "/api/your-chrome/folder":
+            return {"folder": str(your_chrome.extension_folder())}
+        if self.path == "/api/your-chrome/switch":
+            return your_chrome.switch(self.store, body.get("site"), body.get("on")) if isinstance(body, dict) else your_chrome.plan(self.store)
+        if not reading:
+            raise ValueError("No search is waiting for these pages")
+        if self.path == "/api/your-chrome/page":
+            entry = your_chrome.take(self.store, body)
+            reading.beat()
+            self.job().heard_from(entry)
+            return entry
+        reading.beat(finished=isinstance(body, dict) and body.get("finished") is True)
+        return {"ok": True}
+
     def add_picks(self, body) -> dict:
         from .picks import read_message, save_picks
         if not isinstance(body, dict) or not isinstance(body.get("message"), str):
@@ -190,6 +225,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 from .reach import reach
                 self.send(200, reach(self.store.workspace, load_config(self.store.workspace)))
+            elif path == "/api/your-chrome":
+                from .your_chrome import plan
+                self.send(200, plan(self.store))
             elif path == "/api/collection-plan":
                 from .assisted import plan
                 self.send(200, plan(self.store))
@@ -202,6 +240,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/app.js": ("app.js", "text/javascript"),
                     "/rank.js": ("rank.js", "text/javascript"),
                     "/reach.js": ("reach.js", "text/javascript"),
+                    "/your-chrome.js": ("your-chrome.js", "text/javascript"),
                     "/style.css": ("style.css", "text/css"),
                 }
                 for name in ("SchibstedGrotesk.woff2",):
@@ -238,6 +277,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if self.path == "/api/find/stop":
                 self.send(200, self.job().stop())
+                return
+            if self.path.startswith("/api/your-chrome"):  # These run beside a search, which holds the write lock.
+                self.send(200, self.your_chrome(body))
                 return
             # Shortlisting and tour notes are single database writes, so they stay available during a long search.
             if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):

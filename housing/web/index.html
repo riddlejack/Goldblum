@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
+    <meta name="application-name" content="Goldblum">
     <title>Goldblum</title>
     <link rel="icon" href="/favicon.ico" type="image/svg+xml">
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
@@ -12,6 +13,7 @@
     <script src="/vendor/leaflet/leaflet.js" defer></script>
     <script src="/reach.js" defer></script>
     <script src="/rank.js" defer></script>
+    <script src="/your-chrome.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -56,6 +58,7 @@
         </div>
         <p class="run-line" id="run-line" role="status" aria-live="polite"></p>
         <p class="sec-note" id="run-hint">This usually takes 3 to 5 minutes. It asks free public services politely, one page at a time. You can leave this page open and come back.</p>
+        <ul class="run-chrome" id="run-chrome" aria-label="Sites open in your Chrome" hidden></ul>
         <div class="run-places" id="run-places" hidden>
           <h3>Workplaces found</h3>
           <ul id="run-places-list"></ul>
@@ -103,6 +106,7 @@
             <button class="btn btn-ink" type="submit">Find apartments</button>
             <span class="form-status" id="start-status" role="alert"></span>
             <p class="sec-note" id="start-sites" hidden></p>
+            <div class="chrome-ask" id="start-chrome" hidden></div>
             <p class="sec-note">Takes 3 to 5 minutes. Addresses go only to the free lookup and timetable services that place them.</p>
           </div>
         </form>
@@ -328,6 +332,11 @@
                 <button class="btn btn-ink btn-sm" id="run-collect-btn" type="button">Refresh</button>
               </div>
               <div class="source-list" id="source-run-list"></div>
+              <div id="chrome-sites" hidden>
+                <h3>In your own Chrome</h3>
+                <div class="source-list" id="chrome-list"></div>
+                <div class="chrome-ask" id="chrome-ask"></div>
+              </div>
 
               <details class="subtle-details">
                 <summary>Add a property manager or listings board</summary>

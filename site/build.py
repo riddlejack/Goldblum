@@ -126,7 +126,7 @@ def build_demo(out: Path, snapshot: Path | None = None) -> None:
 
     html = (WEB / "index.html").read_text(encoding="utf-8")
     for old, new in (
-        ('"/vendor/', '"../vendor/'), ('"/fonts/', '"../fonts/'), ('"/reach.js"', '"../reach.js"'), ('"/favicon.ico"', '"../icon.svg"'),
+        ('"/vendor/', '"../vendor/'), ('"/fonts/', '"../fonts/'), ('"/reach.js"', '"../reach.js"'), ('    <script src="/your-chrome.js" defer></script>\n', ""), ('"/favicon.ico"', '"../icon.svg"'),
         ('"/style.css">', '"style.css">\n    <link rel="stylesheet" href="demo.css">'), ('"/rank.js"', '"rank.js"'),
         ('<script src="/app.js"', '<script src="demo.js" defer></script>\n    <script src="app.js"'),
         ('"/api/share.html"', '"shortlist.html"'), ('"/api/export.csv"', '"apartments.csv"'),

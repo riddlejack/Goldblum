@@ -177,9 +177,11 @@
   const namesOf = (l) => (l.title ? splitTitle(l.title) : [l.address ? streetOf(l) : "Untitled listing", ""]); // some sites give an address and no headline
   const nameOf = (item) => namesOf(item.listing)[0];
 
+  const SITES_IN_CHROME = { zillow: "Zillow", realtor: "Realtor.com", redfin: "Redfin", rentcafe: "RentCafe", zumper: "Zumper", apartments: "Apartments.com" };
+
   function sourceName(id) {
     const source = (state.config.sources || []).find((s) => s.id === id);
-    return (source && source.name) || id || "another site";
+    return (source && source.name) || SITES_IN_CHROME[String(id).replace(/-window$/, "")] || id || "another site";
   }
 
   // One row per home, in rank order. A home listed on several sites appears once and carries its copies in also_on.
@@ -2044,6 +2046,107 @@
     });
   }
 
+  // ------------------------------------------------------------------ Sites read in the person's own Chrome
+  const Chrome = window.GoldblumChrome;
+  const IN_CHROME = ["zillow", "realtor", "redfin", "rentcafe", "zumper"];
+
+  const chromePlan = () => (demo || !state.config.city ? Promise.resolve(null) : api("/api/your-chrome").catch(() => null));
+
+  function copyButton(text) {
+    const button = el("button", "text-btn", "Copy");
+    button.type = "button";
+    button.addEventListener("click", async () => { await navigator.clipboard.writeText(text); button.textContent = "Copied"; });
+    return button;
+  }
+
+  // Says what reading them means before anybody adds it, then the three steps Chrome asks for.
+  function askForChrome(box, names) {
+    const open = el("button", "btn btn-quiet btn-sm", "Read them in my Chrome");
+    open.type = "button";
+    box.replaceChildren(el("p", "sec-note", `${andWords(names)} ${names.length === 1 ? "isn’t" : "aren’t"} read yet, because they only answer a real browser.`), open);
+    open.addEventListener("click", async () => {
+      open.disabled = true;
+      try {
+        const { folder } = await post("/api/your-chrome/folder", {});
+        const steps = el("ol", "chrome-steps");
+        const step = (words, copied) => { const li = el("li", "", words); if (copied) li.append(" ", el("code", "", copied), " ", copyButton(copied)); steps.append(li); };
+        step("Open a new tab in Chrome and go to", "chrome://extensions");
+        step("Turn on Developer mode, at the top right.");
+        step("Press Load unpacked and pick this folder:", folder);
+        box.replaceChildren(
+          el("p", "", "Goldblum opens one tab for each site and turns the pages. If a site asks whether you’re human, its tab comes forward and you answer. If a site refuses, Goldblum leaves it alone."),
+          el("p", "is-tight", "Most of these sites forbid reading them with a tool. One could block you, and this is the browser you use every day."),
+          el("p", "", "The extension can open only their search pages and this app. What it reads goes to Goldblum on this computer and nowhere else."),
+          steps, el("p", "sec-note", "Then come back here. This page notices by itself."));
+      } catch (err) { open.disabled = false; setNotice(err.message, "error"); }
+    });
+  }
+
+  async function renderChromeSites() {
+    const plan = await chromePlan();
+    const sites = plan ? plan.sites : [];
+    $("#chrome-sites").hidden = !sites.length;
+    if (!sites.length) return;
+    const ready = Chrome.installed();
+    $("#chrome-list").replaceChildren(...sites.map((s) => {
+      const line = el("div", "source-item");
+      const refused = s.status === "refused";
+      const right = el("span", "source-state");
+      right.append(el("span", "muted-note", !s.on ? "Off" : refused ? "Refused" : s.homes ? `${s.homes.toLocaleString()} ads last time` : ready ? "Ready" : "Not added yet"));
+      const flip = el("button", "text-btn", s.on && !refused ? "Turn off" : "Turn on");
+      flip.type = "button";
+      flip.setAttribute("aria-label", `${flip.textContent} ${s.name}`);
+      flip.addEventListener("click", async () => {
+        flip.disabled = true;
+        try { await post("/api/your-chrome/switch", { site: s.site, on: !s.on || refused }); renderChromeSites(); } catch (err) { flip.disabled = false; setNotice(err.message, "error"); }
+      });
+      right.append(flip);
+      line.append(el("strong", "", s.name), right);
+      return line;
+    }));
+    if (!ready) askForChrome($("#chrome-ask"), sites.map((s) => s.name));
+    else if (ready === plan.version) $("#chrome-ask").replaceChildren(el("p", "sec-note", "The extension is added. These are read each time you search."));
+    else {
+      await post("/api/your-chrome/folder", {}).catch(() => {}); // puts the new files where Chrome looks for them
+      $("#chrome-ask").replaceChildren(el("p", "is-tight", "The extension has changed. Open chrome://extensions, press the reload arrow on Goldblum for Chrome, then reload this page."));
+    }
+  }
+
+  // The same offer under the first form, so nobody finds out afterwards that Zillow was left out.
+  async function renderStartChrome() {
+    const box = $("#start-chrome");
+    const plan = demo ? null : await api("/api/your-chrome").catch(() => null);
+    const names = plan ? plan.sites.filter((s) => s.on && s.status !== "refused").map((s) => s.name) : IN_CHROME.slice(0, 4).map((site) => SITES_IN_CHROME[site]);
+    box.hidden = Boolean(demo);
+    if (demo) return;
+    if (Chrome.installed()) box.replaceChildren(el("p", "sec-note", `It will also read ${andWords(names.length ? names : ["no other site"])} in this Chrome, for a US city. Your list grows as they answer.`));
+    else askForChrome(box, names.length ? names : ["Zillow", "Realtor.com", "Redfin", "RentCafe"]);
+  }
+
+  let reading = null; // the sites open in tabs right now
+  function watchChrome(status) {
+    if (reading || !status.running || !status.reading || sessionStorage.getItem("goldblum-reading") !== status.started_at) return;
+    reading = Chrome.read({ api, post, changed: renderChromeRun });
+  }
+
+  function renderChromeRun(rows, over) {
+    const box = $("#run-chrome");
+    box.hidden = !rows.length || over;
+    box.replaceChildren(...rows.map((r) => {
+      const li = el("li");
+      li.dataset.state = r.state;
+      const ads = `${r.homes.toLocaleString()} ads`;
+      const said = r.state === "waiting" ? "is asking whether you’re human. Answer it in its tab and the search carries on."
+        : r.state === "reading" ? (r.pages ? `${ads} so far, page ${r.pages + 1}${r.of ? ` of ${r.of}` : ""}` : "opening")
+        : r.message ? r.message.replace(r.name, "").replace(/^: /, "").trimStart() : `${ads} from ${plural(r.pages, "page")}`;
+      li.append(el("b", "", r.name), " ", el("span", "", said));
+      const act = (label, run) => { const b = el("button", "text-btn", label); b.type = "button"; b.setAttribute("aria-label", `${label}: ${r.name}`); b.addEventListener("click", run); li.append(" ", b); };
+      if (r.state === "waiting") act("Go to it", () => reading.show(r.site));
+      if (r.state !== "done") act("Skip", () => reading.skip(r.site));
+      return li;
+    }));
+  }
+
   function renderSourcesPanel() {
     const list = $("#source-run-list");
     list.replaceChildren();
@@ -2052,10 +2155,11 @@
     const latest = new Map();
     runs.forEach((r) => { if (r.source && !latest.has(r.source)) latest.set(r.source, r); });
 
+    renderChromeSites();
     if (!sources.length) {
       list.append(el("div", "source-item", "No sources yet. Saving a brief for a city adds the ones Goldblum knows, or add your own below."));
     } else {
-      sources.forEach((s) => {
+      sources.filter((s) => !(s.adapter === "assisted" && IN_CHROME.includes(s.browser_recipe))).forEach((s) => {
         const run = latest.get(s.id);
         const row = el("div", "source-item");
         const left = el("span");
@@ -2185,6 +2289,7 @@
     $("#start-sites").textContent = `It will read ${[...new Set(sites)].join(", ").replace(/, ([^,]*)$/, " and $1")}. To leave one out, open the full setup below.`;
     $("#start-skip-text").textContent = state.listings.length ? "Nothing to change?" : "Already have listings, or want to set each source by hand?";
     $("#start-skip").textContent = state.listings.length ? "Back to the apartments" : "Open the full setup";
+    renderStartChrome();
     document.body.classList.add("is-starting");
     $("#start").hidden = false;
     window.scrollTo(0, 0);
@@ -2232,7 +2337,8 @@
   async function startRun(ask) {
     setNotice("");
     try {
-      const status = await post("/api/find", ask);
+      const status = await post("/api/find", !demo && Chrome.installed() ? { ...ask, your_chrome: true } : ask);
+      if (!demo) sessionStorage.setItem("goldblum-reading", status.started_at); // this tab reads them, also after a reload
       closeStart();
       if (demo) { startSkipped = true; await loadState(); switchTab("homes"); return; }
       watchRun(status, !state.listings.length);
@@ -2271,6 +2377,7 @@
         }
       }
       renderRun(status);
+      watchChrome(status);
       if (status.running) setTimeout(poll, 1000);
       else await endRun(status, first);
     };
@@ -2279,6 +2386,9 @@
 
   async function endRun(status, first) {
     runActive = firstRun = false;
+    if (reading) reading.stop();
+    reading = null;
+    $("#run-chrome").hidden = true;
     document.body.classList.remove("is-first-run");
     $("#run-stop").hidden = true;
     $("#run-change").hidden = Boolean(status.error && !state.listings.length);
@@ -2605,6 +2715,11 @@
   }
 
   bindEvents();
+  window.addEventListener("message", (e) => {
+    if (e.source !== window || !e.data || e.data.from !== "goldblum-extension" || e.data.type !== "ready") return;
+    if (!$("#start").hidden) renderStartChrome();
+    if (state.config.city) renderChromeSites();
+  });
   const TABS = { map: "homes", shortlist: "homes", pipeline: "saved", homes: "homes", saved: "saved", compare: "compare", brief: "brief" }; // old links still land
   switchTab(TABS[location.hash.slice(1)] || "homes", { step: "replaceState" });
   loadState().then(async () => {

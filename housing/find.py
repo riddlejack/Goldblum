@@ -561,8 +561,11 @@ def _plural(count: int, word: str, many: str | None = None) -> str:
     return f"{count:,} {word if count == 1 else many or word + 's'}"
 
 
-def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP) -> dict:
-    """Collect, locate and time homes for the saved search. Every stage may fail without losing the others."""
+def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP, reading=None) -> dict:
+    """Collect, locate and time homes for the saved search. Every stage may fail without losing the others.
+
+    ``reading`` is the Goldblum page reading more sites in the person's own Chrome meanwhile; it is waited for before anything is timed.
+    """
     outcome = {"problems": [], "sources_ok": set()}
     config = load_config(store.workspace)
     routing = config.setdefault("routing", {"engine": "transitous"})
@@ -589,6 +592,10 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
         cli.collect(store, progress=heard)
         if not enabled:
             problem("collect", f"There is no ready-made source for {config['city']} yet. Add a local property manager or a listings page in the app under Brief & sources.")
+        if reading:
+            progress("collect", "running", "Waiting for the sites open in your Chrome ...")
+            if not reading.wait():
+                problem("collect", "The Goldblum page was closed before it had read every site in your Chrome. Search again to read the rest.")
         progress("collect", "done", f"{_plural(len(store.listings()), 'apartment')} saved in total")
     except (ValueError, OSError, RuntimeError) as exc:
         problem("collect", f"Collecting stopped: {exc}")
@@ -670,7 +677,7 @@ def read_ads(store, progress: Progress, problem) -> None:
     progress("ads", "done", done)
 
 
-def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False) -> dict:
+def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False, reading=None) -> dict:
     """Run the whole pipeline. ``ask`` may hold city, beds, baths, sqft, budget, max_rent, people, move_in,
     pets, parking, timezone, currency and work (a list of text like "Alex: 500 W 2nd St, 35 min, transit").
     ``prepare`` stops once the search is saved, before any rental site is read, so the app opens on its filled-in form."""
@@ -771,7 +778,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
         progress("workplaces", "skipped", "None given")
 
     before = {row["id"] for row in store.listings()}
-    outcome = gather(store, progress)
+    outcome = gather(store, progress, **({"reading": reading} if reading else {}))
     problems += outcome["problems"]
     progress("rank", "running", "Ranking ...")
     value = cli.state(store)
