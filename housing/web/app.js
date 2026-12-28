@@ -757,7 +757,7 @@
       if (field === "sqft") return [`Only ${Math.round(l.sqft).toLocaleString()} sq ft`];
       if (field === "available_date") return [`Not free until ${fmtDate(l.available_date)}`];
       if (field === "commute") {
-        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
+        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${p.rough ? "about " : ""}${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
         return [...over, ...(item.commute.no_trip_people || []).map((id) => `No trip found for ${names.get(String(id)) || id}`)];
       }
       return [{ pets: "No pets", parking: "No parking", income_restricted: "Has income limits" }[field] || field];
@@ -997,7 +997,7 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
+      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
       box.append(trip);
     });
     return box;
@@ -1643,7 +1643,7 @@
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
           main.dataset.band = band || "under";
-          main.append(el("span", "cell-figure", `${it.approximate ? "about " : ""}${worst}`), el("span", "commute-cell-mode", band === "tight" || band === "over" ? ` min, limit ${cap}` : " min"));
+          main.append(el("span", "cell-figure", `${pr.rough || it.approximate ? "about " : ""}${worst}`), el("span", "commute-cell-mode", band === "tight" || band === "over" ? ` min, limit ${cap}` : " min"));
           frag.append(lines(main));
           const sub = [pr.best_mode ? `By ${{ transit: "bus or train", drive: "car" }[pr.best_mode] || pr.best_mode}` : null, num(pr.bad_day_leg_minutes) !== null && Math.round(pr.bad_day_leg_minutes) > worst ? `${Math.round(pr.bad_day_leg_minutes)} on a bad day` : null].filter(Boolean).join(" · ");
           if (sub) frag.append(el("span", "cell-sub", sub));

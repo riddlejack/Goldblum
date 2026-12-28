@@ -521,7 +521,7 @@ def home_rows(value: dict) -> list[dict]:
             "commutes": [
                 {"name": names.get(p["person_id"], p["person_id"]), "minutes": shown_minutes(p["worst_leg_minutes"], p.get("max_minutes")) if p.get("worst_leg_minutes") is not None else None,
                  "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")),
-                 "status": p.get("status")}
+                 "status": p.get("status"), "rough": bool(p.get("rough"))}
                 for p in timed.get("people", [])
             ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False, "status": "unknown"} for name in names.values()],
             "over_limits": over, "unknown": unknown, "flags": listing_flags(listing), "income_restricted": income_restricted(listing),
