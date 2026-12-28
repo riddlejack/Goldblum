@@ -116,6 +116,7 @@ def build_demo(out: Path, snapshot: Path | None = None) -> None:
         if row["id"] in PHOTOS:
             row["photo_url"] = f"photos/{PHOTOS[row['id']]}.jpg"
     if saved:
+        current["config"]["saved_copy"] = True  # Its rows still hold a few repeats, so the page doesn't call them all apartments.
         slim(current)
     (out / "state.json").unlink(missing_ok=True)  # An older build's copy, many times the size.
     # Packed here, because not every host compresses a file this size on the way out.

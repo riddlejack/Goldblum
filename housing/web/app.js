@@ -811,7 +811,7 @@
     $("#pool").hidden = !state.listings.length;
     $("#pool").replaceChildren(...[
       [siteCounts().reduce((sum, [, n]) => sum + n, 0), `ads on ${plural(siteCounts().length, "site")}`],
-      [scored.length, farOutside() ? "apartments worth a look" : "apartments"],
+      [scored.length, state.config.saved_copy ? "rows" : farOutside() ? "apartments worth a look" : "apartments"],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
       [count(isUntimed), "not timed yet"],

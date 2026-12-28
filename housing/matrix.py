@@ -204,14 +204,14 @@ class CommuteMatrix:
 
     def _take_turn(self) -> None:
         with self._lock:
-            if self._give_up:
-                raise MatrixError("stopped after earlier failures")
             if self.public and self._requests_today >= PUBLIC_DAILY_LIMIT:
                 self._give_up = True
                 raise MatrixError(
                     f"reached today's limit of {PUBLIC_DAILY_LIMIT} requests to the volunteer-run "
                     "Transitous service; finished homes are saved, so run it again tomorrow"
                 )
+            if self._give_up:
+                raise MatrixError("stopped after earlier failures")
             self.requests_made += 1
             self._requests_today += 1
             now = time.monotonic()

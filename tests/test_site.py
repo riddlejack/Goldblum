@@ -121,6 +121,7 @@ def test_a_saved_city_becomes_the_demo_with_every_link_and_no_ad_text(tmp_path):
     load("build").build_demo(out, tmp_path / "city.json.gz")
     text = gzip.decompress((out / "state.bin").read_bytes()).decode("utf-8")
     state = json.loads(text)
+    assert state["config"]["saved_copy"] is True
     assert "555-0100" not in text and not any(home["photo_url"] or home["synthetic"] for home in state["listings"])
     both = next(item for item in state["scored"] if item.get("also_on"))
     assert len(state["scored"]) == 3 and both["also_on"][0]["url"] == "https://x.test/zumper-chicago-il/12" and both["also_on"][0]["rent"] == 3050
