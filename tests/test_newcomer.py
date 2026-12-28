@@ -310,23 +310,24 @@ def test_lookup_beside_a_workplace_matches_as_a_search_does(visit, monkeypatch):
       tab("brief");
       const row = await until(() => $("#people-list .person-box"), "the roommates");
       const [place, lat] = row.querySelectorAll(".dest-row input");
-      const before = lat.value;
       type(place, "Ohio Statehouse");
       const find = [...row.querySelectorAll("button")].find((b) => b.textContent === "Lookup");
       find.click();
       await until(() => find.textContent === "…", "the lookup to start");
       await until(() => find.textContent === "Lookup", "an answer");
-      const untouched = lat.value === before;
+      const empty = lat.value === "";
+      $("#save-config-btn").click();
+      const said = empty && await until(() => /Lookup/.test($("#config-status").textContent) && $("#config-status").textContent, "the save to be refused");
       const choice = row.querySelector(".p-maybe button");
       const offered = choice && choice.textContent;
       if (choice) choice.click();
       const note = row.querySelector(".matched-note").textContent;
       $("#save-config-btn").click();
-      await until(() => $("#config-status").textContent, "the household to save");
+      await until(() => /saved/.test($("#config-status").textContent), "the household to save");
       const kept = (await saved()).config.people[0].destinations[0];
-      return [untouched, offered, note, kept.name, kept.lat];"""
+      return [said, offered, note, kept.name, kept.lat];"""
     label = "Statehouse Varsity, 1500 North Pearl Street, Chicago, Illinois"
-    assert visit(script) == [True, label, f"Matched to {label}", label, 41.9]  # Nothing is saved until one is picked.
+    assert visit(script) == ["Riley's workplace has no place on the map yet. Press Lookup beside it.", label, f"Matched to {label}", label, 41.9]  # Nothing is saved until one is picked.
     planner.append({"name": "Ohio Statehouse", "lat": 41.88, "lon": -87.63})
     assert visit(script) == [False, None, "Matched to Ohio Statehouse", "Ohio Statehouse", 41.88]
 

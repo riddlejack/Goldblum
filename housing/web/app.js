@@ -1964,6 +1964,10 @@
           const query = dni.value.trim();
           if (!query) return;
           geoBtn.disabled = true; geoBtn.textContent = "…";
+          // The old spot goes first, so an unanswered question can't be saved as the new place in the old one's position
+          d.lat = d.lon = null; latI.value = lonI.value = "";
+          delete d.matched_address;
+          matched.textContent = "";
           maybe.replaceChildren();
           try {
             const res = await api("/api/geocode", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ address: query }) });

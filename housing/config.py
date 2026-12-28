@@ -53,6 +53,8 @@ def validate_config(config):
                     or dest["id"] in dest_ids):
                 raise ValueError("Each destination needs a unique id within its person")
             dest_ids.add(dest["id"])
+            if dest.get("lat") is None or dest.get("lon") is None:
+                raise ValueError(f"{person.get('name') or person['id']}'s workplace has no place on the map yet. Press Lookup beside it.")
             for key, lower, upper in (("lat", -90, 90), ("lon", -180, 180), ("days_per_week", 0, 7)):
                 value = dest.get(key)
                 if (isinstance(value, bool) or not isinstance(value, (int, float))
