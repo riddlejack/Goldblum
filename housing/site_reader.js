@@ -9,7 +9,8 @@
   const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
   const walk = (v) => {
     if (!v || typeof v !== "object") return;
-    if (v.url && v.geo && v.geo.latitude) pins[key(v.url)] = [Number(v.geo.latitude), Number(v.geo.longitude), v.address || {}];
+    const at = v.url || v["@id"];   // Apartments.com names the home only in @id
+    if (at && v.geo && v.geo.latitude) pins[key(at)] = [Number(v.geo.latitude), Number(v.geo.longitude), v.address || {}];
     Object.values(v).forEach(walk);
   };
   document.querySelectorAll('script[type="application/ld+json"]').forEach((s) => { try { walk(JSON.parse(s.textContent)); } catch { /* not data */ } });
@@ -17,7 +18,7 @@
   const sizes = (words) => [...words.matchAll(/(studio|\d+)\s*(?:beds?|bds?|br)?\s*:?\s*\$([\d,]+)/gi)].map((m) => [/studio/i.test(m[1]) ? 0 : Number(m[1]), Number(m[2].replace(/,/g, ""))]);
   const add = (id, url, name, address, words, at, rows, extra) => homes.push({
     id, url: new URL(url, location.href).href.split("#")[0], name: clean(name), address: clean(address), lat: at ? at[0] : null, lon: at ? at[1] : null, sizes: rows,
-    price: (words.match(/\$[\d,]+/) || [""])[0], beds: (words.match(/studio(?:\s*-\s*\d+)?|\d+(?:\s*-\s*\d+)?(?=\s*(?:beds?|bds?|br)\b)/i) || [""])[0],
+    price: (words.replace(/\$[\d,]+\s*off\b/gi, "").match(/\$[\d,]+/) || [""])[0], beds: (words.match(/studio(?:\s*-\s*\d+)?|\d+(?:\s*-\s*\d+)?(?=\s*(?:beds?|bds?|br)\b)/i) || [""])[0],
     baths: (words.match(/[\d.]+(?:\s*-\s*[\d.]+)?(?=\s*(?:baths?|ba)\b)/i) || [""])[0], sqft: (words.match(/[\d,]+(?:\s*-\s*[\d,]+)?(?=\s*sq\.? ?ft)/i) || [""])[0], ...extra,
   });
   let total = null, pages = null;
@@ -30,7 +31,9 @@
       const link = card.querySelector('a[href*="/apartment/"],a[href*="/home/"],a[href*="/unit-"]');
       if (!link || seen.has(key(link.href))) return;
       seen.add(key(link.href));
-      const words = clean(card.innerText).replace(/ABOUT THIS HOME.*?\.\.\. ?/, ""), at = pins[key(link.href)];
+      // The card opens with badges and the advert's own words, which can name a parking fee; the facts start at the price line.
+      const lines = card.innerText.split("\n"), start = lines.findIndex((l) => /^\s*(?:(?:studio|\d+ bds?): |\$[\d,]+\+?(?:\/mo)?\s*$|\$[\d,]+\+?\/mo|contact for price)/i.test(l));
+      const words = clean(lines.slice(Math.max(0, start)).join("\n")).replace(/ABOUT THIS HOME.*?\.\.\. ?/, ""), at = pins[key(link.href)];
       const where = at && at[2].streetAddress ? `${at[2].streetAddress}, ${at[2].addressLocality}, ${at[2].addressRegion} ${at[2].postalCode}` : "";
       add(key(link.href).split("/").pop(), link.href, (words.match(/(?:sq ft|\$[\d,]+)\s+([^|$]{3,80})\s\|/) || [])[1], where, words, at, sizes(words.split(" | ")[0].replace(/\$[\d,]+\+?\/mo/g, "")), { pets: /pets welcome|cats welcome|dogs welcome/i.test(words) || null });
     });
@@ -42,9 +45,12 @@
       const link = card.querySelector("a.property-link");
       if (!link || seen.has(card.dataset.listingid)) return;
       seen.add(card.dataset.listingid);
-      const words = clean(card.innerText), address = card.querySelector(".property-address")?.getAttribute("title") || card.querySelector(".property-address")?.textContent;
-      const boxes = [...card.querySelectorAll(".bedRentBox")].flatMap((b) => sizes(clean(b.innerText)));
-      add(card.dataset.listingid, link.href, card.querySelector(".property-title")?.getAttribute("title"), address, words, pins[key(link.href)], boxes, {});
+      // Cards off the screen are not drawn yet, so innerText is empty there and textContent is not.
+      const words = clean(card.innerText) || clean(card.textContent), address = card.querySelector(".property-address")?.getAttribute("title") || card.querySelector(".property-address")?.textContent;
+      const boxes = [...card.querySelectorAll(".bedRentBox")].flatMap((b) => sizes(clean(b.innerText) || clean(b.textContent)));
+      const name = card.querySelector(".property-title")?.getAttribute("title");
+      // A single unit's card has no address line; its title is the address.
+      add(card.dataset.listingid, link.href, name, address || (/^\d.*, [A-Z]{2} \d{5}$/.test(clean(name)) ? name : ""), words, pins[key(link.href)], boxes, {});
     });
   } else if (host === "zumper.com") {
     const lists = window.__PRELOADED_STATE__?.currentSearch?.listables;
