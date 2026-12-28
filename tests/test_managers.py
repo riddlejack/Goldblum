@@ -80,8 +80,12 @@ def test_apartments_in_a_managers_other_cities_are_left_out(monkeypatch):
             _row("7 Elm St"), {"address": None, "lat": 40.0, "lon": -83.0}, {"address": None, "lat": 41.8, "lon": -87.6}]
     assert without_other_cities(rows, "Columbus, OH") == [rows[0], rows[1], rows[3], rows[4]]
     monkeypatch.setattr("housing.collectors.collect_source", lambda source, settings=None: {"status": "success", "listings": rows})
+    placed = []
+    monkeypatch.setattr("housing.portals.locate_us_rows", placed.append)
     assert len(cli._collect_one({"id": "a", "near_city": "Columbus, OH"})["listings"]) == 4
-    assert len(cli._collect_one({"id": "a"})["listings"]) == 6
+    assert len(cli._collect_one({"id": "a"})["listings"]) == 6 and not placed
+    cli._collect_one({"id": "a", "adapter": "appfolio", "near_city": "Columbus, OH"})
+    assert len(placed[0]) == 4  # All addresses go to the Census in one request, without the other cities'.
 
 
 def test_a_search_adds_the_citys_managers_to_the_big_sites(monkeypatch):

@@ -83,7 +83,7 @@ def read_list(text: str) -> tuple[list[dict], list[str]]:
         seen[source_id] = number
         sources.append({
             "id": source_id, "name": name or _short(url), "adapter": adapter, "url": url, "enabled": True, "catalog_source": True,
-            "permission_note": _PERMISSION, "max_pages": 1, "max_listings": 300, "max_requests": 4, "search": {},
+            "permission_note": _PERMISSION, "max_pages": 1, "max_listings": 1000, "max_requests": 4, "search": {},
         })
     if not sources and not problems:
         problems.append("the list is empty")
@@ -154,7 +154,10 @@ def check_list(path: Path, say: Callable[[str], None] = print, collect: Callable
             say(f"  OK   {source['name']}: the page works, with nothing for rent today")
         else:
             good = False
-            say(f"  FIX  {source['name']}: {result.get('message')} ({source['url']})")
+            reason = str(result.get("message"))
+            if reason.startswith("No recognized listing cards"):
+                reason = "Goldblum finds no apartments on this page. Open it, and drop the line if you see none either"
+            say(f"  FIX  {source['name']}: {reason} ({source['url']})")
     return good
 
 

@@ -338,10 +338,14 @@ def _worth_storing(rows, latest: dict) -> list[dict]:
 def _collect_one(source, settings=None) -> dict:
     from .collectors import collect_source
     from .managers import without_other_cities
+    from .portals import locate_us_rows
     try:
         result = collect_source(source, settings=settings)
         if source.get("near_city"):
             result["listings"] = without_other_cities(result.get("listings") or [], source["near_city"])
+        if source.get("adapter") in ("appfolio", "managebuilding", "showmojo"):
+            # A manager can have hundreds of addresses, far past the limit on looking them up one at a time.
+            locate_us_rows(result.get("listings") or [])
         return result
     except Exception as exc:  # One broken source must not lose the others.
         return {"status": "error", "message": f"{type(exc).__name__}: {exc}", "requests": 0, "listings": []}
