@@ -4,7 +4,7 @@
   const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
   const host = location.hostname.replace(/^www\./, "");
   const text = document.body ? document.body.innerText.slice(0, 1500) : "";
-  if (/press & hold|are you a (robot|human)|might be a robot|verify you are|access denied|have been blocked|attention required|unusual (traffic|activity)/i.test(document.title + " " + text)) return { check: true, homes: [] };
+  if (/press & hold|are you a (robot|human)|might be a robot|verify you are|access denied|have been blocked|attention required|client challenge|unusual (traffic|activity)/i.test(document.title + " " + text)) return { check: true, homes: [] };
   const homes = [], pins = {};
   const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
   const walk = (v) => {
@@ -23,7 +23,8 @@
   let total = null, pages = null;
   if (host === "redfin.com") {
     total = (text.match(/([\d,]+) rentals?/) || [])[1];
-    pages = Math.max(1, ...[...document.querySelectorAll('a[href*="/page-"]')].map((a) => Number((a.href.match(/page-(\d+)/) || [])[1]) || 1));
+    // The page links only reach a few pages ahead; "Viewing page 2 of 149" is the real count.
+    pages = Number((clean(document.body.innerText).match(/Viewing page \d+ of (\d+)/) || [])[1]) || Math.max(1, ...[...document.querySelectorAll('a[href*="/page-"]')].map((a) => Number((a.href.match(/page-(\d+)/) || [])[1]) || 1));
     const seen = new Set();
     document.querySelectorAll(".bp-Homecard,.HomeCardContainer").forEach((card) => {
       const link = card.querySelector('a[href*="/apartment/"],a[href*="/home/"],a[href*="/unit-"]');
@@ -45,6 +46,19 @@
       const boxes = [...card.querySelectorAll(".bedRentBox")].flatMap((b) => sizes(clean(b.innerText)));
       add(card.dataset.listingid, link.href, card.querySelector(".property-title")?.getAttribute("title"), address, words, pins[key(link.href)], boxes, {});
     });
+  } else if (host === "zumper.com") {
+    const lists = window.__PRELOADED_STATE__?.currentSearch?.listables;
+    if (lists) {
+      total = lists.matching; pages = Math.ceil(lists.matching / (lists.listables.length || 25));
+      [...(lists.featured || []), ...lists.listables].forEach((h) => {
+        const building = Boolean(h.building_id) && h.floorplan_count > 1;
+        homes.push({ id: building ? "b" + h.building_id : String(h.listing_id), url: new URL(h.url, location.href).href, name: clean(h.building_name), building,
+          address: `${h.address}, ${h.city}, ${h.state} ${h.zipcode || ""}`.trim(), lat: h.lat, lon: h.lng, sizes: building && h.min_bedrooms === h.max_bedrooms ? [[h.min_bedrooms, h.min_price]] : [],
+          price: h.min_price ? "$" + h.min_price : "", beds: h.min_bedrooms === h.max_bedrooms ? String(h.min_bedrooms) : `${h.min_bedrooms}-${h.max_bedrooms}`,
+          baths: h.min_bathrooms ? String(h.min_bathrooms + 0.5 * ((h.min_all_bathrooms || [])[1] || 0)) : "", sqft: h.min_square_feet && h.min_square_feet === h.max_square_feet ? String(h.min_square_feet) : "",
+          available: h.date_available, parking: (h.building_amenity_tags || []).some((t) => /parking/i.test(t)) || null, pet_codes: h.pets });
+      });
+    }
   } else if (host === "zillow.com") {
     try {
       const state = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.searchPageState.cat1;

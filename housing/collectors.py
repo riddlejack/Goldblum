@@ -1126,6 +1126,9 @@ def _blocked_page(html: str) -> bool:
         "captcha",
         "verify you are human",
         "unusual traffic",
+        "<title>client challenge",
+        "press &amp; hold",
+        "press & hold",
     )
     return any(marker in lowered for marker in markers)
 
@@ -1628,7 +1631,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             break
         seen_pages.add(next_url)
         if pages_attempted > 0:
-            _sleep(max(crawl_delay, PAGE_DELAY))
+            _sleep(max(crawl_delay, 2 * PAGE_DELAY if whole_city else PAGE_DELAY))
         request_budget = max_requests - requests_made
         fetched, attempts = _fetch_with_retry(
             next_url, timeout, accept=accept, retries=retries, request_budget=request_budget, user_agent=user_agent
@@ -1678,6 +1681,9 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             explicit_empty = not page_rows and _explicit_empty(adapter, payload)
             if not page_rows and not explicit_empty and adapter != "json" and _blocked_page(payload):
                 errors.append("response is a block or human-verification page; no bypass attempted")
+                break
+            if not page_rows and not explicit_empty and adapter in ("zumper", "domu"):
+                errors.append("a results page came back without its data, so the list may not be finished")
                 break
         except Exception as exc:
             errors.append(f"parser failed: {type(exc).__name__}: {exc}")
@@ -1740,6 +1746,8 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
     )
     if given_up:
         errors.append(f"{given_up} result list(s) were longer than the site shows and could not be split further")
+    if whole_city and errors:
+        cap_partial = cap_partial or bool(queue)
     partial = bool(errors) or cap_partial
     coverage = _coverage(
         filtered_rows,

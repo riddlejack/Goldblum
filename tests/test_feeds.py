@@ -38,7 +38,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual((rows[0]["address"], rows[0]["unit"], rows[0]["rent"], rows[0]["lat"]), ("1 Oak St #2, Springfield, IL 62701", "2", 1001, 39.8))
 
     def test_zumper_asks_for_every_page_and_splits_a_list_past_its_depth(self) -> None:
-        self.assertEqual(feeds.more_urls("zumper", zumper_page([zumper_home(1)], 60), f"{ZUMPER}/1-beds", []),
+        self.assertEqual(feeds.more_urls("zumper", zumper_page([zumper_home(n) for n in range(1, 26)], 60), f"{ZUMPER}/1-beds", []),
                          ([f"{ZUMPER}/1-beds?page=2", f"{ZUMPER}/1-beds?page=3"], False))
         urls, lost = feeds.more_urls("zumper", zumper_page([zumper_home(1)], 9000), f"{ZUMPER}/1-beds", [{"rent": 1500}, {"rent": 1700}])
         self.assertEqual((urls, lost), ([f"{ZUMPER}/1-beds/price-0,1700", f"{ZUMPER}/1-beds/price-1701,1000000"], False))
@@ -66,7 +66,7 @@ class FeedTests(unittest.TestCase):
             if "page=2" in url:
                 return collectors._Fetch(500, url, b"", "text/html")
             number = 100 * feeds.ZUMPER_SIZES.index(url.split("?")[0].split("/")[-1]) + (3 if "page=3" in url else 1)
-            return collectors._Fetch(200, url, zumper_page([zumper_home(number)], 60 if "/studios" in url else 1).encode(), "text/html")
+            return collectors._Fetch(200, url, zumper_page([zumper_home(number)], 3 if "/studios" in url else 1).encode(), "text/html")
 
         seen = []
         settings = {"respect_robots": False}
@@ -77,6 +77,18 @@ class FeedTests(unittest.TestCase):
             self.assertEqual(seen[-1], (1, 0))
             rest = collectors.collect_source(source, settings=settings, whole_city=True, pending=[f"{ZUMPER}/5-beds"])
         self.assertEqual([r["source_id"] for r in rest["listings"]], ["501"])
+
+    def test_a_browser_check_is_never_taken_for_the_end_of_the_list(self) -> None:
+        source = {"id": "z", "adapter": "zumper", "url": ZUMPER, "enabled": True, "permission_note": "x", "search": {}}
+
+        def fetch(url, timeout, **_):
+            body = zumper_page([zumper_home(1)], 3) if "page" not in url else "<html><title>Client Challenge</title></html>"
+            return collectors._Fetch(200, url, body.encode(), "text/html")
+
+        with patch.object(collectors, "_fetch_url", side_effect=fetch) as asked, patch.object(collectors, "_sleep"):
+            result = collectors.collect_source(source, settings={"respect_robots": False}, whole_city=True)
+        self.assertEqual((result["status"], len(result["listings"]), asked.call_count), ("partial", 1, 2))
+        self.assertIn("human-verification", result["errors"][-1])
 
 
 if __name__ == "__main__":

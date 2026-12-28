@@ -12,7 +12,6 @@ from urllib.parse import urljoin
 
 from . import collectors as base
 
-ZUMPER_PAGE = 25
 ZUMPER_DEEPEST = 4_000  # Zumper answers with nothing somewhere past its 4,900th result.
 ZUMPER_SIZES = ("studios", "1-beds", "2-beds", "3-beds", "4-beds", "5-beds")  # The last two mean "or more".
 DOMU_FULL = 300  # One Domu answer holds at most this many homes, whatever limit is asked for.
@@ -175,8 +174,9 @@ def more_urls(adapter: str, payload: str, page_url: str, rows: list[dict]) -> tu
             if halves:
                 stem = path[:band.start()] if band else path
                 return [f"{stem}/price-{a},{b}" for a, b in halves], False
-        pages = min(count, ZUMPER_DEEPEST)
-        return [f"{path}?page={page}" for page in range(2, -(-pages // ZUMPER_PAGE) + 1)], count > ZUMPER_DEEPEST
+        shown = len(lists.get("listables") or []) or 25  # 25 or 50 a page, as Zumper likes.
+        pages = -(-min(count, ZUMPER_DEEPEST) // shown)
+        return [f"{path}?page={page}" for page in range(2, pages + 1)], count > ZUMPER_DEEPEST
     if adapter == "domu":
         query = _query(page_url)
         homes = [home for home in _domu_homes(payload) if home.get("type") != "building"]
