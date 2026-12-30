@@ -587,7 +587,7 @@
       const note = el("p", "sec-note");
       const say = () => {
         const max = num(limits().max_rent);
-        note.textContent = rentUpsideDown() ? "The lowest is above the highest, so nothing can fit." : (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees and spreads out any free months.";
+        note.textContent = rentUpsideDown() ? "The lowest is above the highest, so nothing can fit." : (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees. Free months don’t lower it.";
       };
       row.append(
         moneyField("At least", range.min, "No minimum", (v) => { changeLimits({ min_rent: v === null ? null : v * share }); say(); }),
