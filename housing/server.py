@@ -257,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
                     ("images/layers-2x.png", "image/png"),
                 ):
                     assets["/vendor/leaflet/" + name] = ("vendor/leaflet/" + name, mime)
+                for look in sorted(files("housing").joinpath("web", "looks").iterdir(), key=lambda f: f.name):
+                    assets["/looks/" + look.name] = ("looks/" + look.name, {"css": "text/css", "js": "text/javascript", "webp": "image/webp", "avif": "image/avif", "woff2": "font/woff2"}[look.name.rsplit(".", 1)[1]])
                 if path not in assets:
                     self.send(404, {"error": "Not found"})
                     return
