@@ -2197,9 +2197,12 @@
     }));
   }
 
+  const MANAGERS = ["appfolio", "managebuilding", "showmojo"];
   function renderSourcesPanel() {
     const list = $("#source-run-list");
+    const managers = $("#source-rest-list"); // a big city has over a hundred of these, so they fold away under one line
     list.replaceChildren();
+    managers.replaceChildren();
     const sources = state.config.sources || [];
     const runs = state.status.runs || [];
     const latest = new Map();
@@ -2215,9 +2218,9 @@
         const left = el("span");
         const dot = el("span", "source-dot");
         dot.dataset.status = run && s.enabled ? run.status : "ready";
-        left.append(dot, el("strong", "", s.name || s.id), document.createTextNode(` (${s.adapter})`));
+        left.append(dot, el("strong", "", s.name || s.id), document.createTextNode({ json: " from a file", assisted: " read with your agent" }[s.adapter] || ""));
         const right = el("span", "source-state");
-        right.append(el("span", "muted-note", !s.enabled ? "Off" : run ? `${run.status} · ${run.count} listings` : "Ready"));
+        right.append(el("span", "muted-note", !s.enabled ? "Off" : !run ? "Ready" : ["success", "complete", "empty"].includes(run.status) ? plural(run.count, "listing") : run.count ? `${plural(run.count, "listing")}, not all read` : "Couldn’t be read"));
         if (s.adapter !== "assisted") { // those are read in the user's own browser, so there is nothing to switch
           const flip = el("button", "text-btn", s.enabled ? "Turn off" : "Turn on");
           flip.type = "button";
@@ -2232,9 +2235,12 @@
           right.append(flip);
         }
         row.append(left, right);
-        list.append(row);
+        (MANAGERS.includes(s.adapter) ? managers : list).append(row);
       });
     }
+
+    $("#source-rest").hidden = !managers.children.length;
+    $("#source-rest summary").textContent = `Property managers’ own sites (${managers.children.length})`;
 
     const assisted = $("#assisted-plan");
     assisted.replaceChildren();

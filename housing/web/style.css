@@ -847,8 +847,8 @@ textarea.input { height: auto; }
 .chrome-ask p { margin: 0; max-width: 68ch; }
 .chrome-steps { margin: 0; padding-left: 20px; }
 .chrome-steps li { margin: 4px 0; overflow-wrap: anywhere; }
-#chrome-sites { margin-top: 24px; }
-#chrome-sites h3 { font-size: 15px; }
+#chrome-sites { margin-bottom: 24px; }
+#chrome-sites h3, .source-head { font-size: 15px; }
 #chrome-sites .chrome-ask { margin-top: 12px; }
 .run-places { margin-top: 20px; }
 .run-places ul { margin: 6px 0 0; padding: 0; list-style: none; font-size: 14px; line-height: 22px; }
