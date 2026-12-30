@@ -72,7 +72,7 @@ def _commute_problem(store, config, routes, waiting) -> str | None:
     failed = len(waiting & {str(r["listing_id"]) for r in routes.get("results") or [] if r.get("unavailable_reason") == FAILED})
     if not failed:
         return None
-    homes = f"{failed} home{'' if failed == 1 else 's'}"
+    homes = f"{failed} apartment{'' if failed == 1 else 's'}"
     if any("reached today's limit" in w for w in routes.get("warnings") or []):
         return f"Today’s commute lookups ran out with {homes} still to time. Search again tomorrow to finish."
     return f"The commute service did not answer for {homes}. Search again to try once more."

@@ -2,6 +2,7 @@
 
 Each script below is one visit: it presses what a person presses, then hands back what the page shows.
 """
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
@@ -104,6 +105,7 @@ def visit(tmp_path, request):
         assert "error" not in answer, answer["error"]
         return answer["value"]
 
+    run.store = store
     run.url = f"http://127.0.0.1:{server.server_port}"
     yield run
     for each in (plain, server):
@@ -129,6 +131,45 @@ def test_apartments_saved_later_join_the_comparison(visit):
       tab("compare");
       return [both, compared().length];""")
     assert (before, after) == (2, 1)
+
+
+def test_an_apartment_turned_down_can_come_straight_back(visit):
+    out, hidden, listed, kept = visit("""
+      const list = () => $$("#listing-stack .home-open").map((b) => b.textContent);
+      const name = $$("#listing-stack .home").find((h) => !h.querySelector(".btn-save.is-on")).querySelector(".home-open").textContent;
+      const count = $("#saved-count").textContent;
+      const turnDown = async () => {
+        $$("#listing-stack .home-open").find((b) => b.textContent === name).click();
+        (await until(() => $$(".detail-actions .btn").find((b) => b.textContent === "Not for us"), "the button")).click();
+        await until(() => !$("#undo").hidden && !list().includes(name), "it to go");
+      };
+      await turnDown();
+      const out = !list().includes(name);
+      $("#undo button").click();
+      await until(() => list().includes(name), "it to come back");
+      const hidden = $("#undo").hidden;
+      await turnDown();
+      tab("saved");
+      $$(".saved-passed .passed-row").find((row) => row.textContent.includes(name)).querySelector("button").click();
+      await wait(500);
+      tab("homes");
+      return [out, hidden, list().includes(name), $("#saved-count").textContent === count];""")
+    assert out and hidden and listed and kept
+
+
+def test_the_button_opens_the_site_that_showed_a_home_last(visit):
+    old, new = ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat() for days in (5, 0))
+    home = {"address": "77 Invented Pl, Chicago, IL", "unit": "4", "rent": 3000, "bedrooms": 3, "bathrooms": 2, "sqft": 1500, "lat": 41.9, "lon": -87.65}
+    visit.store.import_rows([
+        {**home, "id": "stale", "source": "alpha", "title": "Full of facts", "amenities": ["Laundry"], "available_date": "2026-01-01", "url": "https://alpha.example/4", "observed_at": old},
+        {**home, "id": "seen", "source": "beta", "url": "https://beta.example/4", "observed_at": new}])
+    href, text, also = visit("""
+      type($("#search-input"), "77 Invented");
+      const open = await until(() => $$(".home-open").filter((b) => /77 Invented|Full of facts/.test(b.textContent))[0], "the home");
+      open.click();
+      const go = await until(() => $(".detail-head .btn-ink"), "the link");
+      return [go.href, $(".detail").textContent, $(".card-also a").href];""")
+    assert href == "https://beta.example/4" and also == "https://alpha.example/4" and "may be gone" not in text
 
 
 def test_an_apartment_turned_down_frees_its_place_in_the_comparison(visit):

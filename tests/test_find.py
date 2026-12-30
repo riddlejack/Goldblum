@@ -556,7 +556,7 @@ def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
     cli.route(store, only_new=True)
     value = cli.state(store)
     assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "to_check": 0, "untimed": 3}
-    assert "did not answer for 3 homes" in value["commute_problem"]
+    assert "did not answer for 3 apartments" in value["commute_problem"]
     config = load_config(store.workspace)
     save_config(store.workspace, {**config, "search": {**config["search"], "max_rent": 900}})
     assert cli.state(store)["commute_problem"] is None  # Homes over the rent limit are not worth a warning.
@@ -585,7 +585,7 @@ def test_a_run_that_fails_half_way_keeps_the_times_it_already_had(commuter, monk
     assert find.tally(find.home_rows(cli.state(store)))["passing"] == 3
     store.import_rows(rows([{"id": "new", "address": "9 Invented St, Austin, TX", "rent": 1000, "bedrooms": 1, "lat": 30.4, "lon": -97.7}]))
     cli.route(store, only_new=only_new)
-    assert cli.state(store)["commute_problem"].startswith("Today’s commute lookups ran out with 1 home still to time")
+    assert cli.state(store)["commute_problem"].startswith("Today’s commute lookups ran out with 1 apartment still to time")
 
 
 def test_a_total_outage_passes_nothing_and_is_still_explained_after_a_reload(commuter):

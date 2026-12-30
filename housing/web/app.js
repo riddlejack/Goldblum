@@ -151,6 +151,19 @@
     else delete box.dataset.tone;
   }
 
+  // One press takes an apartment off the list, so the way back is right there
+  let undoTimer = 0;
+  function offerUndo(words, undo) {
+    const box = $("#undo");
+    const back = el("button", "text-btn is-link", "Undo");
+    back.type = "button";
+    back.addEventListener("click", () => { box.hidden = true; undo(); });
+    box.replaceChildren(el("span", "", words), back);
+    box.hidden = false;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => { if (!box.contains(document.activeElement)) box.hidden = true; }, 12000);
+  }
+
   const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
   async function api(path, options) {
@@ -785,7 +798,9 @@
     return item.excluded.flatMap((field) => {
       if (field === "rent") {
         const over = num(s.max_rent) !== null && item.effective_monthly_cost > s.max_rent;
-        return [`${fmtMoney(Math.abs(item.effective_monthly_cost - (over ? s.max_rent : s.min_rent)) / res)}${each} ${over ? "over" : "under"} your ${over ? "limit" : "minimum"}`];
+        const gap = Math.abs(item.effective_monthly_cost - (over ? s.max_rent : s.min_rent));
+        const share = gap / res >= 1 ? `${fmtMoney(gap / res)}${each}` : `${fmtMoney(Math.max(1, gap))} in all`; // never "$0 each over"
+        return [`${share} ${over ? "over" : "under"} your ${over ? "limit" : "minimum"}`];
       }
       if (short[field]) return [`Only ${plural(num(l[field]), short[field])}`];
       if (field === "sqft") return [`Only ${Math.round(l.sqft).toLocaleString()} sq ft`];
@@ -800,12 +815,15 @@
 
   // One limit missed, and by no more than a tenth of it. A missing bedroom is never close.
   const isClose = (item) => item.excluded.length === 1 && gapOf(item) <= 0.1;
+  // The minutes under the card already say who is over
+  const onlyCommuteOver = (item) => item.excluded.length === 1 && item.excluded[0] === "commute" && !(item.commute.no_trip_people || []).length;
   // What you'd get for bending: the side of the trade the missed limit doesn't show
   function noteOf(item) {
-    const said = item.excluded.length === 1 && item.excluded[0] === "commute" && !(item.commute.no_trip_people || []).length;
     const trade = tradeOf(item);
-    return said ? trade && trade.replace(/^but (.)/, (_, c) => c.toUpperCase()) : [...missesOf(item), trade].filter(Boolean).join(", ");
+    return onlyCommuteOver(item) ? trade && trade.replace(/^but (.)/, (_, c) => c.toUpperCase()) : [...missesOf(item), trade].filter(Boolean).join(", ");
   }
+  // Only what is past a limit is red. What you'd get for bending is good news.
+  const noteLine = (item) => el("p", `home-note${onlyCommuteOver(item) ? "" : " is-over"}`, noteOf(item));
   function tradeOf(item) {
     if (!isClose(item)) return "";
     if (item.excluded[0] === "rent") {
@@ -862,7 +880,7 @@
       .map(([f, words]) => [words, out.filter((x) => x.excluded.includes(f)).length]).filter(([, n]) => n);
     if (why.length) table("Ruled out", why);
     if (out.some((x) => x.excluded.length > 1)) box.append(el("p", "sec-note", "Some miss more than one limit, so these add up to more than the total."));
-    const go = el("button", "btn btn-quiet btn-sm", `See all ${out.length} that were ruled out`);
+    const go = el("button", "btn btn-quiet btn-sm", `See all ${out.length.toLocaleString()} that were ruled out`);
     go.type = "button";
     go.addEventListener("click", () => { view.misses = true; mapFitted = false; closePop(); renderHomes(); $("#misses").scrollIntoView({ block: "start", behavior: "smooth" }); });
     if (out.length) box.append(go);
@@ -905,7 +923,7 @@
     const missed = shown.filter((x) => !x.eligible);
     if (!sort) missed.sort((a, b) => gapOf(a) - gapOf(b) || b.score - a.score);
 
-    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits`
+    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${view.inMap ? "here " : ""}${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits`
       : runActive && untimed.length ? `${plural(untimed.length, "apartment")} so far, commutes still to come` : runActive ? "Nothing that fits so far" : "No apartment fits all your limits";
     const wider = isWider();
     renderPool(scored);
@@ -948,11 +966,11 @@
 
     $("#misses").hidden = !missed.length;
     const close = missed.filter(isClose).slice(0, 3);
-    $("#misses-title").textContent = view.misses ? `All ${missed.length} that were ruled out` : close.length ? "Close calls" : `${plural(missed.length, "apartment")} ruled out`;
+    $("#misses-title").textContent = view.misses ? `All ${missed.length.toLocaleString()} that were ruled out` : close.length ? "Close calls" : `${plural(missed.length, "apartment")} ruled out`;
     const why = [["rent", "on rent"], ["commute", "on commute"], ["rooms", "on size"], ["available_date", "on move-in date"], ["other", "on something else"]]
       .map(([key, words]) => [missed.filter((x) => x.excluded.some((f) => (key === "rooms" ? ["bedrooms", "bathrooms", "sqft"].includes(f) : key === "other" ? ["pets", "parking", "income_restricted"].includes(f) : f === key))).length, words]).filter(([n]) => n);
     $("#misses-line").textContent = view.misses ? `${why.map(([n, words]) => `${n} ${words}`).join(", ")}.${sort ? "" : " The closest are first."}` : close.length ? "Just past one limit, in case it’s worth bending." : "None of them came close to your limits.";
-    $("#misses-btn").textContent = view.misses ? (close.length ? "Show only close calls" : "Hide them") : `See all ${missed.length} ruled out`;
+    $("#misses-btn").textContent = view.misses ? (close.length ? "Show only close calls" : "Hide them") : `See all ${missed.length.toLocaleString()} ruled out`;
     $("#misses-btn").setAttribute("aria-expanded", String(view.misses));
     $("#misses-stack").replaceChildren(...(view.misses ? missed.slice(0, 60) : close).map((item) => homeCard(item, {})));
 
@@ -1020,7 +1038,7 @@
     num(l.bedrooms) === null ? "Bedrooms not given" : l.bedrooms === 0 ? "Studio" : `${l.bedrooms} bed`,
     num(l.bathrooms) === null ? "baths not given" : `${l.bathrooms} bath`,
     num(l.sqft) === null ? null : `${Math.round(l.sqft).toLocaleString()} sq ft`,
-    l.available_date ? (fmtDate(l.available_date) === "now" ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
+    l.available_date ? (fmtDate(l.available_date) === "now" || new Date(`${String(l.available_date).slice(0, 10)}T00:00`) <= Date.now() ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
   ].filter(Boolean).join(" · ");
 
   // Everyone's trip against their own limit: the bar is full at the limit
@@ -1110,6 +1128,14 @@
     return names.length ? el("p", "home-fans", `Liked by ${names.join(", ")}`) : document.createDocumentFragment();
   }
 
+  // The copy to open: this one, unless it was last seen days ago and another site showed the home more recently
+  const daysSince = (l) => (l.observed_at ? (Date.now() - new Date(l.observed_at)) / 864e5 : 0);
+  function freshCopy(item) {
+    const copies = (item.also_on || []).map((c) => state.listings.find((x) => x.id === c.listing_id)).filter((x) => x && x.url && x.observed_at);
+    const best = copies.sort((a, b) => daysSince(a) - daysSince(b))[0];
+    return best && daysSince(item.listing) > 1.5 && daysSince(best) < daysSince(item.listing) ? best : item.listing;
+  }
+
   // The ad's own photo, or a plain tile that says there is none, so a gap never looks like a loading error
   function photoOf(item, cls) {
     const l = item.listing;
@@ -1118,8 +1144,9 @@
     // Without a picture the space sends you to where the pictures are.
     const bare = (words) => {
       box.classList.add("is-none");
-      const go = el(l.url ? "a" : "span", "", l.url ? `See it on ${sourceName(l.source)}` : words);
-      if (l.url) Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
+      const open = freshCopy(item);
+      const go = el(open.url ? "a" : "span", "", open.url ? `See it on ${sourceName(open.source)}` : words);
+      if (open.url) Object.assign(go, { href: open.url, target: "_blank", rel: "noopener noreferrer" });
       box.replaceChildren(go);
     };
     if (photo) {
@@ -1149,7 +1176,7 @@
     title.append(open);
     if (best) title.append(el("span", "home-best", "Best match"));
     main.append(title, el("p", "home-where", where && !same ? where : `On ${andWords(sitesOf(item))}`), priceLine(item), el("p", "home-facts", factsOf(l)));
-    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
+    if (noteOf(item)) main.append(noteLine(item));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
     else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
@@ -1220,7 +1247,11 @@
     if (!isDropped(item)) {
       const no = el("button", "btn btn-sm", "Not for us");
       no.type = "button";
-      no.addEventListener("click", () => { closeDetail(); updateHome(item.listing_id, { stage: "dropped" }); });
+      no.addEventListener("click", async () => {
+        const before = (l.pipeline || {}).stage || "found";
+        closeDetail();
+        if (await updateHome(item.listing_id, { stage: "dropped" })) offerUndo(`${nameOf(item)} is off your list.`, () => updateHome(item.listing_id, { stage: before }));
+      });
       actions.append(no);
     }
     actions.append(saveButton(item));
@@ -1232,16 +1263,15 @@
     if (where) head.append(el("p", "list-sub", where));
     const misses = missesOf(item);
     if (misses.length) head.append(el("p", "home-note is-over", misses.join(", ")));
-    if (l.url) {
-      const go = el("a", "btn btn-ink", `See it on ${sourceName(l.source)}`);
-      Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
+    const open = freshCopy(item);
+    if (open.url) {
+      const go = el("a", "btn btn-ink", `See it on ${sourceName(open.source)}`);
+      Object.assign(go, { href: open.url, target: "_blank", rel: "noopener noreferrer" });
       head.append(go);
-      const seen = [l, ...item.also_on.filter((c) => sourceName(c.source) === sourceName(l.source)).map((c) => state.listings.find((x) => x.id === c.listing_id) || {})]
-        .map((x) => x.observed_at || "").sort().pop(); // the newest look at this home on that site, whichever search made it
-      const days = seen ? (Date.now() - new Date(seen)) / 864e5 : 0;
-      if (days > 1.5) head.append(el("p", "list-sub", `Last seen there ${fmtDate(seen)}, so it may be gone. Search again to check.`));
+      const seen = open.observed_at;
+      if (daysSince(open) > 1.5) head.append(el("p", "list-sub", `Last seen there ${fmtDate(seen)}, so it may be gone. Search again to check.`));
     } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no listing to open." : `Listed on ${sourceName(l.source)}.`));
-    const also = alsoOn(item);
+    const also = alsoOn(item, open);
     if (also.childNodes.length) head.append(also);
     box.append(bar, head);
 
@@ -1325,7 +1355,9 @@
   }
 
   // "Also on Rentable $3,100": the same home on other sites, each with its own rent
-  function alsoOn(item) {
+  function alsoOn(item, open) {
+    const lead = { listing_id: item.listing.id, source: item.listing.source, url: item.listing.url, rent: item.listing.rent };
+    const copies = [lead, ...item.also_on].filter((c) => c.listing_id !== open.id);
     const line = el("p", "card-also");
     const add = (copies, label) => copies.forEach((copy, i) => {
       if (i) line.append(document.createTextNode(", "));
@@ -1337,8 +1369,8 @@
       link.rel = "noopener noreferrer";
       line.append(link);
     });
-    const elsewhere = item.also_on.filter((c) => c.source !== item.listing.source && c.url !== item.listing.url);
-    const reposts = item.also_on.filter((c) => c.source === item.listing.source);
+    const elsewhere = copies.filter((c) => c.source !== open.source && c.url !== open.url);
+    const reposts = copies.filter((c) => c.source === open.source);
     if (elsewhere.length) {
       line.append(document.createTextNode("Also on "));
       add(elsewhere, (copy) => {
@@ -1348,7 +1380,7 @@
       if (reposts.length) line.append(document.createTextNode(". "));
     }
     if (reposts.length) {
-      line.append(document.createTextNode(`Posted ${reposts.length + 1} times on ${sourceName(item.listing.source)}: `));
+      line.append(document.createTextNode(`Posted ${reposts.length + 1} times on ${sourceName(open.source)}: `));
       add(reposts.slice(0, 5), (copy, i) => `listing ${i + 2}`);
       if (reposts.length > 5) line.append(document.createTextNode(` and ${reposts.length - 5} more`));
     }
@@ -1786,7 +1818,8 @@
   async function updateHome(id, changes) {
     try {
       marked(id, await post("/api/pipeline", { id, ...changes }));
-    } catch (err) { setNotice(err.message, "error"); }
+      return true;
+    } catch (err) { setNotice(err.message, "error"); return false; }
   }
 
   function savedRow(item) {
@@ -1805,7 +1838,7 @@
     title.append(open);
     if (hood) title.append(el("span", "hood", hood));
     main.append(priceLine(item), title, el("p", "home-facts", factsOf(l)));
-    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
+    if (noteOf(item)) main.append(noteLine(item));
 
     const status = el("div", "saved-status");
     const pick = el("select", "stage-select");
@@ -1916,7 +1949,7 @@
         const row = el("p", "passed-row");
         const back = el("button", "text-btn is-link", "Bring it back");
         back.type = "button";
-        back.addEventListener("click", () => updateHome(item.listing_id, { stage: "verified" }));
+        back.addEventListener("click", () => updateHome(item.listing_id, { stage: "found" })); // to the list, not to Saved
         row.append(el("span", "", `${nameOf(item)}${(item.listing.annotation || {}).note ? `. ${item.listing.annotation.note}` : ""}`), back);
         group.append(row);
       });
