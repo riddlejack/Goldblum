@@ -218,7 +218,13 @@ class Window:
 
 
 def read_page(window: Window) -> dict:
-    return window.run(files("housing").joinpath("site_reader.js").read_text(encoding="utf-8")) or {"check": False, "homes": []}
+    script = files("housing").joinpath("site_reader.js").read_text(encoding="utf-8")
+    for _ in range(6):
+        page = window.run(script) or {"check": False, "homes": []}
+        if not page.get("short"):
+            break
+        time.sleep(1.5)  # the page is still fetching its other half
+    return page
 
 
 def read_pages(window: Window, urls: list[str], on_page: Callable[[str, dict, list[str]], None], say: Callable[[str], None] = print,

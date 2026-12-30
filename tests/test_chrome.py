@@ -200,6 +200,21 @@ class WindowTests(unittest.TestCase):
         rows = chrome.to_rows("zumper", page["homes"], "zumper-window", "2026-12-28T00:00:00+00:00")
         self.assertEqual([r["photo_url"] for r in rows], ["https://img.zumpercdn.com/7/1280x960", None, "https://img.zumpercdn.com/9/1280x960"])
 
+    def test_zumper_half_pages_are_completed_from_the_pages_own_store(self):
+        homes = [{"listing_id": n, "address": f"{n} Elm St", "city": "Chicago", "state": "IL", "url": f"https://www.zumper.com/listings/{n}p"} for n in range(1, 51)]
+        lists = {"matching": 90, "featured": [], "listables": homes[:25]}
+        markup = f"<div id=app>Showing 1 - 50 of 90 results</div><script>window.__PRELOADED_STATE__ = {json.dumps({'currentSearch': {'listables': lists}})};</script>"
+        self.window.run("window.scrolls = 0; window.addEventListener('scroll', () => { window.scrolls += 1; })")
+        page = self.read_markup("zumper.com", markup)
+        self.assertEqual((len(page["homes"]), page["pages"], page["short"]), (25, 2, True))
+        self.assertEqual(self.window.run("window.scrolls"), 1)  # the page fetches its other half at the first scroll
+        full = {"currentSearch": {"listables": {**lists, "listables": homes}}}
+        self.window.run("document.querySelector('#app').__reactContainer$x = {memoizedProps: {}, child: {memoizedProps: {store: {getState: () => (" + json.dumps(full) + ")}}}}")
+        reader = files("housing").joinpath("site_reader.js").read_text(encoding="utf-8")
+        page = self.window.run(reader.replace('location.hostname.replace(/^www\\./, "")', '"zumper.com"', 1))
+        self.assertEqual((len(page["homes"]), page["pages"], page["total"]), (50, 2, 90))
+        self.assertNotIn("short", page)
+
     def test_realtor_unblock_page_is_a_refusal(self):
         page = self.read_markup("realtor.com", """
           <h1>This is taking longer than usual</h1>

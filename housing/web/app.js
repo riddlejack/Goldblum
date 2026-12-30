@@ -2137,7 +2137,7 @@
     const plan = Chrome.installed() ? await chromePlan() : null;
     if (!plan || plan.version === Chrome.installed()) return;
     await post("/api/your-chrome/folder", {}).catch(() => {});
-    setNotice(RELOAD, "error");
+    if (runActive || !Chrome.update(plan.version)) setNotice(RELOAD, "error");
   }
 
   async function renderChromeSites() {

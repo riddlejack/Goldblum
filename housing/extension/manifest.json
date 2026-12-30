@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Goldblum for Chrome",
-  "version": "1.1",
+  "version": "1.2",
   "description": "Lets the Goldblum app on this computer read rental search results in your own Chrome. You answer any check a site shows.",
   "permissions": ["scripting"],
   "host_permissions": [

@@ -68,6 +68,17 @@ def test_each_page_is_saved_and_leads_to_the_next(store):
     assert first(store, "zillow") == ready
 
 
+def test_a_page_that_held_homes_back_is_never_called_complete(store):
+    url = first(store, "zumper")["url"] if any(row["site"] == "zumper" for row in your_chrome.plan(store)["sites"]) else None
+    if url is None:  # Zumper is read with plain requests until they are refused.
+        store.record_run(next(s["id"] for s in load_config(store.workspace)["sources"] if s["adapter"] == "zumper"), {"status": "blocked", "listings": [], "message": "403"})
+        url = first(store, "zumper")["url"]
+    for short in (True, False, False):  # one page for each size
+        end = your_chrome.take(store, {"site": "zumper", "url": url, "page": {"homes": [home(1, url="https://www.zumper.com/listings/1")], "total": 2, "pages": 1, "short": short}})
+        url = end["url"]
+    assert (end["status"], end["all_read"], end["message"]) == ("done", False, "Zumper held back part of some pages")
+
+
 def test_more_than_zillow_shows_is_asked_for_in_two_halves(store):
     take = lambda url, **page: your_chrome.take(store, {"site": "zillow", "url": url, "page": page})
     after = take(first(store, "zillow")["url"], homes=[home(1)], pages=20, search=CITY)

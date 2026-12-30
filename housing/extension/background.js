@@ -1,6 +1,7 @@
 // Opens the result pages Goldblum asks for, one tab for each site, and hands back the listings they show.
 //
-// It only opens the search pages below. It never clicks, types, signs in or touches a human check. When a site asks
+// It only opens the search pages below. It never clicks, types, signs in or touches a human check, and scrolls only
+// Zumper, whose pages hold half their homes back until then. When a site asks
 // whether you're human, its tab comes to the front and waits for you. When a site refuses, it closes the tab.
 
 const PAGES = {
@@ -13,6 +14,7 @@ const PAGES = {
 const PACE = 3000;              // after each page has loaded, before it is read
 const LOOK_AGAIN = 2000;        // while a check waits for you
 const LONGEST_WAIT = 15 * 60e3;
+const MOST_LOOKS = 6;           // at a page that is still fetching its other half
 const MOST_CHECKS = 3;          // a site that keeps asking is saying no
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -32,7 +34,8 @@ chrome.runtime.onConnect.addListener((port) => {
   };
   const live = (site) => open && !skipped.has(site);
   const look = async (site) => {
-    const [answer] = await chrome.scripting.executeScript({ target: { tabId: tabs.get(site) }, files: ["site_reader.js"] });
+    // Zumper keeps half of each page in its own data, which only a script in the page's world can see.
+    const [answer] = await chrome.scripting.executeScript({ target: { tabId: tabs.get(site) }, files: ["site_reader.js"], world: site === "zumper" ? "MAIN" : "ISOLATED" });
     return answer.result || { check: false, homes: [] };
   };
   const load = async (site, url) => {
@@ -77,11 +80,16 @@ chrome.runtime.onConnect.addListener((port) => {
       await load(site, url); // an answered check can land on another page
       page = await look(site);
     }
+    for (let n = 1; page.short && live(site) && n < MOST_LOOKS; n += 1) {
+      await sleep(LOOK_AGAIN);
+      page = await look(site);
+    }
     return page;
   };
 
   port.onDisconnect.addListener(() => { open = false; [...tabs.keys()].forEach(close); });
   port.onMessage.addListener(async ({ type, site, url }) => {
+    if (type === "update") chrome.runtime.reload(); // Goldblum put newer files in the folder; this makes Chrome read them
     if (type === "finish") close(site);
     if (type === "skip") { skipped.add(site); close(site); }
     if (type === "show" && tabs.has(site)) chrome.tabs.update(tabs.get(site), { active: true }).catch(() => {});

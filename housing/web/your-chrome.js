@@ -73,5 +73,16 @@ window.GoldblumChrome = (() => {
     };
   }
 
-  return { installed, read };
+  /* Ask the extension to load the newer files in its folder, then load this page again so it finds the new one. Extensions
+   * before 1.2 don't know how, so the answer is whether it was asked at all. */
+  function update(version) {
+    const tried = `goldblum-update-${version}`;
+    if (parseFloat(installed()) < 1.2 || sessionStorage.getItem(tried)) return false;
+    sessionStorage.setItem(tried, "1");
+    send({ type: "update" });
+    setTimeout(() => location.reload(), 1500);
+    return true;
+  }
+
+  return { installed, read, update };
 })();

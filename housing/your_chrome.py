@@ -240,7 +240,7 @@ def take(store, body: object) -> dict:
                 entry["ids"] = sorted({*entry.get("ids", []), *(str(home["id"]) for home in homes)})
                 if number == 1 and not search.get("part"):
                     entry["found"] = (entry.get("found") or 0) + (_count(page.get("total")) or 0)
-            entry.update(pages=entry["pages"] + 1, homes=len(entry.get("ids", [])))
+            entry.update(pages=entry["pages"] + 1, homes=len(entry.get("ids", [])), short=entry.get("short", False) or page.get("short") is True)
             halves = []
             if city_only:
                 entry["place"] = _place(page.get("search"))
@@ -264,6 +264,8 @@ def take(store, body: object) -> dict:
             status = "running"
         elif not entry["homes"]:
             message = f"{name} showed no apartments for this search"
+        if status == "done" and not message and entry.get("short"):
+            message = f"{name} held back part of some pages"
         left = left if status == "running" else []
         known = all(item.get("of") for item in left)
         entry.update(status=status, message=message, left=left, at=now,

@@ -9,6 +9,18 @@
   if (/access (?:to this (?:page|site) (?:has been |is )?)?denied|have been blocked|403 forbidden|do not have permission to access/i.test(shown)) return { refused: true, homes: [] };   // Nobody is being asked anything, so there is nothing to wait for.
   if (host === "realtor.com" && document.querySelector('.disclaimer')?.textContent.includes("unblockrequest@realtor.com")) return { refused: true, homes: [] };
   const homes = [], pins = {};
+  let short = false; // whether the page shows more homes than it has loaded so far
+  const zumperStore = () => {
+    const root = [...document.querySelectorAll("*")].find((e) => Object.keys(e).some((k) => k.startsWith("__reactContainer")));
+    const queue = root ? [root[Object.keys(root).find((k) => k.startsWith("__reactContainer"))]] : [];
+    for (let n = 0; queue.length && n < 2000; n += 1) {
+      const at = queue.shift();
+      const store = at?.memoizedProps?.store || at?.memoizedProps?.value?.store;
+      if (store?.getState) return store.getState();
+      if (at) queue.push(at.child, at.sibling);
+    }
+    return null;
+  };
   const key = (u) => { try { return new URL(u, location.href).pathname.replace(/\/$/, ""); } catch { return ""; } };
   const walk = (v) => {
     if (!v || typeof v !== "object") return;
@@ -142,6 +154,14 @@
       const showing = clean(document.body.innerText).match(/Showing ([\d,]+)\s*[-–]\s*([\d,]+) of [\d,]+ results/i);
       const count = (v) => Number(v.replace(/,/g, ""));
       const pageSize = showing && (current === 1 ? count(showing[2]) : (count(showing[1]) - 1) / (current - 1));
+      // The page arrives with its first 25 homes and fetches the rest at the first scroll. Those are only in its own data store.
+      const due = pageSize ? Math.min(pageSize, lists.matching - pageSize * (current - 1)) : 0;
+      if (lists.listables.length < due) {
+        const full = zumperStore()?.currentSearch?.listables;
+        if (full?.listables?.length > lists.listables.length) lists = { ...lists, featured: full.featured, listables: full.listables };
+      }
+      short = lists.listables.length < due * 0.9; // homes let in the last minute leave a page a little under
+      if (short) window.dispatchEvent(new Event("scroll")); // so that the next look finds them
       pages = Math.ceil(lists.matching / (pageSize || lists.listables.length || 25));
       [...(lists.featured || []), ...lists.listables].forEach((h) => {
         const building = Boolean(h.building_id) && h.floorplan_count > 1;
@@ -167,5 +187,5 @@
       });
     } catch { /* the caller reports a page with no homes */ }
   }
-  return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}), ...(search && {search}) };
+  return { check: false, ...(short && {short}), total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}), ...(search && {search}) };
 })()
