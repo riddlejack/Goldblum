@@ -7,7 +7,7 @@ Goldblum keeps all listing observations in an append-only SQLite store (`.goldbl
 
 | Where | Sources |
 | --- | --- |
-| Any US city | Craigslist, Apartment List, Rentable, AffordableHousing.com |
+| Any US city | Craigslist, Apartment List, Rentable, Zumper, AffordableHousing.com |
 | UK | Craigslist, Rightmove |
 | Canada | Craigslist, Kijiji |
 | Elsewhere | Craigslist, where it has an area within 100 km |

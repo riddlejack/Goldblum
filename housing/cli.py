@@ -506,7 +506,7 @@ def doctor(workspace: Path) -> dict:
             "motis_local": "supported via routing.engine='motis' and routing.motis_url",
             "Rscript": bool(shutil.which("Rscript")),
             "java": _java_working(),
-            "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous works in any city out of the box.",
+            "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous needs no setup, but some cities have no bus or train times there.",
         },
         "core": "No Node, Java, R, paid API key, or LLM needed for demo, import, ranking, Transitous commutes, or export.",
         "search": None,
@@ -681,7 +681,7 @@ def main(argv=None):
     if hasattr(sys.stdin, "reconfigure"):  # Roommates' picks arrive as UTF-8, whatever the console uses.
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
-        description="Goldblum: find apartments in any city and compare multi-roommate commutes. Run it alone to open your search.",
+        description="Goldblum: find apartments in your city and compare multi-roommate commutes. Run it alone to open your search.",
         epilog='Start here: goldblum find "Austin, TX" --beds 3 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"',
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -738,7 +738,7 @@ def main(argv=None):
     p = sub.add_parser("start", help="open your search; create a private workspace if needed")
     p.add_argument("--city", default=None)
     p.add_argument("--port", type=int, default=8765)
-    p = sub.add_parser("setup", help="save search requirements, timezone/currency, and starter sources for any city")
+    p = sub.add_parser("setup", help="save search requirements, timezone/currency, and starter sources for a city")
     p.add_argument("--city", required=False, default="Chicago")
     p.add_argument("--timezone", default=None)
     p.add_argument("--currency", default=None)

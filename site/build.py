@@ -17,7 +17,8 @@ WEB = SITE.parent / "housing" / "web"
 SHARED = ["reach.js", "fonts", "vendor/leaflet"]  # the app's own copies, so there is one of each in the repo
 REPO = "https://github.com/riddlejack/Goldblum"
 DEMO_BAR = f"""<aside class="demo-bar" aria-label="About this demo"><p><b>App demo.</b> Every apartment here is invented, the photos are <a href="photos/CREDITS.txt">stock pictures</a> of other buildings, and nothing you change is saved.
-      <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, in any city.</p></aside>"""
+      <a href="{REPO}#readme">Install Goldblum</a> to search real listings. Not sure where to look? The <a href="../index.html">commute map</a> shows which areas suit you, wherever there are timetables.</p></aside>"""
+MADE_UP = "try it with made-up listings"  # the front page's words for the demo, until it shows a real city
 SNAPSHOT = SITE / "snapshot.json.gz"  # one city's real listings on one day, made by site/make_snapshot.py
 SNAPSHOT_BAR = """<aside class="demo-bar" aria-label="About this demo"><p><b>{city}, {day}.</b> A saved copy of {homes} different listings from {sites} sites, not a live search, so some are gone by now.{repeats} Each one links to its own ad. The people are made up, and nothing you change is saved.
       <a href="{repo}#readme">Install Goldblum</a> for today's listings in your city.</p></aside>"""
@@ -37,6 +38,11 @@ def build(out: Path) -> Path:
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target)
+    if SNAPSHOT.exists():
+        front = out / "index.html"
+        page = front.read_text(encoding="utf-8")
+        assert MADE_UP in page
+        front.write_text(page.replace(MADE_UP, "browse a day of real listings"), encoding="utf-8")
     build_demo(out / "demo", SNAPSHOT if SNAPSHOT.exists() else None)
     return out
 

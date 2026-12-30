@@ -1087,7 +1087,7 @@ def compute_routes(
     progress: Callable[[float], None] | None = None,
     exact: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute requested multi-person routes via Transitous/MOTIS (any city) or local R5.
+    """Compute requested multi-person routes via Transitous/MOTIS (wherever it has timetables) or local R5.
 
     ``progress`` is called with a rising fraction (0 to 1) on the MOTIS engines. There, ``exact`` names the only
     homes worth an exact time, and a long list's other homes get a rough one, which costs a few requests in all.
