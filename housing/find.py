@@ -228,11 +228,11 @@ def _chosen(place: str, config: dict) -> dict | None:
     """A place the person picked from a list, or one already found for this city, so searching again never moves a workplace and times every trip afresh."""
     offered = [spot for person in config.get("not_placed") or [] for spot in person.get("maybe") or []]
     center = config.get("center")
-    kept = [{"matched": d.get("matched_address") or d.get("name"), "name": d.get("name"), "lat": d["lat"], "lon": d["lon"]} for p in config.get("people") or []
+    kept = [{"matched": d.get("matched_address"), "name": d.get("name"), "lat": d["lat"], "lon": d["lon"]} for p in config.get("people") or []
             for d in p.get("destinations") or [] if d.get("lat") is not None and d.get("lon") is not None]
     kept = [spot for spot in kept if spot["matched"] == spot["name"] or center and cli._km_apart(center, (spot["lat"], spot["lon"])) <= MAX_KM_FROM_CITY]
     spot = next((spot for spot in offered + kept if place.casefold() in (str(spot["matched"]).casefold(), str(spot.get("name")).casefold())), None)
-    return spot and {"lat": spot["lat"], "lon": spot["lon"], "matched": spot["matched"], "provider": "your choice"}
+    return spot and {"lat": spot["lat"], "lon": spot["lon"], "matched": spot["matched"] or place, "provider": "your choice"}
 
 
 def locate(place: str, store, config: dict) -> dict:
