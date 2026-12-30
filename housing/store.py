@@ -11,12 +11,13 @@ import re
 import sqlite3
 import unicodedata
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from statistics import median
 from urllib.parse import urlparse
 
 from .adverts import BY_BED_TAG, near_rent, room_price, same_pin, tag, tidy, unknown_rents
-from .search import averaged_monthly_cost, effective_monthly_cost, listing_flags
+from .search import approximate, averaged_monthly_cost, effective_monthly_cost, listing_flags
 
 FIELDS = (
     "id", "source", "source_id", "url", "title", "address", "unit", "grain",
@@ -304,7 +305,7 @@ class Store:
         rows = tidy([json.loads(row[0]) for row in rows])
         if not ad_pages:
             return rows
-        return self._mark_bed_prices(self._add_ad_pages(rows))
+        return self._mark_bed_prices(borrow_pins(self._add_ad_pages(rows)))
 
     @staticmethod
     def _mark_bed_prices(rows):
@@ -476,7 +477,7 @@ class Store:
                 "previous_rent": previous.get("rent") if previous else None,
             }
             result.append(row)
-        return self._mark_bed_prices(self._add_ad_pages(result))
+        return self._mark_bed_prices(borrow_pins(self._add_ad_pages(result)))
 
     def record_run(self, source, result):
         with self.connect() as db:
@@ -573,6 +574,11 @@ def _is_street_line(words, first) -> bool:
 
 
 def _parse_address(raw) -> dict:
+    return dict(_address_parts(raw))
+
+
+@lru_cache(maxsize=100_000)
+def _address_parts(raw) -> dict:
     """Split an address into a comparable street line, a unit, a postcode and the remaining place words.
 
     ``street`` stays empty without a house number, because a street name alone does not identify a home.
@@ -874,6 +880,30 @@ def duplicate_groups(rows):
 
 # An ad asking at most this share of what the same address asks on another site is worth a warning.
 CHEAPER_ELSEWHERE_SHARE = 0.70
+
+
+def borrow_pins(rows):
+    """Place homes whose site gives no map position where another ad places the same street address.
+
+    Realtor.com's results carry no position for a home. An address is one spot whoever advertises it, so this needs no
+    lookup. The ads that place it have to agree, and an ad whose own pin is loose places nothing but itself.
+    """
+    lost = {}
+    for row in rows:
+        if row.get("lat") is None and (home := _parse_address(row.get("address")))["street"]:
+            lost.setdefault(home["street"], []).append((row, {**home, "lat": None, "lon": None}))
+    placed: dict = {}
+    for row in rows if lost else ():
+        if row.get("lat") is not None and not row.get("synthetic") and approximate(row) is None:
+            home = _parse_address(row.get("address"))
+            if home["street"] in lost:
+                placed.setdefault(home["street"], []).append({**home, "lat": row["lat"], "lon": row["lon"]})
+    for street, pins in placed.items():
+        for row, home in lost[street]:
+            here = [pin for pin in pins if _same_place(home, pin)]
+            if here and all(_metres_apart(here[0], pin) <= 300 for pin in here):
+                row["lat"], row["lon"] = here[0]["lat"], here[0]["lon"]
+    return rows
 
 
 def priced_by_bed(rows) -> set:

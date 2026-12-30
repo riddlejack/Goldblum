@@ -106,3 +106,20 @@ def test_a_big_apartment_far_cheaper_than_small_ones_in_its_building_may_be_pric
     falling = [{**one, "bedrooms": float(beds), "rent": rent, "grain": "floorplan"} for beds, rent in ((0, 2435.0), (2, 1995.0), (3, 1819.0), (4, 1645.0))]
     assert tagged("falling", *falling) == ["2", "3"]  # Each asks less than every smaller size.
     assert tagged("one smaller size", falling[1], falling[2]) == []
+
+
+def test_a_home_without_a_map_position_borrows_the_one_another_ad_gives_its_address(tmp_path):
+    def placed(name, address, *others):
+        store = Store(tmp_path / name)
+        store.import_rows([listing("0", address=address, lat=None, lon=None, unit="2"),
+                           *(listing(str(n), address=where, lat=lat, lon=-87.6) for n, (where, lat) in enumerate(others, 1))])
+        saved, shown = (next((row["lat"], row["lon"]) for row in rows if row["source_id"] == "0") for rows in (store.listings(), store.review_listings()))
+        assert saved == shown  # The app reads the second one.
+        return saved
+
+    here = "12 Example St, Chicago, IL 60601"
+    assert placed("same", here, ("12 Example Street, Chicago, IL 60601", 41.88), ("90 Other St, Chicago, IL 60601", 41.95)) == (41.88, -87.6)
+    assert placed("next door", here, ("14 Example St, Chicago, IL 60601", 41.88)) == (None, None)
+    assert placed("another town", here, ("12 Example St, Springfield, IL 62701", 39.8)) == (None, None)
+    assert placed("they disagree", here, (here, 41.88), (here, 41.95)) == (None, None)
+    assert placed("no number", "Example St, Chicago, IL", ("Example St, Chicago, IL", 41.88)) == (None, None)
