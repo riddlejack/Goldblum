@@ -174,15 +174,19 @@
   let scoreCache = { key: null, state: null, homes: [] };
 
   const hourValue = () => num(state.config?.search?.value_of_time_per_hour);
-  const namesOf = (l) => (l.title ? splitTitle(l.title) : [l.address ? streetOf(l) : "Untitled listing", ""]); // some sites give an address and no headline
+  const townName = () => String(state.config.city || "").split(",")[0].trim();
+  // Some sites give an address and no headline, and some ads give neither, only the city
+  function namesOf(l) {
+    const names = l.title ? splitTitle(l.title) : [l.address ? streetOf(l) : "Untitled listing", ""];
+    return townName() && names[0].toLowerCase() === townName().toLowerCase() ? [`Somewhere in ${townName()}`, ""] : names;
+  }
   const nameOf = (item) => namesOf(item.listing)[0];
 
   const SITES_IN_CHROME = { zillow: "Zillow", realtor: "Realtor.com", redfin: "Redfin", rentcafe: "RentCafe", zumper: "Zumper", apartments: "Apartments.com" };
 
   function sourceName(id) {
     const source = (state.config.sources || []).find((s) => s.id === id);
-    const city = String(state.config.city || "").split(",")[0].trim();
-    const name = source && source.name && city && source.name.endsWith(` ${city}`) ? source.name.slice(0, -city.length - 1) : source && source.name;
+    const name = source && source.name && (townName() && source.name.split(` ${townName()}`)[0]) || (source && source.name); // "Craigslist Chicago apartments" is Craigslist
     return name || SITES_IN_CHROME[String(id).replace(/-window$/, "")] || id || "another site";
   }
 
