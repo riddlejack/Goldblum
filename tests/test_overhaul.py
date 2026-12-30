@@ -252,7 +252,7 @@ def test_honest_empty_collect_and_port_fallback(tmp_path):
     try:
         second = _bind_server(store, first.server_port)
         try:
-            assert second.server_port == first.server_port + 1
+            assert first.server_port < second.server_port < first.server_port + 20  # The next one free, which another program may hold.
         finally:
             second.server_close()
     finally:
