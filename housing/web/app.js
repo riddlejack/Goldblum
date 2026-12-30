@@ -1228,6 +1228,8 @@
       const go = el("a", "btn btn-ink", `See it on ${sourceName(l.source)}`);
       Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
       head.append(go);
+      const days = l.observed_at ? (Date.now() - new Date(l.observed_at)) / 864e5 : 0;
+      if (days > 1.5) head.append(el("p", "list-sub", `Last seen there ${fmtDate(l.observed_at)}, so it may be gone. Search again to check.`));
     } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no listing to open." : `Listed on ${sourceName(l.source)}.`));
     const also = alsoOn(item);
     if (also.childNodes.length) head.append(also);
