@@ -912,7 +912,9 @@
     const early = ((state.status && state.status.stopped_early) || []).map(sourceName);
     $("#found-line").textContent = wider ? "You’ve widened the search, so there may be more apartments out there." : "";
     const readInChrome = ((state.status && state.status.in_chrome) || []).filter((s) => s.on && s.status !== "running");
-    const reads = [early.length ? `${andWords(early)} had more listings than one search reads, so this isn’t everything there.` : "", ...readInChrome.map((s) => `${s.name}: ${readOf(s)}`)].filter(Boolean);
+    const whole = readInChrome.filter((s) => s.all_read && s.homes);
+    const reads = [early.length ? `${andWords(early)} had more listings than one search reads, so this isn’t everything there.` : "", ...(whole.length > 1 ? [`Every page read in your Chrome: ${andWords(whole.map((s) => `${s.name} ${s.homes.toLocaleString()}`))} listings.`] : []),
+      ...readInChrome.filter((s) => whole.length < 2 || !s.all_read).map((s) => `${s.name}: ${readOf(s)}`)].filter(Boolean);
     $("#early-line").hidden = !reads.length;
     $("#early-line").classList.toggle("is-tight", Boolean(early.length) || readInChrome.some((s) => !s.all_read));
     $("#early-line").replaceChildren(...reads.map((words) => el("span", "read-line", words)));
