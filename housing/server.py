@@ -283,10 +283,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/api/your-chrome"):  # These run beside a search, which holds the write lock.
                 self.send(200, self.your_chrome(body))
                 return
-            # Shortlisting and tour notes are single database writes, so they stay available during a long search.
-            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
+            # Shortlisting and tour notes are single database writes, so they stay available while a search or the commutes run.
+            if self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
                 if not isinstance(body, dict):
                     raise ValueError("Expected an object")
+                if self.path == "/api/pipeline" and not body.get("id"):
+                    raise ValueError("Expected {id, ...} pipeline update")
                 if self.path == "/api/picks":
                     self.send(200, self.add_picks(body))
                     return
@@ -298,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 return
             if not self.lock.acquire(timeout=0.5):  # The last write answers a moment before it lets go.
-                self.send(409, {"error": "Another write or route calculation is running"})
+                self.send(409, {"error": "Goldblum is still working on the last change. Try again in a minute."})
                 return
             handed_over = False
             try:
@@ -309,8 +311,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict) or not isinstance(body.get("listings"), list):
                         raise ValueError("Expected {listings: [...]}")
                     self.send(200, self.store.import_rows(body["listings"]))
-                elif self.path == "/api/picks":
-                    self.send(200, self.add_picks(body))
                 elif self.path == "/api/assisted-import":
                     from .assisted import ingest
                     self.send(200, ingest(self.store, body))
@@ -339,17 +339,6 @@ class Handler(BaseHTTPRequestHandler):
                             currency=body.get("currency"),
                         ),
                     )
-                elif self.path == "/api/annotation":
-                    if not isinstance(body, dict):
-                        raise ValueError("Expected listing annotation")
-                    saved = self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", ""))
-                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
-                elif self.path == "/api/pipeline":
-                    if not isinstance(body, dict) or not body.get("id"):
-                        raise ValueError("Expected {id, ...} pipeline update")
-                    updates = {k: v for k, v in body.items() if k != "id"}
-                    saved = self.store.update_pipeline(body["id"], **updates)
-                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 elif self.path == "/api/weights":
                     if not isinstance(body, dict):
                         raise ValueError("Expected weights object or preset")
