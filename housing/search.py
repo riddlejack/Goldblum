@@ -139,9 +139,9 @@ LOOSE_PIN = 20
 
 # Why a commute is only roughly right, and what to do about it.
 APPROXIMATE = {
-    "unopened": "The search results don’t show a street address, so commutes are approximate. The ad may give one.",
-    "no_address": "The ad gives no street address, so commutes are approximate. Ask for it.",
-    "loose_pin": "The ad’s map pin is only near its address, so commutes are approximate.",
+    "unopened": "The search results don’t show a street address, so commutes are approximate. The listing may give one.",
+    "no_address": "The listing gives no street address, so commutes are approximate. Ask for it.",
+    "loose_pin": "The listing’s map pin is only near its address, so commutes are approximate.",
 }
 
 

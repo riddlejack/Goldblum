@@ -225,7 +225,7 @@ def _extract_unit(address: str | None) -> tuple[str | None, str | None]:
     """Extract an explicit unit token (Apt 4, Unit 2B, #301) without guessing street numbers."""
     if not address:
         return address, None
-    match = re.search(r"(?:,\s*|\s+)(?:apt\.?|unit|ste\.?|suite|#)\s*([A-Za-z0-9][A-Za-z0-9-]{0,12})\b", address, re.I)
+    match = re.search(r"(?:,\s*|\s+)(?:(?:apt|unit|ste|suite)(?:\.\s*|\s+#?\s*|(?=\d))|#\s*)([A-Za-z0-9][A-Za-z0-9-]{0,12})\b", address, re.I)
     if not match:
         return address, None
     return address, match.group(1).strip()

@@ -387,6 +387,9 @@ def _low(text: object):
     return 0 if text.startswith("studio") else base._number((re.match(r"[\d.]+", text.replace(",", "")) or [None])[0])
 
 
+_KIND = re.compile(r"(?:(?:active|apartment|building|condo|house|home|townhouse|townhome|unit|room|studio|multi-?family)s?(?: building)? )?for (?:rent|lease)", re.I)  # says nothing the list doesn't
+
+
 def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list[dict]:
     """The reader's homes as Goldblum listings: a building with prices per size becomes one row for each size."""
     rows = []
@@ -416,11 +419,11 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
                     f"Advertised square feet {sqft}" if sqft_range else None,
                 ))) or None
             row = base._listing(
-                source=source, provider_id=f"{home['id']}-{beds}bed" if sizes else str(home["id"]), url=home.get("url"), title=home.get("name") or None,
+                source=source, provider_id=f"{home['id']}-{beds}bed" if sizes else str(home["id"]), url=home.get("url"), title=None if _KIND.fullmatch(home.get("name") or "") else home.get("name") or None,
                 address=address, unit=None if plan else unit, grain="floorplan" if sizes else "property" if plan else "unit", rent=rent or None,
                 bedrooms=beds, bathrooms=None if (plan and not property_facts) or bath_range else _low(baths) or None,
                 sqft=None if (plan and not property_facts) or sqft_range else _low(sqft) or None,
-                pets=home.get("pets"), parking=home.get("parking"),
+                photo_url=home.get("photo"), pets=home.get("pets"), parking=home.get("parking"),
                 available_date=str(home.get("available") or "")[:10] or None, property_type="apartment", observed_at=observed_at,
                 notes=notes)
             row["lat"], row["lon"] = home.get("lat"), home.get("lon")

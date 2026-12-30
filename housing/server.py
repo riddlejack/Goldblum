@@ -210,6 +210,8 @@ class Handler(BaseHTTPRequestHandler):
                 current = state(self.store)
                 # The page needs the commutes ranked per home, not the raw trip rows: megabytes in a full search.
                 current["routes"] = {k: v for k, v in current["routes"].items() if k != "results"}
+                from .your_chrome import plan
+                current["status"]["in_chrome"] = [row for row in plan(self.store)["sites"] if row["at"]]
                 self.send(200, current)
             elif path == "/api/export.csv":
                 self.send(200, export_csv(self.store.listings()), "text/csv")

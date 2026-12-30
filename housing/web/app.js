@@ -668,7 +668,7 @@
     size.append(el("span", "", "At least"), sqft);
     const silent = computeHomes().filter((x) => num(x.listing.sqft) === null).length;
     box.append(size);
-    if (silent) box.append(el("p", "sec-note", `${plural(silent, "ad")} ${silent === 1 ? "doesn’t" : "don’t"} give a size. They stay on the list under “might fit”.`));
+    if (silent) box.append(el("p", "sec-note", `${plural(silent, "listing")} ${silent === 1 ? "doesn’t" : "don’t"} give a size. They stay on the list under “might fit”.`));
     return box;
   }
 
@@ -812,7 +812,7 @@
     const count = (test) => live.filter(test).length;
     $("#pool").hidden = !state.listings.length;
     $("#pool").replaceChildren(...[
-      [siteCounts().reduce((sum, [, n]) => sum + n, 0), `ads on ${plural(siteCounts().length, "site")}`],
+      [siteCounts().reduce((sum, [, n]) => sum + n, 0), `listings on ${plural(siteCounts().length, "site")}`],
       [scored.length, state.config.saved_copy ? "rows" : farOutside() ? "apartments worth a look" : "apartments"],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
@@ -835,7 +835,7 @@
       box.append(el("h3", "", title), dl);
     };
     const copies = state.listings.length - scored.length;
-    table("Ads read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
+    table("Listings read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
     const why = [["rent", "Over the rent limit"], ["commute", "Someone’s commute is too long"], ["bedrooms", "Too few bedrooms"], ["bathrooms", "Too few bathrooms"], ["sqft", "Too small"], ["available_date", "Free too late"], ["pets", "No pets"], ["parking", "No parking"], ["income_restricted", "Has income limits"]]
       .map(([f, words]) => [words, out.filter((x) => x.excluded.includes(f)).length]).filter(([, n]) => n);
     if (why.length) table("Ruled out", why);
@@ -889,8 +889,11 @@
     renderPool(scored);
     const early = ((state.status && state.status.stopped_early) || []).map(sourceName);
     $("#found-line").textContent = wider ? "You’ve widened the search, so there may be more apartments out there." : "";
-    $("#early-line").hidden = !early.length;
-    $("#early-line").textContent = early.length ? `${andWords(early)} had more ads than one search reads, so this isn’t everything there.` : "";
+    const readInChrome = ((state.status && state.status.in_chrome) || []).filter((s) => s.on && s.status !== "running");
+    const reads = [early.length ? `${andWords(early)} had more listings than one search reads, so this isn’t everything there.` : "", ...readInChrome.map((s) => `${s.name}: ${readOf(s)}`)].filter(Boolean);
+    $("#early-line").hidden = !reads.length;
+    $("#early-line").classList.toggle("is-tight", Boolean(early.length) || readInChrome.some((s) => !s.all_read));
+    $("#early-line").replaceChildren(...reads.map((words) => el("span", "read-line", words)));
     $("#top-refresh-btn").hidden = Boolean(demo);
     $("#top-refresh-btn").disabled = runActive;
     $("#saved-count").textContent = String(scored.filter(isSaved).length);
@@ -907,7 +910,7 @@
     const main = [...fits, ...maybe, ...untimed];
     const rows = document.createDocumentFragment();
     main.slice(0, rowLimit).forEach((item, i) => {
-      if (i === fits.length && maybe.length) rows.append(el("p", "stack-divider", `${plural(maybe.length, "apartment")} might fit. Check what the ad leaves out, or who can rent it`));
+      if (i === fits.length && maybe.length) rows.append(el("p", "stack-divider", `${plural(maybe.length, "apartment")} might fit. Check what the listing leaves out, or who can rent it`));
       if (i === fits.length + maybe.length) rows.append(el("p", "stack-divider", `${plural(untimed.length, "apartment")} ${untimed.length === 1 ? "fits" : "fit"} your other limits, but the commute isn’t timed yet`));
       rows.append(homeCard(item, { best: !sort && i === 0 && item.passes && !item.approximate }));
     });
@@ -1070,7 +1073,7 @@
     const bare = street.replace(/\s+(?:#|apt\.?|unit)\s*(\S+)$/i, (all, unit) => (unit.toLowerCase() === String(l.unit).replace(/^(?:#|apt\.?|unit)\s*/i, "").toLowerCase() ? "" : all)); // "12 Oak St #2" with unit 2
     return `${bare}, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}`;
   };
-  const NO_STREET = { unopened: "address not in the search results", no_address: "no street address in the ad" };
+  const NO_STREET = { unopened: "address not in the search results", no_address: "no street address given" };
   // An ad that gives only an area says so, because its pin and its commutes are then only roughly right
   const whereOf = (item) => (item.approximate ? [String(item.listing.address || "").split(",")[0], NO_STREET[item.approximate]].filter(Boolean).join(", ") : streetOf(item.listing));
 
@@ -1117,7 +1120,7 @@
     if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
-    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
+    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
     main.append(commuteLine(item), fansLine(item));
     card.append(photoOf(item), main, saveButton(item));
     card.addEventListener("click", (e) => { if (!e.target.closest("a, button:not(.home-open)")) openDetail(item.listing_id); });
@@ -1198,10 +1201,10 @@
     const misses = missesOf(item);
     if (misses.length) head.append(el("p", "home-note is-over", misses.join(", ")));
     if (l.url) {
-      const go = el("a", "btn btn-ink", `See the ad on ${sourceName(l.source)}`);
+      const go = el("a", "btn btn-ink", `See it on ${sourceName(l.source)}`);
       Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
       head.append(go);
-    } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no ad to open." : `Listed on ${sourceName(l.source)}.`));
+    } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no listing to open." : `Listed on ${sourceName(l.source)}.`));
     if (item.also_on.length) head.append(alsoOn(item));
     box.append(bar, head);
 
@@ -1235,16 +1238,16 @@
       table.append(body);
       section("Commutes, in minutes", table, el("p", "sec-note", "Door to door from published timetables. A bad day is the slowest trip around your usual time, such as when you just miss the bus."),
         item.approximate ? el("p", "home-note is-tight", {
-          unopened: "Approximate. The search results don’t show a street address, so these start from a map pin that may only mark the neighborhood. The ad itself may give the address.",
-          no_address: "Approximate. The ad gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.",
-          loose_pin: "Approximate. The ad’s map pin is only near its address.",
+          unopened: "Approximate. The search results don’t show a street address, so these start from a map pin that may only mark the neighborhood. The listing itself may give the address.",
+          no_address: "Approximate. The listing gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.",
+          loose_pin: "Approximate. The listing’s map pin is only near its address.",
         }[item.approximate]) : null);
     }
 
     const months = num(l.concession_months);
     const fees = num(l.monthly_fees);
     const budget = budgetEach();
-    section("Rent", item.effective_monthly_cost === null ? el("p", "", "The ad doesn’t give the rent.") : facts([
+    section("Rent", item.effective_monthly_cost === null ? el("p", "", "The listing doesn’t give the rent.") : facts([
       ["Advertised", `${fmtMoney(l.rent)} a month`],
       ["Monthly fees", fees ? `+ ${fmtMoney(fees)}` : fees === 0 ? "None" : "Not given, so ask"],
       fees ? ["You pay", `${fmtMoney(item.effective_monthly_cost)} a month`] : null,
@@ -1267,7 +1270,7 @@
 
     const ask = [...item.flags, item.price_flag ? item.price_flag.note : null].filter(Boolean);
     const unknown = unsaid(item);
-    if (unknown.length) ask.push(`Ask about the ${listWords(unknown).replace(/ or ([^,]*)$/, " and $1")}. The ad doesn’t say.`);
+    if (unknown.length) ask.push(`Ask about the ${listWords(unknown).replace(/ or ([^,]*)$/, " and $1")}. The listing doesn’t say.`);
     if (ask.length) {
       const ul = el("ul", "plain-list is-tight");
       ask.forEach((t) => ul.append(el("li", "", t)));
@@ -1309,7 +1312,7 @@
     }
     if (reposts.length) {
       line.append(document.createTextNode(`Posted ${reposts.length + 1} times on ${sourceName(item.listing.source)}: `));
-      add(reposts.slice(0, 5), (copy, i) => `ad ${i + 2}`);
+      add(reposts.slice(0, 5), (copy, i) => `listing ${i + 2}`);
       if (reposts.length > 5) line.append(document.createTextNode(` and ${reposts.length - 5} more`));
     }
     return line;
@@ -2083,6 +2086,26 @@
     });
   }
 
+  // How much of what a site has was read, so a search that stopped early never looks finished
+  function readOf(s) {
+    const n = s.homes.toLocaleString();
+    const said = String(s.message || "").replace(s.name, "").replace(/^: /, "").trim();
+    const why = said ? ` ${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? "" : "."}` : "";
+    if (!s.all_read && !s.homes && said) return why[1].toLowerCase() + why.slice(2);
+    if (!s.all_read) return `${s.found ? `read ${n} of its ${s.found.toLocaleString()} listings.` : `read ${plural(s.homes, "listing")}.`}${why}`;
+    if (!s.found || s.homes >= s.found) return `all ${s.homes === 1 ? "of its 1 listing" : `${n} of its listings`} that match were read.`;
+    return `all ${plural(s.pages, "page")} read, with ${plural(s.homes, "listing")}. The site’s own count is ${s.found.toLocaleString()}.`;
+  }
+
+  // New files are in the folder already, but Chrome only picks them up when the person reloads the extension.
+  const RELOAD = "The extension has changed. Open chrome://extensions, press the reload arrow on Goldblum for Chrome, then reload this page.";
+  async function checkExtension() {
+    const plan = Chrome.installed() ? await chromePlan() : null;
+    if (!plan || plan.version === Chrome.installed()) return;
+    await post("/api/your-chrome/folder", {}).catch(() => {});
+    setNotice(RELOAD, "error");
+  }
+
   async function renderChromeSites() {
     const plan = await chromePlan();
     const sites = plan ? plan.sites : [];
@@ -2093,7 +2116,7 @@
       const line = el("div", "source-item");
       const refused = s.status === "refused";
       const right = el("span", "source-state");
-      right.append(el("span", "muted-note", !s.on ? "Off" : refused ? "Refused" : s.homes ? `${s.homes.toLocaleString()} ads last time` : ready ? "Ready" : "Not added yet"));
+      right.append(el("span", "muted-note", !s.on ? "Off" : refused ? "Refused" : s.homes ? `${s.homes.toLocaleString()}${s.found > s.homes ? ` of ${s.found.toLocaleString()}` : ""} listings last time` : ready ? "Ready" : "Not added yet"));
       const flip = el("button", "text-btn", s.on && !refused ? "Turn off" : "Turn on");
       flip.type = "button";
       flip.setAttribute("aria-label", `${flip.textContent} ${s.name}`);
@@ -2109,7 +2132,7 @@
     else if (ready === plan.version) $("#chrome-ask").replaceChildren(el("p", "sec-note", "The extension is added. These are read each time you search."));
     else {
       await post("/api/your-chrome/folder", {}).catch(() => {}); // puts the new files where Chrome looks for them
-      $("#chrome-ask").replaceChildren(el("p", "is-tight", "The extension has changed. Open chrome://extensions, press the reload arrow on Goldblum for Chrome, then reload this page."));
+      $("#chrome-ask").replaceChildren(el("p", "is-tight", RELOAD));
     }
   }
 
@@ -2136,10 +2159,10 @@
     box.replaceChildren(...rows.map((r) => {
       const li = el("li");
       li.dataset.state = r.state;
-      const ads = `${r.homes.toLocaleString()} ads`;
+      const ads = `${r.homes.toLocaleString()}${r.found ? ` of ${r.found.toLocaleString()}` : ""} listings`;
       const said = r.state === "waiting" ? "is asking whether you’re human. Answer it in its tab and the search carries on."
-        : r.state === "reading" ? (r.pages ? `${ads} so far, page ${r.pages + 1}${r.of ? ` of ${r.of}` : ""}` : "opening")
-        : r.message ? r.message.replace(r.name, "").replace(/^: /, "").trimStart() : `${ads} from ${plural(r.pages, "page")}`;
+        : r.state === "reading" ? (r.homes ? `${ads} so far, page ${r.pages + 1}${r.of ? ` of ${r.of}` : ""}` : "opening")
+        : r.message ? r.message.replace(r.name, "").replace(/^: /, "").trimStart() : readOf(r);
       li.append(el("b", "", r.name), " ", el("span", "", said));
       const act = (label, run) => { const b = el("button", "text-btn", label); b.type = "button"; b.setAttribute("aria-label", `${label}: ${r.name}`); b.addEventListener("click", run); li.append(" ", b); };
       if (r.state === "waiting") act("Go to it", () => reading.show(r.site));
@@ -2277,7 +2300,7 @@
       });
       (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true, why: p.why, maybe: p.maybe }));
       (state.config.at_home || []).forEach((name) => rows.push({ name }));
-      const count = Math.max(1, rows.length ? num(search.residents) || 0 : 0, rows.length);
+      const count = Math.max(1, rows.length || num(search.budget_per_person) !== null ? num(search.residents) || 0 : 0, rows.length);
       while (rows.length < count) rows.push({});
       rows.forEach(addStartPerson);
     }
@@ -2550,7 +2573,7 @@
         setNotice(res.message);
         await loadState({ preserveForms: true, keepWeights: true });
       } catch (err) { setNotice(err.message, "error"); }
-      finally { btn.disabled = false; btn.textContent = "Check the ads now"; }
+      finally { btn.disabled = false; btn.textContent = "Check the listings now"; }
     });
 
     const refresh = () => {
@@ -2724,6 +2747,7 @@
   const TABS = { map: "homes", shortlist: "homes", pipeline: "saved", homes: "homes", saved: "saved", compare: "compare", brief: "brief" }; // old links still land
   switchTab(TABS[location.hash.slice(1)] || "homes", { step: "replaceState" });
   loadState().then(async () => {
+    if (!demo) setTimeout(checkExtension, 500); // the extension marks the page a moment after it opens
     if (demo) return;
     try {
       const status = await api("/api/find/status");

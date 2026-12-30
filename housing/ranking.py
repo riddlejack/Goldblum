@@ -489,7 +489,7 @@ def _flag_cheaper_copies(items: list[dict[str, Any]], rows: dict[str, dict[str, 
             "elsewhere": {"listing_id": str(other_id), "source": other.get("source"), "url": other.get("url"), "rent": elsewhere},
             "short": f"Check this: {_fmt_money(rent, currency)} here, {_fmt_money(elsewhere, currency)} on {site}",
             "note": (
-                f"Check this price: this ad asks {_fmt_money(rent, currency)}, and {site} has the same {unit} at {_fmt_money(elsewhere, currency)}. "
+                f"Check this price: this listing asks {_fmt_money(rent, currency)}, and {site} has the same {unit} at {_fmt_money(elsewhere, currency)}. "
                 f"It could be an old price, one room{'' if unit == 'unit' else ', a different apartment'} or a scam. See it in person before you send money or documents."
             ),
         }

@@ -197,7 +197,7 @@ def geocode_listings(store, limit=25, provider="auto"):
     new_lookups = skipped = 0
     unplaced = [row for row in store.listings() if row.get("lat") is None and row.get("address")]
     waiting = [row for row in unplaced if names_a_street(row["address"])]
-    unresolved += [{"id": row["id"], "reason": "The ad names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
+    unresolved += [{"id": row["id"], "reason": "The listing names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
     # Homes that fit the brief are looked up first, in case the limit is reached.
     waiting.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
     for row in waiting:
@@ -558,7 +558,7 @@ def doctor_text(report: dict) -> str:
     search = report["search"]
     if search:
         lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} apartments saved, {search['passing']} fit every limit"
-                     + (f" and {search['to_check']} more might, if you check what the ad leaves out." if search["to_check"] else "."))
+                     + (f" and {search['to_check']} more might, if you check what the listing leaves out." if search["to_check"] else "."))
         lines.append(f"Kept in {report['workspace']}, on this computer only.")
         lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
             "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",

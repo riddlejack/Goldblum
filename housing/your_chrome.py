@@ -140,7 +140,8 @@ def _split(search: dict, rows: list[dict]) -> list[dict]:
     if not rents or (high and high - low < 100):
         return []
     middle = int(rents[len(rents) // 2])
-    return [{**search, "rent": middle}, {**search, "from": middle + 1}] if middle > low else []
+    half = {**search, "part": True}
+    return [{**half, "rent": middle}, {**half, "from": middle + 1}] if middle > low else []
 
 
 def _answers_without(store, config: dict, site: str) -> bool:
@@ -162,7 +163,8 @@ def _public(store, config: dict, saved: dict) -> list[dict]:
         url = _address(site, searches[0], entry) if searches else None
         if url or entry:
             rows.append({"site": site, "name": SITE_NAMES[site], "on": site not in saved["off"], "status": entry.get("status") or "ready",
-                         "pages": entry.get("pages", 0), "of": entry.get("of"), "homes": entry.get("homes", 0), "message": entry.get("message") or "",
+                         "pages": entry.get("pages", 0), "of": entry.get("of"), "homes": entry.get("homes", 0), "found": entry.get("found") or None,
+                         "all_read": entry.get("status") == "done" and not entry.get("message"), "message": entry.get("message") or "",
                          "at": entry.get("at"), "url": url if site not in saved["off"] else None})
     return rows
 
@@ -234,7 +236,11 @@ def take(store, body: object) -> dict:
         elif homes:
             rows, last = to_rows(site, homes, f"{site}-window", now), _count(page.get("pages"))
             store.import_rows(_filter_listings(rows, config.get("search") or {})[0])  # as every other site's ads are
-            entry.update(pages=entry["pages"] + 1, homes=entry["homes"] + len(homes))
+            if not city_only:
+                entry["ids"] = sorted({*entry.get("ids", []), *(str(home["id"]) for home in homes)})
+                if number == 1 and not search.get("part"):
+                    entry["found"] = (entry.get("found") or 0) + (_count(page.get("total")) or 0)
+            entry.update(pages=entry["pages"] + 1, homes=len(entry.get("ids", [])))
             halves = []
             if city_only:
                 entry["place"] = _place(page.get("search"))

@@ -40,16 +40,16 @@ Some rental sites forbid automated reading, so [read this first](#before-you-use
 
 ## What you get
 
-- **One list.** The same apartment on three sites is one row, with a link to each ad and the price each one asks. In Chicago, about 10,000 of the listings were on more than one site.
+- **One list.** The same apartment on three sites is one row, with a link to each listing and the price each one asks. In Chicago, about 10,000 of the listings were on more than one site.
 - **The small landlords too.** Goldblum found apartments on 139 Chicago property managers' own sites. 846 listings were nowhere else.
-- **Filters that say what they don't know.** If an ad leaves out the square feet, the apartment is marked "not stated" and not quietly dropped.
+- **Filters that say what they don't know.** If a listing leaves out the square feet, the apartment is marked "not stated" and not quietly dropped.
 - **Everyone's commute.** Moving in with other people? Give each person a workplace and a limit, and see only the places that work for all of you.
 - **A rent limit means what you pay each month.** Two free months don't make a $1,400 room fit a $1,300 limit. The average is shown, but it never decides anything.
-- **Fewer bad leads.** You're told when an ad asks $1,200 and another site has the same address at $2,300. Single rooms, furnished short stays and prices that look like one bed in a four-bedroom are marked too.
+- **Fewer bad leads.** You're told when a listing asks $1,200 and another site has the same address at $2,300. Single rooms, furnished short stays and prices that look like one bed in a four-bedroom are marked too.
 - **It keeps looking.** `goldblum watch` messages you on Discord, Slack, Telegram or ntfy when a new place fits or a price drops.
 - **Roommates get a say.** Send them one page. They tap the ones they like, with nothing to install.
 
-![One Chicago apartment found on three sites, with a link to each ad.](docs/assets/three-sites.png)
+![One Chicago apartment found on three sites, with a link to each listing.](docs/assets/three-sites.png)
 
 ## Does it really find everything?
 

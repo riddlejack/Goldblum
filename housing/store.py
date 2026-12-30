@@ -29,7 +29,8 @@ FIELDS = (
 )
 
 # The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
-PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org")
+PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org",
+               "photos.zillowstatic.com")
 
 PIPELINE_STAGES = (
     "found",

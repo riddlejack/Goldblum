@@ -153,10 +153,14 @@
       const { cat1: state, queryState } = JSON.parse(document.getElementById("__NEXT_DATA__").textContent).props.pageProps.searchPageState;
       if (queryState) search = { regionSelection: queryState.regionSelection, mapBounds: queryState.mapBounds };
       total = state.searchList.totalResultCount; pages = state.searchList.totalPages;
-      state.searchResults.listResults.forEach((h) => add(String(h.zpid || h.lotId), h.detailUrl, h.buildingName || h.statusText, [h.address, h.addressZipcode && !String(h.address).includes(h.addressZipcode) ? h.addressZipcode : ""].join(" "),
+      state.searchResults.listResults.forEach((h) => {
+        // "Dwight Lofts, 626 S Clark St, Chicago" names the building first, and "1860 S Komensky, 1860 S Komensky Ave, Chicago" says the street twice.
+        const [, first, street] = clean(h.address).match(/^([^,]+),\s*(\d+ [^,]+,.*)$/) || [null, "", clean(h.address)];
+        add(String(h.zpid || h.lotId), h.detailUrl, h.buildingName || (street.startsWith(first) ? "" : first), [street, h.addressZipcode && !street.includes(h.addressZipcode) ? h.addressZipcode : ""].join(" "),
         `${h.price || ""} ${h.beds === 0 ? "studio" : h.beds ? h.beds + " bds" : ""} ${h.baths ? h.baths + " ba" : ""} ${h.area ? h.area + " sqft" : ""}`,
         h.latLong && h.latLong.latitude ? [h.latLong.latitude, h.latLong.longitude] : null,
-        (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), {}));
+        (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), { photo: h.imgSrc || null });
+      });
     } catch { /* the caller reports a page with no homes */ }
   }
   return { check: false, total: Number(String(total || "").replace(/,/g, "")) || null, pages, homes, ...(next && {next}), ...(search && {search}) };

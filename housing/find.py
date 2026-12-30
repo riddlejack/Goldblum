@@ -25,7 +25,7 @@ STAGES = (
     ("collect", "Collecting apartments"),
     ("locate", "Placing them on the map"),
     ("commute", "Timing commutes"),
-    ("ads", "Opening Craigslist ads"),
+    ("ads", "Opening Craigslist listings"),
     ("rank", "Ranking"),
 )
 MODE_WORDS = {
@@ -546,7 +546,7 @@ def not_timed_yet(count: int) -> str:
 
 
 def might_fit_too(count: int) -> str:
-    return f"{count:,} more might, but the ad leaves something out"
+    return f"{count:,} more might, but the listing leaves something out"
 
 
 def repost_key(home: dict) -> str | None:
@@ -618,7 +618,7 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP,
     else:
         progress("locate", "done", "Every apartment with a street address already has a location" if listings else "Nothing to place")
     if len(unplaced) > len(missing):
-        progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'ad')} without a street address, so no commute for those")
+        progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'listing')} without a street address, so no commute for those")
 
     located = sum(r.get("lat") is not None for r in store.listings())
     people = config.get("people", [])
@@ -659,23 +659,23 @@ def read_ads(store, progress: Progress, problem) -> None:
     sites = {s["id"] for s in config.get("sources", []) if s.get("enabled") and s.get("adapter") == "craigslist"}
     unread = {row["id"] for row in store.listings() if not row.get("ad_opened") and row.get("source") in sites and row.get("url")}
     if not unread:
-        progress("ads", "skipped", "No new Craigslist ads to read")
+        progress("ads", "skipped", "No new Craigslist listings to read")
         return
     rows = [r for r in home_rows(cli.state(store)) if r["id"] in unread and (r["passes"] or r["to_check"]) and not r["copy_of"] and not r["ruled_out"]]
     if not rows:
-        progress("ads", "skipped", "No new Craigslist ads that fit")
+        progress("ads", "skipped", "No new Craigslist listings that fit")
         return
     try:
         result = open_ads(store, rows, lambda done, total: progress("ads", "running", f"{done} of {total} read, a few seconds apart ..."))
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
-        problem("ads", f"Craigslist ads could not be read: {exc}")
+        problem("ads", f"Craigslist listings could not be read: {exc}")
         return
-    done = f"{result['opened']} of {_plural(len(rows), 'ad')} read for their photo and address"
+    done = f"{result['opened']} of {_plural(len(rows), 'listing')} read for their photo and address"
     if result["gone"]:
         done += f"; {result['gone']} no longer up"
     if result["refused"] or result["failed"]:
-        why = f"Craigslist refused ({result['refused']}), so Goldblum stopped" if result["refused"] else f"{_plural(result['failed'], 'ad')} did not open"
-        problem("ads", f"{why}. The ads not read show no photo or address.")
+        why = f"Craigslist refused ({result['refused']}), so Goldblum stopped" if result["refused"] else f"{_plural(result['failed'], 'listing')} did not open"
+        problem("ads", f"{why}. The ones not read show no photo or address.")
     progress("ads", "done", done)
 
 
@@ -846,7 +846,7 @@ def table(result: dict) -> str:
     shown, checking, untimed = (sum(bool(r[key]) for r in rows) for key in ("passes", "to_check", "untimed"))
     lines = [f"Top {shown} of {_plural(result['counts']['passing'], 'home')} that fit every limit"
              + (f", then {checking} that might" if checking else "") + (f", then {untimed} with no commute time yet" if untimed else "") if shown
-             else f"No home is known to fit every limit. {_plural(result['counts']['to_check'], 'home')} might, once you check what the ad leaves out:" if checking
+             else f"No home is known to fit every limit. {_plural(result['counts']['to_check'], 'home')} might, once you check what the listing leaves out:" if checking
              else "No home is known to fit every limit. These come closest:" if result["counts"]["untimed"]
              else "No home fits every limit. These come closest:", ""]
     head = f"{'#':>2}  {'score':>5}  {'each' if several else 'rent':>7}  {'bd/ba':<7}" + "".join(f"  {_clip(n, w):>{w}}" for n, w in zip(names, widths)) + "  home"

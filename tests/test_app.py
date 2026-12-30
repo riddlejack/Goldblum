@@ -310,7 +310,7 @@ def test_a_saved_apartment_is_always_on_the_shared_page(tmp_path):
     page = draw(max_items=1)  # The cut to a short list never takes a saved one either.
     cards = {code: next(part for part in page.split('<article class="card"')[1:] if code in part) for code in codes[:3]}
     assert all('class="over"' in part and 'data-band="over"' in part and "over the rent limit" in part for part in cards.values())
-    assert "The ad is gone" in cards[codes[0]] and "The ad is gone" not in cards[codes[1]]
+    assert "The listing is gone" in cards[codes[0]] and "The listing is gone" not in cards[codes[1]]
     store.annotate(low[1], "rejected", "")  # Taken off by hand, so it goes.
     assert codes[1] not in draw()
 

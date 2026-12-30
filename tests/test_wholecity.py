@@ -38,7 +38,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((len(homes), summary["unique"], summary["maybe_old"], summary["by_site"]["AffordableHousing.com"]), (2, 1, 1, {"homes": 2, "only_here": 1}))
 
     def test_the_command_leaves_a_search_the_app_can_open(self) -> None:
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(wholecity, "collect_city", lambda store, city: store.import_rows([row(1, "domu-chicago-il")]) and {}), \
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, mock.patch.object(wholecity, "collect_city", lambda store, city: store.import_rows([row(1, "domu-chicago-il")]) and {}), \
                 mock.patch.object(wholecity, "city_limits", lambda *_: SQUARE), contextlib.redirect_stdout(io.StringIO()) as said:
             self.assertEqual(main(["--workspace", folder, "city", "Chicago, IL"]), 0)
             seen = state(Store(Path(folder)))
