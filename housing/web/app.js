@@ -1135,17 +1135,18 @@
     const l = item.listing;
     const [name, hood] = namesOf(l);
     const where = l.title && [hood, whereOf(item)].filter(Boolean).join(", ");
+    const same = where && (where === name || where.startsWith(`${name}, unit `)); // the title is only the address
     const card = el("article", `home${item.eligible ? "" : " is-miss"}`);
     card.dataset.listing = item.listing_id;
     card.classList.toggle("is-selected", item.listing_id === selectedId);
     const main = el("div", "home-main");
     const title = el("h3", "home-name");
-    const open = el("button", "home-open", name);
+    const open = el("button", "home-open", same ? where : name);
     open.type = "button";
     open.dataset.key = "open";
     title.append(open);
     if (best) title.append(el("span", "home-best", "Best match"));
-    main.append(title, el("p", "home-where", where && where !== name ? where : `On ${andWords(sitesOf(item))}`), priceLine(item), el("p", "home-facts", factsOf(l)));
+    main.append(title, el("p", "home-where", where && !same ? where : `On ${andWords(sitesOf(item))}`), priceLine(item), el("p", "home-facts", factsOf(l)));
     if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
