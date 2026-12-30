@@ -18,6 +18,8 @@
     return row;
   }
 
+  const marks = (state, row) => ({ marks: structuredClone({ annotation: row.annotation, pipeline: row.pipeline, events: state.events }) });
+
   async function api(path, options) {
     const state = await loaded;
     const body = options && options.body ? JSON.parse(options.body) : null;
@@ -37,7 +39,7 @@
       const stage = row.pipeline.stage; // the store keeps the two in step the same way
       const was = (row.annotation || {}).status;
       row.annotation = { ...row.annotation, status: stage === "dropped" ? "rejected" : !["found", "verified"].includes(stage) ? "shortlist" : was === "rejected" ? "none" : was };
-      return row.pipeline;
+      return marks(state, row);
     }
     if (path === "/api/picks") {
       const name = /^\W*(.{1,60}?)['’]s picks\b/m.exec(body.message);
@@ -49,7 +51,7 @@
     if (path === "/api/annotation") {
       const row = home(state, body.id);
       row.annotation = { ...row.annotation, status: body.status, note: body.note };
-      return row.annotation;
+      return marks(state, row);
     }
     if (path === "/api/weights") {
       state.config.weights = body.weights;

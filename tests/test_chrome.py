@@ -25,6 +25,11 @@ class RowTests(unittest.TestCase):
             ("a-0bed", "floorplan", 0, 1100, None, None), ("a-1bed", "floorplan", 1, 1400, None, None),
             ("b", "unit", 2, 2000, "3", None), ("c", "property", None, None, None, None)])
 
+    def test_an_id_the_site_made_up_is_not_a_unit(self) -> None:
+        homes = [{"id": n, "address": f"633 S Elm St {unit}, Chicago, IL 60605", "beds": "4", "price": "$1,645"} for n, unit in enumerate(("#Ed609cd90", "#1204", "Unit 12345678"))]
+        rows = chrome.to_rows("zillow", homes, "s", "2026-12-28T00:00:00+00:00")
+        self.assertEqual([(r["address"], r["unit"], r["grain"]) for r in rows], [
+            ("633 S Elm St, Chicago, IL 60605", None, "floorplan"), ("633 S Elm St #1204, Chicago, IL 60605", "1204", "unit"), ("633 S Elm St Unit 12345678, Chicago, IL 60605", "12345678", "unit")])
 
     def test_a_room_ad_does_not_price_the_whole_home(self) -> None:
         row, = chrome.to_rows("apartments", [{"id": "r", "name": "5 Elm St", "address": "5 Elm St, Chicago, IL 60601", "beds": "4", "price": "$950", "room": True}],
@@ -124,7 +129,7 @@ class WindowTests(unittest.TestCase):
           <span class="rental-count">1,234 Rentals Available</span>
           <div id="paginationContainer"><a aria-label="Page 20" href="?page=20">20</a></div>
           <div id="listings">
-            <article class="listing-details" data-value="12">
+            <article class="listing-details" data-value="12"><img src="https://cdngeneral.rentcafe.com/2/1.jpg?width=480">
               <div class="listing-name"><a href="https://www.rentcafe.com/apartments/example/">Birch Court</a></div>
               <div class="listing-address"><span itemprop="streetAddress">10 Birch Ct</span>
                 <span itemprop="addressLocality">Chicago</span><span itemprop="addressRegion">IL</span>
@@ -148,6 +153,7 @@ class WindowTests(unittest.TestCase):
                          [("12-0bed", 0, 1840, None, None), ("12-2bed", 2, None, None, None), ("13", None, None, None, None)])
         self.assertEqual(rows[0]["address"], "10 Birch Ct, Chicago, IL 60601")
         self.assertEqual(rows[0]["url"], "https://www.rentcafe.com/apartments/example/")
+        self.assertEqual([r["photo_url"] for r in rows], ["https://cdngeneral.rentcafe.com/2/1.jpg?width=480"] * 2 + [None])
 
     def test_realtor_combines_card_facts_with_the_public_listing_list(self):
         page = self.read_markup("realtor.com", """
@@ -157,7 +163,7 @@ class WindowTests(unittest.TestCase):
             <a href="/apartments/Chicago_IL/pg-30">30</a>
           </nav>
           <script type="application/ld+json">[{"@type":"CollectionPage","mainEntity":{"itemListElement":[
-            {"url":"https://www.realtor.com/rentals/details/birch_M12345-67890","name":"21 Birch Ct, Chicago, IL 60601"},
+            {"url":"https://www.realtor.com/rentals/details/birch_M12345-67890","name":"21 Birch Ct, Chicago, IL 60601","image":"https://ar.rdcpix.com/1c-f2s.jpg"},
             {"url":"https://www.realtor.com/rentals/details/oak_M11111-22222","name":"11 Oak Pl Unit 3, Chicago, IL 60602",
              "offers":{"price":"1234"},"mainEntity":{"numberOfBedrooms":0,"floorSize":{"value":580,"unitCode":"FTK"}}}
           ]}}]</script>
@@ -178,10 +184,21 @@ class WindowTests(unittest.TestCase):
         self.assertEqual([(r["source_id"], r["bedrooms"], r["rent"], r["bathrooms"], r["sqft"]) for r in rows],
                          [("M12345-67890", None, None, 1.5, None), ("M11111-22222", 0, 1234, None, 580)])
         self.assertEqual(rows[0]["address"], "21 Birch Ct, Chicago, IL 60601")
+        self.assertEqual([r["photo_url"] for r in rows], ["https://ar.rdcpix.com/1c-f2od-w480_h360.webp", None])
         self.assertIn("$1,500 - $2,000", rows[0]["notes"])
         self.assertIn("800 - 900", rows[0]["notes"])
         self.assertEqual(chrome.to_rows("realtor", [page["homes"][1] | {"sqft": "1,200"}],
                                         "realtor-window", "2026-12-28T00:00:00+00:00")[0]["sqft"], 1200)
+
+    def test_zumper_photo_comes_from_either_form_of_its_page_data(self):
+        listing = {"address": "1 Elm St", "city": "Chicago", "state": "IL", "zipcode": "60601", "lat": 41.9, "lng": -87.6, "min_price": 2000,
+                   "min_bedrooms": 2, "max_bedrooms": 2, "url": "https://www.zumper.com/listings/1p"}
+        homes = [listing | {"listing_id": 1, "image_ids": [7, 8]}, listing | {"listing_id": 2}, listing | {
+            "listing_id": 3, "media": [{"mediaType": 2, "url": "https://img.zumpercdn.com/video"}, {"mediaType": 1, "url": "https://img.zumpercdn.com/9/1280x960"}]}]
+        state = json.dumps({"currentSearch": {"listables": {"matching": 3, "featured": [], "listables": homes}}})
+        page = self.read_markup("zumper.com", f"<script>window.__PRELOADED_STATE__ = {state};</script>")
+        rows = chrome.to_rows("zumper", page["homes"], "zumper-window", "2026-12-28T00:00:00+00:00")
+        self.assertEqual([r["photo_url"] for r in rows], ["https://img.zumpercdn.com/7/1280x960", None, "https://img.zumpercdn.com/9/1280x960"])
 
     def test_realtor_unblock_page_is_a_refusal(self):
         page = self.read_markup("realtor.com", """

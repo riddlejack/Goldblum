@@ -30,7 +30,8 @@ FIELDS = (
 
 # The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
 PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org",
-               "photos.zillowstatic.com")
+               "photos.zillowstatic.com", "ar.rdcpix.com", "ap.rdcpix.com", "nh.rdcpix.com", "ssl.cdn-redfin.com",
+               "cdngeneral.rentcafe.com", "img.zumpercdn.com")
 
 PIPELINE_STAGES = (
     "found",
@@ -426,6 +427,15 @@ class Store:
                 ),
             )
         return {"id": listing_id, **current, "annotation": {"status": ann_status, "note": note}}
+
+    def marks(self, listing_id: str) -> dict:
+        """What a person has recorded about one listing, as review_listings gives it, and the latest events."""
+        with self.connect() as db:
+            ann = db.execute("SELECT status, note FROM annotations WHERE listing_id=?", (listing_id,)).fetchone() or ("none", "")
+            names = tuple(_default_pipeline())
+            row = db.execute(f"SELECT {', '.join(names)} FROM pipeline WHERE listing_id=?", (listing_id,)).fetchone()
+        pipe = dict(zip(names, row)) if row else {**_default_pipeline(), **({"stage": "dropped", "tier": "ruled_out"} if ann[0] == "rejected" else {})}
+        return {"annotation": {"status": ann[0], "note": ann[1]}, "pipeline": pipe, "events": self.events(limit=40)}
 
     def review_listings(self):
         with self.connect() as db:
@@ -871,7 +881,8 @@ def priced_by_bed(rows) -> set:
 
     Buildings that let by the bed often advertise a four-bedroom apartment at the price of one of its beds. Only an ad for
     one size in a building counts, because an old or modest building can hold a single cheap unit beside dear small ones.
-    The middle price of the smaller homes decides, so one odd ad among them doesn't.
+    The middle price of the smaller homes decides, so one odd ad among them doesn't. Asking less than every home of two or
+    more smaller sizes says the same, by however little: rent that falls as bedrooms are added is rent for a bed.
     """
     places: dict = {}
     for row in rows:
@@ -885,8 +896,9 @@ def priced_by_bed(rows) -> set:
         for ident, home in homes:
             if home["bedrooms"] < 2 or home["grain"] != "floorplan":
                 continue
-            smaller = [other["asked"] for _, other in homes if other["bedrooms"] < home["bedrooms"] and _same_place(home, other)]
-            if smaller and home["asked"] <= CHEAPER_ELSEWHERE_SHARE * median(smaller):
+            smaller = [(other["asked"], other["bedrooms"]) for _, other in homes if other["bedrooms"] < home["bedrooms"] and _same_place(home, other)]
+            asked = [rent for rent, _ in smaller]
+            if asked and (home["asked"] <= CHEAPER_ELSEWHERE_SHARE * median(asked) or home["asked"] < min(asked) and len({beds for _, beds in smaller}) > 1):
                 found.add(ident)
     return found
 

@@ -103,3 +103,6 @@ def test_a_big_apartment_far_cheaper_than_small_ones_in_its_building_may_be_pric
     row = {**listing("4"), **four, "amenities": ["Price may be per bed"]}
     verdict = assess(row, {"min_bedrooms": 3, "max_rent": 4000})
     assert verdict["eligible"] and not verdict["passes"] and verdict["needs_check"] == ["per_bed"]
+    falling = [{**one, "bedrooms": float(beds), "rent": rent, "grain": "floorplan"} for beds, rent in ((0, 2435.0), (2, 1995.0), (3, 1819.0), (4, 1645.0))]
+    assert tagged("falling", *falling) == ["2", "3"]  # Each asks less than every smaller size.
+    assert tagged("one smaller size", falling[1], falling[2]) == []

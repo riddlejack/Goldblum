@@ -291,9 +291,11 @@ class Handler(BaseHTTPRequestHandler):
                     self.send(200, self.add_picks(body))
                     return
                 if self.path == "/api/annotation":
-                    self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
+                    saved = self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", ""))
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 else:
-                    self.send(200, self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"}))
+                    saved = self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"})
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 return
             if not self.lock.acquire(timeout=0.5):  # The last write answers a moment before it lets go.
                 self.send(409, {"error": "Another write or route calculation is running"})
@@ -340,12 +342,14 @@ class Handler(BaseHTTPRequestHandler):
                 elif self.path == "/api/annotation":
                     if not isinstance(body, dict):
                         raise ValueError("Expected listing annotation")
-                    self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
+                    saved = self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", ""))
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 elif self.path == "/api/pipeline":
                     if not isinstance(body, dict) or not body.get("id"):
                         raise ValueError("Expected {id, ...} pipeline update")
                     updates = {k: v for k, v in body.items() if k != "id"}
-                    self.send(200, self.store.update_pipeline(body["id"], **updates))
+                    saved = self.store.update_pipeline(body["id"], **updates)
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 elif self.path == "/api/weights":
                     if not isinstance(body, dict):
                         raise ValueError("Expected weights object or preset")

@@ -181,7 +181,9 @@
 
   function sourceName(id) {
     const source = (state.config.sources || []).find((s) => s.id === id);
-    return (source && source.name) || SITES_IN_CHROME[String(id).replace(/-window$/, "")] || id || "another site";
+    const city = String(state.config.city || "").split(",")[0].trim();
+    const name = source && source.name && city && source.name.endsWith(` ${city}`) ? source.name.slice(0, -city.length - 1) : source && source.name;
+    return name || SITES_IN_CHROME[String(id).replace(/-window$/, "")] || id || "another site";
   }
 
   // One row per home, in rank order. A home listed on several sites appears once and carries its copies in also_on.
@@ -309,6 +311,19 @@
   // Compare follows the saved apartments: a new one joins while there is room, and one that is put away leaves.
   // One that was unticked stays out, here and after a reload.
   let compareSeen = null; // every saved apartment that has already had its chance to join
+  // Shows what was just recorded about one listing. Reading a whole city again for it would freeze the page for seconds.
+  function marked(id, { marks }) {
+    const row = state.listings.find((l) => String(l.id) === String(id));
+    if (!row) return;
+    Object.assign(row, { annotation: marks.annotation, pipeline: marks.pipeline });
+    state.events = marks.events;
+    scoreCache = { key: null, state: null, homes: [] };
+    syncCompare();
+    renderHomes();
+    renderCompare();
+    renderSaved();
+  }
+
   function syncCompare() {
     if (!state.listings.length) return;
     if (!compareSeen) {
@@ -903,7 +918,7 @@
 
     const note = $("#route-context");
     const noTimetable = ((state.routes && state.routes.warnings) || []).find((w) => /^No public transport was found/.test(w));
-    const trouble = state.commuteProblem || (untimed.length && noTimetable) || (state.routes && state.routes.status === "stale" && (state.routes.message || "Commutes are out of date. Open Brief & sources and compute routes again."));
+    const trouble = state.commuteProblem || (untimed.length && noTimetable) || (!runActive && state.routes && state.routes.status === "stale" && state.routes.message);
     note.hidden = !trouble;
     note.textContent = trouble || "";
 
@@ -1044,8 +1059,7 @@
       if (on && contacted) { switchTab("saved"); return; } // there is history on it, so it is put away from the Saved page instead
       try {
         if (on && stage === "verified") await post("/api/pipeline", { id: l.id, stage: "found" });
-        await post("/api/annotation", { id: l.id, status: on ? "none" : "shortlist", note: (l.annotation || {}).note || "" });
-        await loadState({ preserveForms: true, keepWeights: true });
+        marked(l.id, await post("/api/annotation", { id: l.id, status: on ? "none" : "shortlist", note: (l.annotation || {}).note || "" }));
       } catch (err) { setNotice(err.message, "error"); }
     });
     return b;
@@ -1095,12 +1109,19 @@
     const l = item.listing;
     const box = el("div", `photo ${cls || ""}`);
     const photo = l.photo_url || (item.also_on || []).map((c) => (state.listings.find((x) => x.id === c.listing_id) || {}).photo_url).find(Boolean);
+    // Without a picture the space sends you to where the pictures are.
+    const bare = (words) => {
+      box.classList.add("is-none");
+      const go = el(l.url ? "a" : "span", "", l.url ? `See it on ${sourceName(l.source)}` : words);
+      if (l.url) Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
+      box.replaceChildren(go);
+    };
     if (photo) {
       const img = document.createElement("img");
       Object.assign(img, { src: photo, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" });
-      img.addEventListener("error", () => { box.classList.add("is-none"); box.replaceChildren(el("span", "", "Photo didn’t load")); });
+      img.addEventListener("error", () => bare("Photo didn’t load"));
       box.append(img);
-    } else { box.classList.add("is-none"); box.append(el("span", "", "No photo")); }
+    } else bare("No photo");
     return box;
   }
 
@@ -1208,7 +1229,8 @@
       Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
       head.append(go);
     } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no listing to open." : `Listed on ${sourceName(l.source)}.`));
-    if (item.also_on.length) head.append(alsoOn(item));
+    const also = alsoOn(item);
+    if (also.childNodes.length) head.append(also);
     box.append(bar, head);
 
     const section = (title, ...nodes) => {
@@ -1303,7 +1325,7 @@
       link.rel = "noopener noreferrer";
       line.append(link);
     });
-    const elsewhere = item.also_on.filter((c) => c.source !== item.listing.source);
+    const elsewhere = item.also_on.filter((c) => c.source !== item.listing.source && c.url !== item.listing.url);
     const reposts = item.also_on.filter((c) => c.source === item.listing.source);
     if (elsewhere.length) {
       line.append(document.createTextNode("Also on "));
@@ -1751,8 +1773,7 @@
 
   async function updateHome(id, changes) {
     try {
-      await post("/api/pipeline", { id, ...changes });
-      await loadState({ preserveForms: true, keepWeights: true });
+      marked(id, await post("/api/pipeline", { id, ...changes }));
     } catch (err) { setNotice(err.message, "error"); }
   }
 

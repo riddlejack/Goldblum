@@ -82,7 +82,7 @@ def current_routes(listings, config, routes) -> dict:
             waiting = len(here) - len({str(r["listing_id"]) for r in kept})
             return {**routes, "results": kept, "status": "partial",
                     "message": f"{waiting} home{'' if waiting == 1 else 's'} not timed yet. Run goldblum route to add them."}
-    return {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
+    return {"results": [], "status": "stale", "message": "Someone’s workplace or way of travelling has changed since commutes were timed. Search again to time them."}
 
 
 def off_the_list(listing: dict) -> bool:

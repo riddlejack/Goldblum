@@ -395,6 +395,10 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
     rows = []
     for home in homes:
         address, unit = base._extract_unit(home.get("address") or None)
+        # Zillow lists some sizes in a building under an id of its own, "#Ed609cd90", where the unit would be.
+        invented = bool(unit and re.fullmatch(r"(?=.*\d)(?=.*[a-f])[0-9a-f]{8,}", unit, re.I))
+        if invented:
+            address, unit = re.sub(rf"\s*(?:#|unit|apt)\s*{unit}\b", "", address, flags=re.I), None
         sizes = home.get("sizes") or []
         bed_label = str(home.get("beds") or "")
         bed_range = "-" in bed_label or "–" in bed_label or bed_label.endswith("+")
@@ -420,7 +424,7 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
                 ))) or None
             row = base._listing(
                 source=source, provider_id=f"{home['id']}-{beds}bed" if sizes else str(home["id"]), url=home.get("url"), title=None if _KIND.fullmatch(home.get("name") or "") else home.get("name") or None,
-                address=address, unit=None if plan else unit, grain="floorplan" if sizes else "property" if plan else "unit", rent=rent or None,
+                address=address, unit=None if plan else unit, grain="floorplan" if sizes or invented else "property" if plan else "unit", rent=rent or None,
                 bedrooms=beds, bathrooms=None if (plan and not property_facts) or bath_range else _low(baths) or None,
                 sqft=None if (plan and not property_facts) or sqft_range else _low(sqft) or None,
                 photo_url=home.get("photo"), pets=home.get("pets"), parking=home.get("parking"),
