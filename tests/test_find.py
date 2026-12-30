@@ -247,6 +247,17 @@ def test_a_place_with_no_exact_match_is_asked_about_and_the_answer_is_kept(tmp_p
         assert (placed["matched"], placed["lat"]) == (label, 30.28)
 
 
+def test_searching_again_keeps_a_saved_workplace_where_it_is(tmp_path, monkeypatch):
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: pytest.fail("looked up again"))
+    saved = {**COLUMBUS, "people": [{"id": "sam", "name": "Sam", "destinations": [{"id": "work", "name": "Main Library", "lat": 39.961, "lon": -82.989}]}]}
+    assert find.locate("main library", Store(tmp_path), saved)["lat"] == 39.961
+    moved = {**saved, "city": "Austin, TX", "center": [30.27, -97.74]}  # the same name in another city is another place
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: {"matches": [], "provider": "test"})
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
+    with pytest.raises(ValueError):
+        find.locate("Main Library", Store(tmp_path), moved)
+
+
 def test_a_name_that_several_places_share_is_asked_about(tmp_path, maps):
     shops = [{"address": f"Whole Foods Market, {number}, {road}, Columbus, Franklin County, Ohio, United States", "lat": lat, "lon": -83.0}
              for number, road, lat in ((1555, "West Lane Avenue", 40.0), (3670, "West Dublin-Granville Road", 40.1))]

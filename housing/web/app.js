@@ -811,15 +811,17 @@
     const live = scored.filter((x) => !isDropped(x));
     const count = (test) => live.filter(test).length;
     $("#pool").hidden = !state.listings.length;
+    // The first number is the listings that are left once an apartment on several sites counts once. The total before that is in the panel.
+    const sites = plural(siteCounts().length, "site");
+    const repeats = siteCounts().reduce((sum, [, n]) => sum + n, 0) - farOutside() > scored.length;
     $("#pool").replaceChildren(...[
-      [siteCounts().reduce((sum, [, n]) => sum + n, 0), `listings on ${plural(siteCounts().length, "site")}`],
-      [scored.length, state.config.saved_copy ? "rows" : farOutside() ? "apartments worth a look" : "apartments"],
+      [scored.length, `listings ${farOutside() ? "worth a look " : ""}on ${sites}${repeats ? ", repeats joined" : ""}`],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
       [count(isUntimed), "not timed yet"],
       [count(Rank.mightFit), "might fit"],
       [count((x) => x.passes), "fit", "is-fit"],
-    ].filter(([n, , cls], at) => n || at < 2 || cls).map(([n, words, cls]) => {
+    ].filter(([n, , cls], at) => n || !at || cls).map(([n, words, cls]) => {
       const step = el("span", `pool-step ${cls || ""}`);
       step.append(el("b", "", n.toLocaleString()), document.createTextNode(` ${words}`));
       return step;
@@ -835,7 +837,8 @@
       box.append(el("h3", "", title), dl);
     };
     const copies = state.listings.length - scored.length;
-    table("Listings read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
+    const read = siteCounts().reduce((sum, [, n]) => sum + n, 0);
+    table(`${read.toLocaleString()} listings read, counting repeats`, [...siteCounts().map(([id, n]) => [sourceName(id), n.toLocaleString()]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
     const why = [["rent", "Over the rent limit"], ["commute", "Someone’s commute is too long"], ["bedrooms", "Too few bedrooms"], ["bathrooms", "Too few bathrooms"], ["sqft", "Too small"], ["available_date", "Free too late"], ["pets", "No pets"], ["parking", "No parking"], ["income_restricted", "Has income limits"]]
       .map(([f, words]) => [words, out.filter((x) => x.excluded.includes(f)).length]).filter(([, n]) => n);
     if (why.length) table("Ruled out", why);
