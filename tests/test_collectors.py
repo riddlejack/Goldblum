@@ -355,6 +355,14 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(changed["status"], "error")
         self.assertIn("markup may have changed", changed["message"])
 
+    def test_an_appfolio_manager_with_nothing_to_rent_is_empty_and_not_broken(self) -> None:
+        robots = fetched(200, "https://sample.appfolio.com/robots.txt", "User-agent: *\nAllow: /\n", "text/plain")
+        shell = '<div class="u-hidden">No vacancies found matching your search criteria.</div><div id=\'result_container\' class="listings js-listings-container">{}</div>'
+        none = "<div class='no_vacancies listings__no-vacancies'>We currently have no available properties for rent. <a href=''>Search Again</a></div>"
+        for inside, status in ((none, "empty"), ("", "error")):
+            with patch.object(collectors, "_fetch_url", side_effect=[robots, fetched(200, self.SOURCE["url"], shell.format(inside))]):
+                self.assertEqual(collectors.collect_source(self.SOURCE)["status"], status)
+
     def test_rate_limit_and_challenge_are_blocked_without_bypass(self) -> None:
         robots = fetched(200, "https://sample.appfolio.com/robots.txt", "User-agent: *\nAllow: /\n", "text/plain")
         with patch.object(collectors, "_fetch_url", side_effect=[robots, fetched(429, self.SOURCE["url"], "slow down")]):

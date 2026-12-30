@@ -1163,6 +1163,7 @@ def _explicit_empty(adapter: str, html: str) -> bool:
         "there are no available listings at this time",
         "no available listings were found",
         "no listings match your search",
+        "we currently have no available properties for rent",  # not "No vacancies found": AppFolio hides that on every page, homes or none
     )
     return has_shell and any(message in lowered for message in messages)
 
