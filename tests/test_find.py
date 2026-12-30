@@ -557,12 +557,35 @@ def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
     value = cli.state(store)
     assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "to_check": 0, "untimed": 3}
     assert "did not answer for 3 homes" in value["commute_problem"]
+    config = load_config(store.workspace)
+    save_config(store.workspace, {**config, "search": {**config["search"], "max_rent": 900}})
+    assert cli.state(store)["commute_problem"] is None  # Homes over the rent limit are not worth a warning.
+    save_config(store.workspace, config)
     router["minutes"] = {"transit": 22.0, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
     assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "to_check": 0, "untimed": 0} and value["commute_problem"] is None
     cli.route(store, only_new=True)
     assert router["asked"] == [3, 3]  # Nothing is asked twice once it is known.
+
+
+@pytest.mark.parametrize("only_new", [True, False])
+def test_a_run_that_fails_half_way_keeps_the_times_it_already_had(commuter, monkeypatch, only_new):
+    store, router = commuter
+    router["minutes"] = {"transit": 22.0, "bike": None}
+    cli.route(store)
+    router["minutes"] = {"transit": None, "bike": None}
+    limit = "6 commute legs could not be timed (reached today's limit of 700 requests). The rest are saved."
+    asked = routing.compute_routes
+    monkeypatch.setattr(routing, "compute_routes", lambda *a, **k: {**asked(*a, **k), "warnings": [limit]})
+    saved = cli.route(store, only_new=only_new)
+    assert router["asked"] == [3, 3]
+    assert {r["mode"]: r["outbound_minutes"] for r in saved["results"]} == {"transit": 22.0, "bike": None}
+    assert saved["summary"]["available_roundtrips"] == 3
+    assert find.tally(find.home_rows(cli.state(store)))["passing"] == 3
+    store.import_rows(rows([{"id": "new", "address": "9 Invented St, Austin, TX", "rent": 1000, "bedrooms": 1, "lat": 30.4, "lon": -97.7}]))
+    cli.route(store, only_new=only_new)
+    assert cli.state(store)["commute_problem"].startswith("Today’s commute lookups ran out with 1 home still to time")
 
 
 def test_a_total_outage_passes_nothing_and_is_still_explained_after_a_reload(commuter):

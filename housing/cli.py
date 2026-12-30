@@ -36,6 +36,9 @@ def _origins(listings) -> dict:
     return {str(row["id"]): [row["lat"], row["lon"]] for row in listings if row.get("lat") is not None}
 
 
+FAILED = "routing_request_failed"
+
+
 def _saved_routes(store) -> dict:
     path = store.workspace / "routes.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"results": [], "status": "not_run"}
@@ -54,8 +57,11 @@ def _write_private(path, value) -> None:
     temp.replace(path)
 
 
-def _commute_problem(store, config, routes) -> str | None:
-    """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it."""
+def _commute_problem(store, config, routes, waiting) -> str | None:
+    """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it.
+
+    ``waiting`` are the homes that only lack a commute. A home already out on rent or size is not worth a warning.
+    """
     from .routing import config_fingerprint
     try:
         saved = json.loads((store.workspace / "commute-problem.json").read_text(encoding="utf-8"))
@@ -63,10 +69,13 @@ def _commute_problem(store, config, routes) -> str | None:
             return str(saved["message"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    failed = len({r["listing_id"] for r in routes.get("results") or [] if r.get("unavailable_reason") == "routing_request_failed"})
-    if failed:
-        return f"The router did not answer for {failed} home{'' if failed == 1 else 's'}."
-    return None
+    failed = len(waiting & {str(r["listing_id"]) for r in routes.get("results") or [] if r.get("unavailable_reason") == FAILED})
+    if not failed:
+        return None
+    homes = f"{failed} home{'' if failed == 1 else 's'}"
+    if any("reached today's limit" in w for w in routes.get("warnings") or []):
+        return f"Today’s commute lookups ran out with {homes} still to time. Search again tomorrow to finish."
+    return f"The commute service did not answer for {homes}. Search again to try once more."
 
 
 def current_routes(listings, config, routes) -> dict:
@@ -110,6 +119,8 @@ def state(store):
         listing["search"] = assess(listing, config.get("search", {}), rank_by_id.get(str(listing["id"])))
         listing["effective_monthly_cost"] = effective_monthly_cost(listing)
     scored = score_all(listings, config, rankings)
+    waiting = {str(row["id"]) for row in _open_homes(listings, scored)
+               if row["search"]["eligible"] and "commute" in row["search"]["needs_check"]}
     from .sources import source_catalog
     from .assisted import plan
     city = config.get("city", "")
@@ -118,7 +129,7 @@ def state(store):
         "config": config,
         "routes": routes,
         "rankings": rankings,
-        "commute_problem": _commute_problem(store, config, routes) if rankings else None,
+        "commute_problem": _commute_problem(store, config, routes, waiting) if rankings else None,
         "scored": scored,
         "weight_presets": WEIGHT_PRESETS,
         "pipeline_stages": list(PIPELINE_STAGES),
@@ -275,16 +286,20 @@ def _worth_timing(row, search) -> bool:
     return verdict["eligible"] or (verdict["excluded"] == ["rent"] and bool(limit) and cost is not None and cost <= limit * CLOSE_RENT)
 
 
+def _trip(row) -> tuple:
+    return str(row["listing_id"]), row["person_id"], row["destination_id"], row["mode"]
+
+
 def _time_homes(store, config, only_new, progress):
     from . import routing
     listings = store.listings()
+    saved = _saved_routes(store)
+    known = (current_routes(listings, config, saved).get("results") or []
+             if saved.get("preference_fingerprint") == routing._preference_fingerprint(config) else [])
     kept, asked = [], listings
     if only_new and not (config.get("routing") or {}).get("listing_ids"):
-        saved = _saved_routes(store)
-        if saved.get("preference_fingerprint") == routing._preference_fingerprint(config):
-            kept = current_routes(listings, config, saved).get("results") or []
-        failed = {str(r["listing_id"]) for r in kept if r.get("unavailable_reason") == "routing_request_failed"}
-        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept})
+        failed = {str(r["listing_id"]) for r in known if r.get("unavailable_reason") == FAILED}
+        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": known})
                     if not r["untimed_people"]} - failed
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
         fits = {str(row["id"]): _worth_timing(row, config.get("search", {})) for row in asked}
@@ -292,22 +307,23 @@ def _time_homes(store, config, only_new, progress):
         asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
         again = {str(row["id"]) for row in asked}
-        kept = [r for r in kept if str(r["listing_id"]) not in again]
-        if kept and not asked:
-            payload = {**saved, "results": kept}
-        else:
-            payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
-            payload["results"] = kept + payload["results"]
-            if any(r.get("mode") == "transit" and r.get("available") and not r.get("on_foot") for r in kept):  # The timetable is fine.
-                payload["warnings"] = [w for w in payload.get("warnings") or [] if w != routing.NO_TIMETABLE]
-        payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
-        valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
-        payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
-                              "unavailable_roundtrips": len(payload["results"]) - valid,
-                              "origin_count": len({r["listing_id"] for r in payload["results"]})}
-        payload["status"] = "success" if valid == len(payload["results"]) else "partial"
+        kept = [r for r in known if str(r["listing_id"]) not in again]
+    if kept and not asked:
+        payload = {**saved, "results": kept}
     else:
-        payload = routing.compute_routes(listings, config, store.workspace / "routing", progress=progress)
+        payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
+        # A request that failed says nothing, so it never replaces an answer for the same trip.
+        answers = {_trip(r): r for r in known if r.get("unavailable_reason") != FAILED}
+        payload["results"] = kept + [answers.get(_trip(r), r) if r.get("unavailable_reason") == FAILED else r for r in payload["results"]]
+        if any(r.get("mode") == "transit" and r.get("available") and not r.get("on_foot") for r in kept):  # The timetable is fine.
+            payload["warnings"] = [w for w in payload.get("warnings") or [] if w != routing.NO_TIMETABLE]
+    if only_new:
+        payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
+    valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
+    payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
+                          "unavailable_roundtrips": len(payload["results"]) - valid,
+                          "origin_count": len({r["listing_id"] for r in payload["results"]})}
+    payload["status"] = "success" if valid == len(payload["results"]) else "partial"
     timed = {str(r["listing_id"]) for r in payload["results"]}
     payload["origins"] = {key: value for key, value in _origins(listings).items() if key in timed}
     return payload
