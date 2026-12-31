@@ -1488,7 +1488,7 @@
     const unknown = unsaid(item);
     if (unknown.length) ask.push(`Ask about the ${listWords(unknown).replace(/ or ([^,]*)$/, " and $1")}. The listing doesn’t say.`);
     if (ask.length) {
-      const ul = el("ul", "plain-list is-tight");
+      const ul = el("ul", "plain-list");
       ask.forEach((t) => ul.append(el("li", "", t)));
       section("Check before you go", ul);
     }
