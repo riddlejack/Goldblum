@@ -1070,10 +1070,16 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), band === "tight" || band === "over" ? el("span", "trip-limit", `, limit ${cap}`) : "");
+      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), minutes(shownMinutes(worst, cap)), band === "tight" || band === "over" ? el("span", "trip-limit", `limit ${cap}`) : "");
       box.append(trip);
     });
     return box;
+  }
+
+  function minutes(n) {
+    const b = el("b", "", String(n));
+    b.append(el("span", "unit", " min"));
+    return b;
   }
 
   const SAVE_ICON = '<svg viewBox="0 0 12 15" width="12" height="15" aria-hidden="true"><path d="M1.5 1.5h9v12L6 10.2 1.5 13.5z" fill="var(--mark, none)" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path></svg>';
@@ -1227,7 +1233,7 @@
   function galleryBox(item) {
     const all = photosOf(item);
     const box = el("div", `gallery has-${Math.min(all.length, 5)}`);
-    all.slice(0, LOOK === "sheet" ? 40 : 5).forEach((src, i) => {
+    all.slice(0, LOOK === "sheet" ? 9 : 5).forEach((src, i) => {
       const b = el("button", "gallery-shot");
       b.type = "button";
       b.setAttribute("aria-label", `Photo ${i + 1} of ${all.length}, full size`);
@@ -1235,7 +1241,7 @@
       b.addEventListener("click", () => openPhotos(item, i));
       box.append(b);
     });
-    if (all.length > 5) {
+    if (all.length > (LOOK === "sheet" ? 9 : 5)) {
       const more = el("button", "btn btn-line btn-sm gallery-all", `See all ${all.length} photos`);
       more.type = "button";
       more.addEventListener("click", () => openPhotos(item, 0));
@@ -1534,6 +1540,7 @@
         spot.map = window.L.map(spot.holder, { zoomControl: false, scrollWheelZoom: false, preferCanvas: true });
         baseTiles(spot.map);
         spot.layer = window.L.layerGroup().addTo(spot.map);
+        if (LOOK === "city") addSpecks(spot.map);
       }
       spot.map.invalidateSize({ pan: false });
       const work = people().flatMap((p) => (p.destinations || []).filter((d) => num(d.lat) !== null && num(d.lon) !== null).map((d) => [p.name || p.id, [d.lat, d.lon]]));
@@ -1584,6 +1591,7 @@
     $("#in-map").hidden = false;
     landmarkLayer = window.L.layerGroup().addTo(leafletMap);
     mapReady = true;
+    if (LOOK === "city") specks = addSpecks(leafletMap);
     $("#map-tools").hidden = !people().length;
     if (demo && people().length > 1 && !$("#zone-select").value) { $("#zone-select").value = "all"; switchZone(); }
   }
@@ -1594,9 +1602,46 @@
     $("#in-map-check").checked = on;
   }
 
+  // Every listing in the city as one speck, under the prices: pale where a limit rules it out, dark where it could still fit
+  let specks = null;
+  function drawSpecks(map, layer) {
+    const size = map.getSize(), pad = 200, ratio = window.devicePixelRatio || 1;
+    const canvas = layer.canvas;
+    canvas.width = (size.x + pad * 2) * ratio;
+    canvas.height = (size.y + pad * 2) * ratio;
+    canvas.style.width = `${size.x + pad * 2}px`;
+    canvas.style.height = `${size.y + pad * 2}px`;
+    window.L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([-pad, -pad]));
+    const pen = canvas.getContext("2d");
+    pen.scale(ratio, ratio);
+    const r = { 9: 0.6, 10: 0.7, 11: 0.85, 12: 1.15, 13: 1.6, 14: 2.2, 15: 3 }[Math.round(map.getZoom())] || (map.getZoom() > 15 ? 4 : 0.5);
+    const homes = computeHomes().filter((x) => !isDropped(x) && num(x.listing.lat) !== null && num(x.listing.lon) !== null);
+    [["#c3c3bb", (x) => !x.eligible], ["#4b4b47", (x) => x.eligible]].forEach(([color, test]) => {
+      pen.fillStyle = color;
+      pen.beginPath();
+      homes.forEach((x) => {
+        if (!test(x)) return;
+        const p = map.latLngToContainerPoint([x.listing.lat, x.listing.lon]);
+        if (p.x < -pad || p.y < -pad || p.x > size.x + pad || p.y > size.y + pad) return;
+        pen.moveTo(p.x + pad + r, p.y + pad);
+        pen.arc(p.x + pad, p.y + pad, r, 0, 6.3);
+      });
+      pen.fill();
+    });
+  }
+  function addSpecks(map) {
+    const layer = { canvas: document.createElement("canvas") };
+    map.createPane("specks").style.zIndex = 340;
+    map.getPane("specks").append(layer.canvas);
+    layer.draw = () => drawSpecks(map, layer);
+    map.on("moveend zoomend resize", layer.draw);
+    return layer;
+  }
+
   // Dots are drawn on one canvas, because a whole city is thousands of them
   const dotStyle = (item, on) => {
     const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    if (LOOK === "city" && !item.passes) return { radius: on ? 7 : 3, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
     return { radius: on ? 8 : 5, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--navy") : color("--g8"), fillOpacity: 1 };
   };
 
@@ -1658,6 +1703,7 @@
     }
     drawZone();
     if (!mapFitted) fitMap();
+    if (specks) specks.draw();
     spreadPins();
   }
 

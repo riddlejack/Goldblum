@@ -365,9 +365,9 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 @media (hover: hover) { .stage-select:hover { background-color: var(--fill-hover); } }
 
 .commute-table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 22px; }
-.commute-table th, .commute-table td { padding: 10px 0 10px 16px; border-bottom: 1px solid var(--rule); text-align: right; vertical-align: top; }
+.commute-table th, .commute-table td { padding: 10px 0 10px 14px; border-bottom: 1px solid var(--rule); text-align: right; vertical-align: top; }
 .commute-table th:first-child, .commute-table td:first-child { padding-left: 0; text-align: left; }
-.commute-table th { padding-top: 0; padding-bottom: 6px; color: var(--ink-3); font-weight: 400; font-size: 13px; }
+.commute-table th { white-space: nowrap; padding-top: 0; padding-bottom: 6px; color: var(--ink-3); font-weight: 400; font-size: 13px; }
 .commute-table td:last-child { color: var(--ink-3); }
 .commute-table tr:last-child td { border-bottom: 0; }
 .commute-table .is-over { color: var(--over-text); font-weight: 600; }
@@ -515,20 +515,6 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 @media (hover: none) { .photo > .flip { opacity: 1; } }
 .photo-count { position: absolute; right: 8px; bottom: 8px; padding: 0 7px; border-radius: var(--r-1); background: rgb(25 25 23 / 0.68); color: #ffffff; font-size: 13px; line-height: 20px; pointer-events: none; }
 .saved { border-top: 1px solid var(--rule); }
-.home-where { padding-right: 94px; }
-.photo { overflow: hidden; background: var(--g3); }
-.photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
-/* No picture: a drawn window, and the way to where the pictures are. */
-.photo.is-none { display: grid; align-content: center; justify-items: center; gap: 9px; padding: 0 10px; color: var(--ink-3); font-size: 13px; line-height: 17px; text-align: center; }
-.photo.is-none::before { content: ""; width: 30px; height: 36px; border: 1.5px solid var(--g9); border-radius: 2px;
-  background: linear-gradient(var(--g9), var(--g9)) center / 1.5px 100% no-repeat, linear-gradient(var(--g9), var(--g9)) center / 100% 1.5px no-repeat; }
-.photo.is-none a { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
-.no-photos .photo { display: none; }
-.no-photos .home { grid-template-columns: minmax(0, 1fr); padding-left: 16px; }
-@media (min-width: 721px) { .no-photos .saved { grid-template-columns: minmax(0, 1fr) 180px; } }
-.home > .photo { align-self: stretch; min-height: 116px; position: relative; }
-.home > .photo img { position: absolute; inset: 0; }
-.photo.is-column { height: 132px; margin-bottom: 12px; border-radius: 6px; }
 .home-where { font-size: 15px; line-height: 22px; color: var(--ink-2); text-wrap: pretty; }
 .price { font-size: 15px; line-height: 28px; color: var(--ink-2); }
 .price b { font-size: 24px; letter-spacing: -0.02em; color: var(--ink); }
@@ -549,6 +535,7 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .trip { white-space: nowrap; }
 .trip-name { color: var(--ink-2); }
 .trip b { color: var(--ink); }
+.trip-limit::before { content: ", "; }
 .trip[data-band="tight"], .trip[data-band="tight"] b { color: var(--tight-text); }
 .trip[data-band="over"], .trip[data-band="over"] b { color: var(--over-text); }
 .trip-none { font-size: 13px; color: var(--ink-3); }
@@ -646,7 +633,7 @@ code { font: 500 0.92em/1.3 var(--font); padding: 1px 5px; border-radius: var(--
 .spot-map .leaflet-tile-pane { filter: grayscale(1) contrast(0.8) brightness(1.1); }
 
 @container home (max-width: 860px) {
-  .detail-body { grid-template-columns: minmax(0, 1fr) 236px; column-gap: 32px; }
+  .detail-body { grid-template-columns: minmax(0, 1fr) 256px; column-gap: 28px; }
   .gallery { grid-template-rows: repeat(2, 140px); }
   .gallery.has-1, .gallery.has-2 { grid-template-rows: 284px; }
   .gallery.has-4 { grid-template-rows: repeat(3, 92px); }

@@ -1,0 +1,85 @@
+/* Trial only. Each look changes the accent and one idea; type, spacing and the open apartment stay the same. */
+.look-switch { position: fixed; z-index: 1000; left: 24px; bottom: 20px; display: flex; gap: 2px; padding: 4px; border-radius: 10px; background: #191917; }
+.look-switch a { padding: 0 12px; border-radius: 7px; color: rgb(255 255 255 / 0.7); font-size: 13px; line-height: 30px; font-weight: 600; text-decoration: none; }
+.look-switch a[aria-current] { background: #ffffff; color: #191917; }
+@media (max-width: 960px) { .look-switch { bottom: 60px; left: 50%; translate: -50% 0; white-space: nowrap; } .has-detail .look-switch { display: none; } }
+
+/* 1. The whole city: every listing is a speck on the map, and the ones that fit carry the only colour */
+[data-look="city"] .side-pane, [data-look="city"] .listing-map, [data-look="city"] .spot-map { background: #fbfbf9; }
+[data-look="city"] .leaflet-tile-pane { opacity: 0.34; }
+
+/* 2. Contact sheet: photos first, printed close together and numbered, and a red pencil that rings the ones to look at */
+[data-look="sheet"] {
+  --accent: #191917; --accent-2: #000000; --accent-wash: #f3f3f0; --focus: #6b6b65;
+  --pencil: #d3321f; --over-text: #c22c1b; --tight-text: #4b4b47;
+  --ring: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 46' preserveAspectRatio='none'%3E%3Cpath d='M22 9C48 1 98 2 112 15c10 12-14 25-52 27C28 44 4 37 5 24 6 11 40 4 78 6c12 1 22 3 29 6' fill='none' stroke='%23d3321f' stroke-width='2.4' stroke-linecap='round' vector-effect='non-scaling-stroke'/%3E%3C/svg%3E");
+}
+[data-look="sheet"] .wordmark-dot { fill: var(--pencil); }
+[data-look="sheet"] #listing-stack, [data-look="sheet"] #misses-stack { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 40px 24px; }
+[data-look="sheet"] .stack-divider { grid-column: 1 / -1; padding: 16px 0 0; margin-bottom: -16px; }
+[data-look="sheet"] .home { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 0; border: 0; }
+[data-look="sheet"] .home > .photo { aspect-ratio: auto; border-radius: 0; background: none; }
+[data-look="sheet"] .home > .photo > img { position: static; height: auto; aspect-ratio: 3 / 2; background: var(--g3); }
+[data-look="sheet"] .home > .photo.is-none { aspect-ratio: 3 / 2; height: auto; background: var(--g2); }
+[data-look="sheet"] .home > .photo.is-none::before { display: block; }
+[data-look="sheet"] .home .frames { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; margin-top: 3px; }
+[data-look="sheet"] .home .frames img { position: static; height: auto; aspect-ratio: 3 / 2; background: var(--g3); }
+[data-look="sheet"] .home .flip { top: 37%; }
+[data-look="sheet"] .home .photo:not(:has(.frames)) .flip { top: 50%; }
+[data-look="sheet"] .photo-count { top: 8px; bottom: auto; }
+[data-look="sheet"] .home > .btn-save { position: static; grid-row: 2; grid-column: 1; justify-self: end; align-self: start; }
+[data-look="sheet"] .home-main { grid-row: 2; grid-column: 1; }
+[data-look="sheet"] .home.is-selected::before { inset: -12px; }
+[data-look="sheet"] :is(.home.is-best, .home.is-saved) .price b { position: relative; margin-right: 12px; }
+[data-look="sheet"] :is(.home.is-best, .home.is-saved) .price b::after { content: ""; position: absolute; inset: -5px -12px -6px -11px; background: var(--ring) center / 100% 100% no-repeat; pointer-events: none; }
+[data-look="sheet"] .home.is-best .price, [data-look="sheet"] .home.is-saved .price { padding-left: 11px; }
+[data-look="sheet"] .home-best { color: var(--pencil); }
+[data-look="sheet"] :is(.trip[data-band="tight"], .commute-table .is-tight) { color: var(--ink-2); }
+[data-look="sheet"] .trip[data-band="tight"] b, [data-look="sheet"] .commute-table .is-tight { color: var(--ink); text-decoration: underline; text-decoration-color: var(--pencil); text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
+[data-look="sheet"] .gallery { grid-template: none / repeat(4, 1fr); gap: 3px 3px; border-radius: 0; overflow: visible; counter-reset: shot; }
+[data-look="sheet"] .gallery-shot { grid-row: auto; background: none; counter-increment: shot; text-align: left; }
+[data-look="sheet"] .gallery-shot img { height: auto; aspect-ratio: 3 / 2; background: var(--g3); }
+[data-look="sheet"] .gallery-shot::after { content: counter(shot); display: block; padding: 2px 0 6px; font-size: 13px; line-height: 16px; color: var(--ink-3); }
+[data-look="sheet"] .gallery-shot:first-child { grid-area: 1 / 1 / 3 / 3; }
+[data-look="sheet"] .gallery-shot:first-child { position: relative; min-height: 200px; }
+[data-look="sheet"] .gallery-shot:first-child img { position: absolute; inset: 0; height: calc(100% - 24px); aspect-ratio: auto; }
+[data-look="sheet"] .gallery-shot:first-child::after { position: absolute; bottom: 0; }
+[data-look="sheet"] .gallery.has-1 { grid-template-columns: 1fr; }
+[data-look="sheet"] .gallery.has-1 .gallery-shot:first-child { grid-area: 1 / 1; }
+[data-look="sheet"] .gallery.has-1 .gallery-shot { min-height: 408px; }
+[data-look="sheet"] .gallery-all { position: static; grid-column: 1 / -1; justify-self: start; margin-top: 2px; }
+
+/* 3. Timetable: black type on white, and everyone's minutes in their own column down the page */
+[data-look="times"] { --accent: #191917; --accent-2: #000000; --accent-wash: #f5f5f2; --focus: #6b6b65; }
+[data-look="times"] .home { grid-template-columns: 172px minmax(0, 1fr) auto; padding: 16px 0; }
+[data-look="times"] .home:first-child { border-top: 2px solid var(--ink); }
+[data-look="times"] .home-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 24px; align-items: start; }
+[data-look="times"] .home-main > * { grid-column: 1; }
+[data-look="times"] .home > .btn-save { position: static; }
+[data-look="times"] .home .price { padding: 0; }
+[data-look="times"] .home .trips { grid-column: 2; grid-row: 1 / span 9; display: grid; grid-auto-flow: column; grid-auto-columns: 84px; gap: 0; margin: 2px 0 0; text-align: right; }
+[data-look="times"] .home .trip { display: flex; flex-direction: column; font-size: 0; }
+[data-look="times"] .home .trip-name { font-size: 13px; line-height: 18px; color: var(--ink-3); }
+[data-look="times"] .home .trip b { font-size: 24px; line-height: 30px; font-weight: 400; letter-spacing: -0.02em; }
+[data-look="times"] .home .unit { font-size: 13px; letter-spacing: 0; color: var(--ink-3); }
+[data-look="times"] .home .trip-limit::before { content: none; }
+[data-look="times"] .home .trip-limit { font-size: 13px; line-height: 18px; }
+[data-look="times"] .home .trip-none { font-size: 13px; line-height: 30px; }
+[data-look="times"] .home .trips:has(> .trip-none) { display: block; max-width: 264px; }
+[data-look="times"] .commute-table { font-size: 24px; line-height: 30px; }
+[data-look="times"] .commute-table td b { font-size: 15px; line-height: 22px; }
+[data-look="times"] .commute-table .is-over, [data-look="times"] .commute-table .is-tight { font-weight: 400; }
+[data-look="times"] .commute-table tbody tr:first-child td { border-top: 2px solid var(--ink); }
+[data-look="times"] .detail-main { display: flex; flex-direction: column; }
+[data-look="times"] .detail-sec:has(.commute-table) { order: -1; }
+@media (max-width: 1500px) { [data-look="times"] .home { grid-template-columns: 148px minmax(0, 1fr); } [data-look="times"] .home > .btn-save { grid-column: 2; margin-top: 8px; } [data-look="times"] .home .trips { grid-auto-columns: 64px; } }
+@media (max-width: 680px) {
+  [data-look="sheet"] .gallery, [data-look="sheet"] .gallery.has-1 { grid-template: none / 1fr; }
+  [data-look="sheet"] .gallery .gallery-shot:first-child { grid-area: auto; min-height: 280px; }
+  [data-look="sheet"] .gallery-shot::after { padding-left: 16px; }
+  [data-look="sheet"] .gallery-all { margin-left: 16px; }
+  [data-look="times"] .home { grid-template-columns: 1fr; }
+  [data-look="times"] .home > .btn-save { position: absolute; margin: 0; }
+  [data-look="times"] .home-main { display: block; }
+  [data-look="times"] .home .trips { margin-top: 12px; grid-auto-columns: 1fr; text-align: left; }
+}
