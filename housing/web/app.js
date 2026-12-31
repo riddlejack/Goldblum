@@ -1635,7 +1635,7 @@
     pen.scale(ratio, ratio);
     const r = { 9: 0.6, 10: 0.7, 11: 0.85, 12: 1.15, 13: 1.6, 14: 2.2, 15: 3 }[Math.round(map.getZoom())] || (map.getZoom() > 15 ? 4 : 0.5);
     const homes = computeHomes().filter((x) => !isDropped(x) && num(x.listing.lat) !== null && num(x.listing.lon) !== null);
-    [["#c3c3bb", (x) => !x.eligible], ["#4b4b47", (x) => x.eligible]].forEach(([color, test]) => {
+    [["#adada4", (x) => !x.eligible], ["#4b4b47", (x) => x.eligible]].forEach(([color, test]) => {
       pen.fillStyle = color;
       pen.beginPath();
       homes.forEach((x) => {

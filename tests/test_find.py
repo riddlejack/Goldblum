@@ -588,6 +588,26 @@ def test_a_run_that_fails_half_way_keeps_the_times_it_already_had(commuter, monk
     assert cli.state(store)["commute_problem"].startswith("Today’s commute lookups ran out with 1 apartment still to time")
 
 
+def test_a_home_seen_on_one_more_site_keeps_its_commute_and_its_facts(commuter):
+    store, router = commuter
+    cli.route(store, only_new=True)
+    asked = sum(router["asked"])
+    first = {"address": "8 Elsewhere Ln, Austin, TX", "unit": "2", "rent": 1010, "bedrooms": 1, "lat": 30.35, "lon": -97.7, "grain": "unit"}
+    store.import_rows(rows([{**first, "id": "one", "source": "zillow", "bathrooms": 1}]))
+    cli.route(store, only_new=True)
+    assert sum(router["asked"]) == asked + 1
+    store.import_rows(rows([{**first, "id": "two", "source": "realtor", "lat": 30.3501},  # eleven metres away
+                            {**first, "id": "far", "unit": "9", "source": "zumper", "lat": 30.36}]))
+    value = cli.state(store)
+    trips = {row["listing_id"]: row["complete"] for row in value["rankings"]}
+    assert (trips["zillow:one"], trips["realtor:two"], trips["zumper:far"]) == (True, True, False)
+    assert next(row for row in value["listings"] if row["id"] == "realtor:two")["bathrooms"] == 1
+    assert next(row for row in value["listings"] if row["id"] == "zumper:far")["bathrooms"] is None
+    cli.route(store, only_new=True)
+    assert sum(router["asked"]) == asked + 2  # only the home nobody had timed
+    assert next(row for row in store.listings() if row["id"] == "realtor:two")["bathrooms"] is None  # what the site said stays as it was
+
+
 def test_a_total_outage_passes_nothing_and_is_still_explained_after_a_reload(commuter):
     store, router = commuter
     router["minutes"] = None

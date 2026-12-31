@@ -25,7 +25,7 @@ from .recheck import recheck_listings
 from .search import assess, effective_monthly_cost, names_a_street, summarize, validate_search
 from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
-from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
+from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, share_baths, share_trips, validate_listing
 
 
 def print_json(value, *, file=None):
@@ -110,7 +110,11 @@ def _open_homes(listings: list[dict], scored: list[dict]) -> list[dict]:
 def state(store):
     config = load_config(store.workspace)
     listings = store.review_listings()
+    groups = duplicate_groups(listings)
+    share_baths(listings, groups)
     routes = current_routes(listings, config, _saved_routes(store))
+    if routes.get("results"):
+        routes = {**routes, "results": share_trips(listings, routes["results"], groups, FAILED)}
     from .routing import rank_listings
     # With nothing timed yet every home is listed as not timed, never as one that passes.
     rankings = rank_listings(listings, config.get("people", []), routes) if routes.get("results") or commute_asked(config) else []
@@ -137,7 +141,7 @@ def state(store):
         "picks": load_picks(store),
         "status": store.status(),
         "search_summary": summarize(_open_homes(listings, scored), config.get("search", {}), rankings),
-        "duplicate_groups": duplicate_groups(listings),
+        "duplicate_groups": groups,
         "source_catalog": source_catalog(city) if city else [],
         "collection_plan": plan(store),
     }
@@ -296,6 +300,7 @@ def _time_homes(store, config, only_new, progress):
     saved = _saved_routes(store)
     known = (current_routes(listings, config, saved).get("results") or []
              if saved.get("preference_fingerprint") == routing._preference_fingerprint(config) else [])
+    known = share_trips(listings, known, duplicate_groups(listings), FAILED)
     kept, asked = [], listings
     if only_new and not (config.get("routing") or {}).get("listing_ids"):
         failed = {str(r["listing_id"]) for r in known if r.get("unavailable_reason") == FAILED}

@@ -932,6 +932,46 @@ def borrow_pins(rows):
     return rows
 
 
+SAME_SPOT_METRES = 60
+
+
+def share_baths(rows, groups):
+    """Fill a bathroom count one ad leaves out from the other ads for the same home, where all that give it agree.
+
+    Realtor.com's list often leaves it out, and a home whose baths are unknown can only be said to might fit.
+    """
+    by_id = {row["id"]: row for row in rows}
+    for ids in groups:
+        copies = [by_id[i] for i in ids if by_id[i].get("grain") != "property"]  # a building's own ad speaks for many homes
+        said = {row["bathrooms"] for row in copies if row.get("bathrooms") is not None}
+        if len(said) == 1:
+            for row in copies:
+                if row.get("bathrooms") is None:
+                    row["bathrooms"] = next(iter(said))
+    return rows
+
+
+def share_trips(rows, results, groups, failed):
+    """Give an ad with no commute times those of another ad for the same home at the same spot.
+
+    A home seen on one more site gets a new ad, often the one shown, and its commutes are already known. ``failed`` is the
+    reason a request that got no answer carries: such a trip is not known, so it is not passed on.
+    """
+    trips: dict = {}
+    for result in results:
+        trips.setdefault(str(result["listing_id"]), []).append(result)
+    known = {ident for ident, own in trips.items() if not any(r.get("unavailable_reason") == failed for r in own)}
+    by_id = {row["id"]: row for row in rows}
+    extra = []
+    for ids in groups:
+        timed = [by_id[i] for i in ids if str(i) in known]
+        for row in (by_id[i] for i in ids if str(i) not in trips and by_id[i].get("lat") is not None) if timed else ():
+            near = [(apart, str(other["id"])) for other in timed if (apart := _metres_apart(row, other)) is not None and apart <= SAME_SPOT_METRES]
+            if near:
+                extra += [{**result, "listing_id": str(row["id"])} for result in trips[min(near)[1]]]
+    return [*results, *extra] if extra else results
+
+
 def priced_by_bed(rows) -> set:
     """Apartments of two bedrooms or more that ask far less than smaller ones at the same address: their ids.
 
