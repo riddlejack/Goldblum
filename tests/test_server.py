@@ -69,7 +69,7 @@ def test_interface_assets_and_fonts_are_served_from_the_package(tmp_path):
         assert "font-variant-numeric: tabular-nums" in css
         # One sans, no serif display face and no monospace; the site's ink leads
         assert "Spectral" not in page + css and "monospace" not in css
-        assert "#0f2e66" in css
+        assert "--accent: " in css
         response = urlopen(url + "/fonts/SchibstedGrotesk.woff2")
         assert response.headers["Content-Type"] == "font/woff2"
         assert response.read(4) == b"wOF2"

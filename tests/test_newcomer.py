@@ -167,7 +167,7 @@ def test_the_button_opens_the_site_that_showed_a_home_last(visit):
       type($("#search-input"), "77 Invented");
       const open = await until(() => $$(".home-open").filter((b) => /77 Invented|Full of facts/.test(b.textContent))[0], "the home");
       open.click();
-      const go = await until(() => $(".detail-head .btn-ink"), "the link");
+      const go = await until(() => $(".detail-side .btn-ink"), "the link");
       return [go.href, $(".detail").textContent, $(".card-also a").href];""")
     assert href == "https://beta.example/4" and also == "https://alpha.example/4" and "may be gone" not in text
 
