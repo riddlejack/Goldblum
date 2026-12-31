@@ -13,7 +13,6 @@
     ["signed", "Signed"],
     ["dropped", "Dropped"],
   ];
-  const LOOK = document.documentElement.dataset.look || "";
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => [...document.querySelectorAll(sel)];
 
@@ -913,15 +912,6 @@
   };
   const freshness = (item) => ({ new: 0, changed: 1 })[(item.listing.change || {}).kind] ?? 2;
 
-  // The Timetable look names everyone once, over their column of minutes
-  function timesHead() {
-    const head = el("div", "times-head");
-    const cells = el("span");
-    people().forEach((p) => { const cell = el("span"); cell.append(el("b", "", p.name || p.id), `≤ ${capOf(p)}`, el("span", "unit", " min")); cells.append(cell); });
-    head.append(el("span"), cells);
-    return head;
-  }
-
   function renderHomes() {
     const scored = computeHomes();
     renderFilterBar();
@@ -970,7 +960,6 @@
       if (i === fits.length + maybe.length) rows.append(el("p", "stack-divider", `${plural(untimed.length, "apartment")} ${untimed.length === 1 ? "fits" : "fit"} your other limits, but the commute isn’t timed yet`));
       rows.append(homeCard(item, { best: !sort && i === 0 && item.passes && !item.approximate }));
     });
-    if (LOOK === "times" && main.length && people().length) rows.prepend(timesHead());
     $("#listing-stack").replaceChildren(rows);
     askPhotos(main.slice(0, rowLimit));
     const left = main.length - rowLimit;
@@ -1202,8 +1191,8 @@
     if (onGone) img.addEventListener("error", onGone, { once: true });
     return img;
   }
-  // Three sites list their photos small but keep a large copy at a matching address; if that one is missing, the small one stays
-  const LARGE = [[/^(https:\/\/photos\.zillowstatic\.com\/fp\/\w+)-\w+\.(jpg|webp)$/, "$1-cc_ft_1536.jpg"],
+  // Four sites list their photos small but keep a large copy at a matching address; if that one is missing, the small one stays
+  const LARGE = [[/^(https:\/\/content\.domu\.com\/)styles\/\w+\/s3\/(.+)\.webp$/, "$1$2"], [/^(https:\/\/photos\.zillowstatic\.com\/fp\/\w+)-\w+\.(jpg|webp)$/, "$1-cc_ft_1536.jpg"],
     [/^(https:\/\/ssl\.cdn-redfin\.com\/photo\/rent\/[\w-]+)\/islphoto\/genIsl\./, "$1/bigphoto/"],
     [/^(https:\/\/ap\.rdcpix\.com\/.+-)w480_h360(\.\w+)$/, "$1w1280_h960$2"]];
   function largePicture(src, onGone) {
@@ -1223,16 +1212,34 @@
     return b;
   }
 
-  // The home's photos, one at a time, or a plain tile that says there is none, so a gap never looks like a loading error
+  // A home without a photo shows the streets around it, from the same map the page already draws
+  function spotOf(item) {
+    const lat = num(item.listing.lat), lon = num(item.listing.lon);
+    if (demo || lat === null || lon === null || !(mapAllowed || remembers("goldblum-map"))) return [];
+    const box = el("span", `photo-spot${item.approximate ? " is-loose" : ""}`);
+    const across = 2 ** 15, turn = Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+    const x = ((lon + 180) / 360) * across, y = ((1 - turn / Math.PI) / 2) * across;
+    for (let tx = Math.floor(x - 0.7); tx <= Math.floor(x + 0.7); tx += 1) {
+      for (let ty = Math.floor(y - 0.5); ty <= Math.floor(y + 0.5); ty += 1) {
+        const tile = Object.assign(el("img"), { src: `https://tile.openstreetmap.org/15/${tx}/${ty}.png`, alt: "", loading: "lazy" });
+        tile.addEventListener("error", () => tile.remove());
+        Object.assign(tile.style, { left: `calc(50% + ${Math.round((tx - x) * 256)}px)`, top: `calc(50% + ${Math.round((ty - y) * 256)}px)` });
+        box.append(tile);
+      }
+    }
+    return [box];
+  }
+
+  // The home's photos, one at a time, or where it is when no site shows one, so a gap never looks like a loading error
   function photoOf(item, cls) {
     const box = el("div", `photo ${cls || ""}`);
     let at = 0;
     const bare = (words) => {
       box.classList.add("is-none");
       const open = freshCopy(item);
-      const go = el(open.url ? "a" : "span", "", open.url ? `See it on ${sourceName(open.source)}` : words); // the way to where the pictures are
-      if (open.url) Object.assign(go, { href: open.url, target: "_blank", rel: "noopener noreferrer" });
-      box.replaceChildren(go);
+      const say = el("span", "photo-none", `${words}${open.url ? ` on ${sourceName(open.source)}. ` : ""}`);
+      if (open.url) say.append(Object.assign(el("a", "", "See the listing"), { href: open.url, target: "_blank", rel: "noopener noreferrer" }));
+      box.replaceChildren(...spotOf(item), say);
     };
     const draw = () => {
       const all = photosOf(item);
@@ -1261,7 +1268,7 @@
   function galleryBox(item) {
     const all = photosOf(item);
     const box = el("div", `gallery has-${Math.min(all.length, 5)}`);
-    all.slice(0, LOOK === "sheet" ? 9 : 5).forEach((src, i) => {
+    all.slice(0, 9).forEach((src, i) => {
       const b = el("button", "gallery-shot");
       b.type = "button";
       b.setAttribute("aria-label", `Photo ${i + 1} of ${all.length}, full size`);
@@ -1269,7 +1276,7 @@
       b.addEventListener("click", () => openPhotos(item, i));
       box.append(b);
     });
-    if (all.length > (LOOK === "sheet" ? 9 : 5)) {
+    if (all.length > 9) {
       const more = el("button", "btn btn-line btn-sm gallery-all", `See all ${all.length} photos`);
       more.type = "button";
       more.addEventListener("click", () => openPhotos(item, 0));
@@ -1377,15 +1384,6 @@
     const at = $("#detail");
     at.scrollTop = 0;
     at.focus({ preventScroll: true });
-    if (LOOK === "city") clearOfPanel(id);
-  }
-  // The open apartment covers part of the big map, so its pin moves to the part that still shows
-  function clearOfPanel(id) {
-    const pin = mapReady && pins.get(id);
-    const wide = pin && leafletMap.getSize().x, panel = $("#detail").offsetWidth;
-    if (!pin || wide - panel < 200) return;
-    const at = leafletMap.latLngToContainerPoint(pin.getLatLng());
-    if (at.x < panel + 40) leafletMap.panBy([at.x - (panel + wide) / 2, 0]);
   }
   function closeDetail() {
     if ((history.state || {}).over === "homes") { history.back(); return; } // the list is the step before
@@ -1418,7 +1416,7 @@
     box.replaceChildren();
 
     const bar = el("div", "detail-bar");
-    const back = el("button", "text-btn is-link", (LOOK === "sheet" || window.matchMedia("(max-width: 960px)").matches) && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
+    const back = el("button", "text-btn is-link", window.matchMedia("(max-width: 960px)").matches && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
     back.type = "button";
     back.addEventListener("click", closeDetail);
     const actions = el("span", "detail-actions");
@@ -1585,7 +1583,7 @@
         spot.map = window.L.map(spot.holder, { zoomControl: false, scrollWheelZoom: false, preferCanvas: true });
         baseTiles(spot.map);
         spot.layer = window.L.layerGroup().addTo(spot.map);
-        if (LOOK === "city") addSpecks(spot.map);
+        addSpecks(spot.map);
       }
       spot.map.invalidateSize({ pan: false });
       const work = people().flatMap((p) => (p.destinations || []).filter((d) => num(d.lat) !== null && num(d.lon) !== null).map((d) => [p.name || p.id, [d.lat, d.lon]]));
@@ -1636,7 +1634,7 @@
     $("#in-map").hidden = false;
     landmarkLayer = window.L.layerGroup().addTo(leafletMap);
     mapReady = true;
-    if (LOOK === "city") specks = addSpecks(leafletMap);
+    specks = addSpecks(leafletMap);
     $("#map-tools").hidden = !people().length;
     if (demo && people().length > 1 && !$("#zone-select").value) { $("#zone-select").value = "all"; switchZone(); }
   }
@@ -1686,8 +1684,7 @@
   // Dots are drawn on one canvas, because a whole city is thousands of them
   const dotStyle = (item, on) => {
     const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-    if (LOOK === "city" && !item.passes) return { radius: on ? 7 : 3, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
-    return { radius: on ? 7 : 4, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
+    return { radius: on ? 7 : item.passes ? 4 : 3, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
   };
 
   function pinHover(id, on) {
@@ -2849,8 +2846,13 @@
       if (first) first.focus({ preventScroll: true });
     });
     $("#misses-btn").addEventListener("click", () => { view.misses = !view.misses; mapFitted = false; renderHomes(); });
+    $("#map-peek").addEventListener("click", () => $("#view-toggle").click());
+    let listAt = 0;
     $("#view-toggle").addEventListener("click", () => {
-      const map = document.body.classList.toggle("is-map");
+      const map = !document.body.classList.contains("is-map");
+      if (map) listAt = scrollY;
+      document.body.classList.toggle("is-map", map);
+      scrollTo(0, map ? 0 : listAt); // back where they were in the photos
       $("#view-toggle").textContent = map ? "List" : "Map";
       window.scrollTo(0, 0);
       if (!map) return;

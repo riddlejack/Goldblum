@@ -259,8 +259,6 @@ class Handler(BaseHTTPRequestHandler):
                     ("images/layers-2x.png", "image/png"),
                 ):
                     assets["/vendor/leaflet/" + name] = ("vendor/leaflet/" + name, mime)
-                assets["/looks/looks.css"] = ("looks/looks.css", "text/css")
-                assets["/looks/look.js"] = ("looks/look.js", "text/javascript")
                 if path not in assets:
                     self.send(404, {"error": "Not found"})
                     return

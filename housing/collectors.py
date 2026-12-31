@@ -427,10 +427,15 @@ def _parse_appfolio(root: _Node, base_url: str, source: str, observed_at: str) -
             notes = _join_notes(notes, "Base rent not reported; total monthly cost retained separately")
         concession_months, concession_text = _extract_concession(_text(card))
 
+        # The card's picture is loaded late, from an address of its own that also holds a larger copy.
+        picture = _first(card, lambda node: node.tag == "img" and "images.cdn.appfolio.com/" in node.attrs.get("data-original", ""))
+        photo = re.sub(r"/medium(\.\w+)$", r"/large\1", picture.attrs["data-original"]) if picture else None
+
         rows.append(
             _listing(
                 source=source,
                 provider_id=provider_id,
+                photo_url=photo,
                 url=_canonical_url(base_url, detail.attrs["href"]),
                 title=title,
                 address=address,

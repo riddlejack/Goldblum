@@ -65,6 +65,8 @@ def parse_zumper(html: str, base_url: str, source: str, observed_at: str) -> lis
             notes=f"Lowest price for this size; {item['floorplan_count']} floor plans in the building" if building else None,
         )
         row["lat"], row["lon"] = item.get("lat") or None, item.get("lng") or None
+        row["photos"] = [f"https://img.zumpercdn.com/{number}/1280x960" for number in item.get("image_ids") or []]
+        row["photo_url"] = next(iter(row["photos"]), None)
         rows.append(row)
     return rows
 
@@ -112,6 +114,8 @@ def parse_domu(payload: str, base_url: str, source: str, observed_at: str) -> li
             notes=f"Lowest price for this size; {item['unit_count']} homes open in the building" if building and item.get("unit_count") else None,
         )
         row["lat"], row["lon"] = base._coerce_number(item.get("address_lat")), base._coerce_number(item.get("address_lng"))
+        row["photos"] = [link.split("?")[0] for link in str(item.get("carousel_images") or item.get("media_image") or "").split(",") if link.startswith("https:")]
+        row["photo_url"] = next(iter(row["photos"]), None)
         rows.append(row)
     return rows
 

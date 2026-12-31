@@ -19,7 +19,7 @@ APPFOLIO_HTML = """
 <html><body>
   <div id="result_container" class="listings js-listings-container">
     <div class="listing-item result js-listing-item">
-      <img alt="101 Example Avenue, Apt 4, Sample City, IA 50000">
+      <img class="lazy js-listing-image" data-original="https://images.cdn.appfolio.com/sample/images/a1/medium.jpeg" src="https://listings.cdn.appfolio.com/place_holder.png" alt="101 Example Avenue, Apt 4, Sample City, IA 50000">
       <dl>
         <div><dt>TOTAL MONTHLY PRICE</dt><dd>$1,875</dd></div>
         <div><dt>RENT</dt><dd>$1,800</dd></div>
@@ -96,6 +96,10 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(rows[1]["rent"], "a price range must not become a point rent")
         self.assertEqual(rows[1]["bedrooms"], 2)
         self.assertEqual(rows[1]["bathrooms"], 1.5)
+
+    def test_appfolio_photo_is_the_card_picture_that_loads_late_not_its_placeholder(self) -> None:
+        first, second = collectors.parse("appfolio", APPFOLIO_HTML, "https://sample.appfolio.com/listings", "sample", OBSERVED)
+        self.assertEqual((first["photo_url"], second["photo_url"]), ("https://images.cdn.appfolio.com/sample/images/a1/large.jpeg", None))
 
     def test_appfolio_total_monthly_cost_never_substitutes_for_base_rent(self) -> None:
         html = """

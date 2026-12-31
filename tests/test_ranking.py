@@ -189,6 +189,19 @@ def test_same_home_is_recognised_across_address_styles():
     assert ids(flat, home("ru:2", address="12 Example Rd, London", unit="3", rent=1500)) == [["ru:2", "uk:1"]]
 
 
+def test_one_ad_read_two_ways_is_one_home_even_without_a_street_number():
+    ad = {"url": "https://rentals.example/listings/7", "address": "N Oak St #0303, Springfield, IL 62701", "unit": "0303", "grain": "unit", "rent": 3000, "bedrooms": 3, "bathrooms": 2}
+    rows = [{**ad, "id": "a:7", "source": "a"}, {**ad, "id": "a-window:7", "source": "a-window", "url": ad["url"] + "?ref=1", "rent": 2950}]
+    assert duplicate_groups(rows) == [["a:7", "a-window:7"]]
+    # A building's page can hold several homes of one size, and without a unit the link alone says nothing
+    unnamed = [{**row, "unit": None, "address": "N Oak St, Springfield, IL 62701"} for row in rows]
+    assert duplicate_groups([*unnamed, {**unnamed[0], "id": "a:8", "rent": 2900}]) == []
+
+
+def test_a_building_named_by_a_number_still_gives_its_street_address():
+    assert _parse_address("731 Oak by Sample Living, 731 S Oak Ct APT 710, Springfield, IL 62701")["street"] == "731 s oak ct"
+
+
 def test_a_postcode_is_not_a_street_address():
     for text in ("Examplestrasse, 10115 Berlin", "Example House, Docklands, E99 9XX", "Example Ave, Toronto, M0X 0X0", "10115 Berlin"):
         assert _parse_address(text)["street"] == ""

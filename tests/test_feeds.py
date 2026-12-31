@@ -55,6 +55,14 @@ class FeedTests(unittest.TestCase):
         home = zumper_home(1, min_square_feet=9223372036854775807, max_square_feet=9223372036854775807)
         self.assertIsNone(feeds.parse_zumper(zumper_page([home], 1), ZUMPER, "z", "2026-12-28T00:00:00+00:00")[0]["sqft"])
 
+    def test_every_photo_in_the_answer_is_kept(self) -> None:
+        links = [f"https://content.domu.com/styles/full/s3/{n}.jpg.webp" for n in (1, 2)]
+        home = domu_home(1, 1800, carousel_images=",".join(f"{link}?itok=a" for link in links))
+        with_photos, without = feeds.parse_domu(domu_page([home, domu_home(2, 1800)]), DOMU, "d", "2026-12-28T00:00:00+00:00")
+        self.assertEqual((with_photos["photos"], with_photos["photo_url"], without["photo_url"]), (links, links[0], None))
+        row = feeds.parse_zumper(zumper_page([zumper_home(1, image_ids=[7, 8])], 1), ZUMPER, "z", "2026-12-28T00:00:00+00:00")[0]
+        self.assertEqual((row["photo_url"], len(row["photos"])), ("https://img.zumpercdn.com/7/1280x960", 2))
+
     def test_domu_rows_and_split(self) -> None:
         building = {**domu_home(5, 1500), **dict(type="building", title="The Oak", bedroom="Studio", price="$1,500+", unit_count="3", address="The Oak, Chicago, IL 60610")}
         rows = feeds.parse_domu(domu_page([domu_home(1, 1800), building]), DOMU, "d", "2026-12-28T00:00:00+00:00")

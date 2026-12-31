@@ -32,7 +32,7 @@ FIELDS = (
 # The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
 PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org",
                "photos.zillowstatic.com", "ar.rdcpix.com", "ap.rdcpix.com", "nh.rdcpix.com", "ssl.cdn-redfin.com",
-               "cdngeneral.rentcafe.com", "img.zumpercdn.com")
+               "cdngeneral.rentcafe.com", "img.zumpercdn.com", "images.cdn.appfolio.com", "content.domu.com")
 
 MOST_PHOTOS = 40  # of one listing
 
@@ -626,6 +626,9 @@ def _address_parts(raw) -> dict:
     at = next((i for i, part in enumerate(parts) if _is_street_line(part, first=i == 0)), None)
     if at is None:
         return {**empty, "unit": unit}
+    typed = [i for i in range(at, len(parts)) if parts[i][0][0].isdigit() and any(_STREET_TYPES.get(w, w) in _STREET_TYPES.values() for w in parts[i][2:])]
+    if typed:  # "731 Plymouth by 3L Living, 731 S Plymouth Ct": the building's name can start with a number too.
+        at = typed[0]
     words = [_STREET_TYPES.get(w, _DIRECTIONS.get(w, w)) for w in parts[at]]
     rest = [w for part in parts[at + 1:] for w in part]
     end = max((i for i, w in enumerate(words) if i >= 2 and w in _STREET_TYPES.values()), default=None)
@@ -743,7 +746,7 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Seven kinds of evidence count, strongest first:
+    Eight kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
@@ -761,6 +764,7 @@ def duplicate_groups(rows):
     6. An ad for all the building's homes of one size, when a home of that size with a unit of its own is listed there within
        2% of its price: the ad is already covered by that home, and joins the one nearest in price.
     7. One page read twice, as a building with a range of sizes and again size by size: the range joins its cheapest size.
+    8. One home's page read in two ways, such as once by Goldblum and once in your Chrome. It needs no street number.
 
     For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
     Floorplans group only by 5 and 6, and whole buildings only by 4, 5 and 7.
@@ -894,6 +898,15 @@ def duplicate_groups(rows):
         for i in page.get("property", []):
             if sizes and facts[i]["bedrooms"] is None:
                 join(sizes[0], i)
+
+    ads: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and rows[i].get("url"):
+            ads.setdefault((str(rows[i]["url"]).split("?")[0], home["bedrooms"], home["unit"]), []).append(i)
+    for same in ads.values():
+        if len(same) > 1 and len({facts[i]["source"] for i in same}) == len(same):  # A building's page can hold several homes.
+            for i in same[1:]:
+                join(same[0], i)
 
     groups, seen = [], set()
     for i in range(len(rows)):
