@@ -1721,7 +1721,9 @@
     leafletMap.invalidateSize({ pan: false });
     const size = leafletMap.getSize();
     if (!size.x || !size.y) return;
-    let homes = [...pins.values()].map((pin) => pin.getLatLng());
+    // Frame the homes that fit; one far-off maybe should not shrink them all into a corner
+    const fit = onMap.filter((x) => x.passes && pins.has(x.listing_id));
+    let homes = (fit.length > 4 ? fit.map((x) => pins.get(x.listing_id)) : [...pins.values()]).map((pin) => pin.getLatLng());
     if (!homes.length) return;
     // One address placed in the wrong state must not zoom the map out to the whole country
     const middle = (key) => homes.map((at) => at[key]).sort((a, b) => a - b)[Math.floor(homes.length / 2)];
