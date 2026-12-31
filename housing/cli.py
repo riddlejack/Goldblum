@@ -25,7 +25,7 @@ from .recheck import recheck_listings
 from .search import assess, effective_monthly_cost, names_a_street, summarize, validate_search
 from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
-from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, share_baths, share_trips, validate_listing
+from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, share_baths, share_photos, share_trips, validate_listing
 
 
 def print_json(value, *, file=None):
@@ -112,6 +112,7 @@ def state(store):
     listings = store.review_listings()
     groups = duplicate_groups(listings)
     share_baths(listings, groups)
+    share_photos(listings, groups)
     routes = current_routes(listings, config, _saved_routes(store))
     if routes.get("results"):
         routes = {**routes, "results": share_trips(listings, routes["results"], groups, FAILED)}

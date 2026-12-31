@@ -677,6 +677,8 @@ def score_all(
             # Homes that fit, then those that might, then those with no commute time yet, then those over a limit.
             # A tier you set yourself wins.
             0 if item["passes"] or item["listing_id"] in chosen else 1 if might_fit(item) else 2 if item["eligible"] else 3,
+            # A building that names no price comes after the homes that do.
+            item["listing_id"] not in chosen and might_fit(item) and item["cost_per_person"] is None,
             # An ad that gives only an area has an approximate commute, so it never outranks one with an address.
             bool(item["approximate"]) and item["listing_id"] not in chosen,
             tier_order.get(item["tier"], 2),

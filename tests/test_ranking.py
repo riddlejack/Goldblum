@@ -6,7 +6,7 @@ import pytest
 
 from housing.ranking import fair_rent_split, score_all, score_listing
 from housing.search import validate_search
-from housing.store import _parse_address, duplicate_groups
+from housing.store import _parse_address, duplicate_groups, share_photos
 
 
 def trip(person, minutes, cap, days=5):
@@ -200,6 +200,17 @@ def test_one_ad_read_two_ways_is_one_home_even_without_a_street_number():
 
 def test_a_building_named_by_a_number_still_gives_its_street_address():
     assert _parse_address("731 Oak by Sample Living, 731 S Oak Ct APT 710, Springfield, IL 62701")["street"] == "731 s oak ct"
+
+
+def test_a_home_without_a_photo_borrows_one_from_its_building_and_keeps_it_apart():
+    row = {"url": None, "observed_at": "2026-12-28", "photo_url": None}
+    rows = [{**row, "id": "a", "address": "12 S Oak Ct, Springfield, IL 62701"},
+            {**row, "id": "b", "address": "12 S Oak Ct APT 4, Springfield, IL 62701", "photo_url": "https://images.rentable.co/b.jpg"},
+            {**row, "id": "c", "address": "12 S Oak Ct, Riverton, IL 62561"}, {**row, "id": "d", "address": "Oak Ct, Springfield, IL 62701"},
+            {**row, "id": "e", "address": "12 S Oak Ct APT 4, Springfield, IL 62701"}]
+    share_photos(rows, [["b", "e"]])
+    assert [r.get("building_photo") for r in rows] == ["https://images.rentable.co/b.jpg", None, None, None, None]
+    assert rows[0]["photo_url"] is None
 
 
 def test_a_postcode_is_not_a_street_address():

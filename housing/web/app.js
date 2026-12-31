@@ -854,7 +854,7 @@
     const sites = plural(siteCounts().length, "site");
     const repeats = siteCounts().reduce((sum, [, n]) => sum + n, 0) - farOutside() > scored.length;
     $("#pool").replaceChildren(...[
-      [scored.length, `listings ${farOutside() ? "worth a look " : ""}on ${sites}${repeats ? ", repeats joined" : ""}`],
+      [scored.length, `listings on ${sites}${repeats ? ", repeats joined" : ""}`],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
       [count(isUntimed), "not timed yet"],
@@ -1244,6 +1244,10 @@
     };
     const draw = () => {
       const all = photosOf(item);
+      if (!all.length && item.listing.building_photo) {
+        box.replaceChildren(picture(item.listing.building_photo, () => bare("No photo")), el("span", "photo-count", "Same building"));
+        return;
+      }
       if (!all.length) { bare("No photo"); return; }
       at = (at + all.length) % all.length;
       const parts = [picture(all[at], () => bare("Photo didn’t load"))];
@@ -1268,6 +1272,7 @@
   // An open home's photos: the first one large, four more beside it, and all of them at full size behind a click
   function galleryBox(item) {
     const all = photosOf(item);
+    if (!all.length && item.listing.building_photo) return photoOf(item, "is-building");
     const box = el("div", `gallery has-${Math.min(all.length, 5)}`);
     all.slice(0, 9).forEach((src, i) => {
       const b = el("button", "gallery-shot");

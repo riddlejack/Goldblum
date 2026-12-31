@@ -964,6 +964,27 @@ def share_baths(rows, groups):
     return rows
 
 
+def share_photos(rows, groups):
+    """Give a home with no photo on any site one from the same page or the same street address, kept apart as ``building_photo``.
+
+    Many are whole buildings a site names without a price, and another listing there has a picture. The app says whose it is.
+    """
+    def places(row):
+        at = _parse_address(row.get("address"))
+        return [str(row["url"]).split("?")[0] if row.get("url") else None, (at["street"], at["postcode"]) if at["street"] and at["postcode"] else None]
+
+    photos: dict = {}
+    for row in sorted(rows, key=lambda row: str(row.get("observed_at") or "")):  # the newest stays
+        if row.get("photo_url"):
+            photos.update({place: row["photo_url"] for place in places(row) if place})
+    shown = {row["id"] for row in rows if row.get("photo_url")}
+    shown |= {i for ids in groups if shown.intersection(ids) for i in ids}
+    for row in rows:
+        if row["id"] not in shown and (photo := next((photos[place] for place in places(row) if place in photos), None)):
+            row["building_photo"] = photo
+    return rows
+
+
 def share_trips(rows, results, groups, failed):
     """Give an ad with no commute times those of another ad for the same home at the same spot.
 
