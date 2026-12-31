@@ -1548,8 +1548,10 @@
   // The same home on other sites, one line a site, each with its own rent
   function alsoOn(item, open) {
     const lead = { listing_id: item.listing.id, source: item.listing.source, url: item.listing.url, rent: item.listing.rent };
-    const sites = new Map();
-    [lead, ...item.also_on].filter((c) => c.listing_id !== open.id && c.url !== open.url).forEach((c) => sites.set(c.source, [...(sites.get(c.source) || []), c]));
+    const page = (c) => (c.url ? String(c.url).split("?")[0] : c.listing_id);
+    const sites = new Map(), pages = new Set([page({ ...open, listing_id: open.id })]); // one listing read in two ways is one link
+    [lead, ...item.also_on].filter((c) => c.listing_id !== open.id && !pages.has(page(c)) && pages.add(page(c)))
+      .forEach((c) => { const name = sourceName(c.source); sites.set(name, [...(sites.get(name) || []), c]); });
     if (!sites.size) return document.createDocumentFragment();
     const box = el("div", "card-also");
     box.append(el("h3", "", "Also on"));
@@ -1559,10 +1561,10 @@
       if (copy.url) Object.assign(a, { href: copy.url, target: "_blank", rel: "noopener noreferrer" });
       return a;
     };
-    sites.forEach((copies, source) => {
+    sites.forEach((copies, site) => {
       const row = el("li");
       const names = el("span");
-      const name = source === open.source ? `${sourceName(source)} again` : sourceName(source);
+      const name = site === sourceName(open.source) ? `${site} again` : site;
       if (copies.length === 1) names.append(link(copies[0], name));
       else names.append(name, ...copies.slice(0, 5).flatMap((c, i) => [i ? " " : ": ", link(c, String(i + 1))]));
       const rents = copies.map((c) => num(c.rent) ?? num(c.effective_monthly_cost)).filter((r) => r !== null);
