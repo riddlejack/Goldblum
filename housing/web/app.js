@@ -1192,6 +1192,16 @@
     if (onGone) img.addEventListener("error", onGone, { once: true });
     return img;
   }
+  // Three sites list their photos small but keep a large copy at a matching address; if that one is missing, the small one stays
+  const LARGE = [[/^(https:\/\/photos\.zillowstatic\.com\/fp\/\w+)-\w+\.(jpg|webp)$/, "$1-cc_ft_1536.jpg"],
+    [/^(https:\/\/ssl\.cdn-redfin\.com\/photo\/rent\/[\w-]+)\/islphoto\/genIsl\./, "$1/bigphoto/"],
+    [/^(https:\/\/ap\.rdcpix\.com\/.+-)w480_h360(\.\w+)$/, "$1w1280_h960$2"]];
+  function largePicture(src, onGone) {
+    const large = LARGE.reduce((url, [from, to]) => url.replace(from, to), src);
+    if (large === src) return picture(src, onGone, true);
+    const img = picture(large, () => { if (onGone) img.addEventListener("error", onGone, { once: true }); img.src = src; }, true);
+    return img;
+  }
   const ARROW = (d) => `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
   const PREV = ARROW("M10 3 5 8l5 5"), NEXT = ARROW("m6 3 5 5-5 5");
   function arrow(cls, label, icon, go) {
@@ -1245,7 +1255,7 @@
       const b = el("button", "gallery-shot");
       b.type = "button";
       b.setAttribute("aria-label", `Photo ${i + 1} of ${all.length}, full size`);
-      b.append(picture(src, () => b.classList.add("is-gone"), i < 5));
+      b.append((i ? picture : largePicture)(src, () => b.classList.add("is-gone"), i < 5));
       b.addEventListener("click", () => openPhotos(item, i));
       box.append(b);
     });
@@ -1268,7 +1278,7 @@
     const strip = el("div", "lightbox-strip");
     const show = (i) => {
       at = (i + all.length) % all.length;
-      stage.replaceChildren(picture(all[at], null, true));
+      stage.replaceChildren(largePicture(all[at]));
       count.textContent = `${at + 1} of ${all.length}`;
       [...strip.children].forEach((b, n) => b.setAttribute("aria-current", String(n === at)));
       if (strip.children[at]) strip.children[at].scrollIntoView({ block: "nearest", inline: "center" });
