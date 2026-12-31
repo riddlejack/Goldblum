@@ -12,7 +12,7 @@ from housing.cities_meta import resolve_city_meta
 from housing.cli import collect, install_skills, main, seed_demo, setup, state
 from housing.config import default_config, load_config, save_config
 from housing.ranking import score_all
-from housing.search import assess, effective_monthly_cost, parse_available_date, summarize
+from housing.search import assess, averaged_monthly_cost, effective_monthly_cost, parse_available_date, summarize
 from housing.server import _bind_server
 from housing.share import render_share_html
 from housing.store import Store
@@ -130,10 +130,11 @@ def test_move_in_date_parsing_and_effective_rent():
     # NOW always passes move-in filter even if target date is earlier than today
     assert assess({"rent": 2000, "available_date": "NOW"}, {"max_rent": 2500, "move_in_date": "2026-01-01"})["eligible"] is True
 
-    # Concession math: $4,200 + 2 months free on 12-mo lease = $3,500 effective
-    eff = effective_monthly_cost({"rent": 4200, "concession_months": 2, "lease_months": 12})
-    assert eff == 3500.0
-    assert assess({"rent": 4200, "concession_months": 2, "lease_months": 12}, {"max_rent": 3600})["eligible"] is True
+    # Free months are an average to know about, never a reason a home fits: you still pay $4,200 in most months.
+    home = {"rent": 4200, "monthly_fees": 60, "concession_months": 2, "lease_months": 12}
+    assert effective_monthly_cost(home) == 4260 and averaged_monthly_cost(home) == 3550
+    assert assess(home, {"max_rent": 4200})["excluded"] == ["rent"] and assess(home, {"max_rent": 4260})["eligible"] is True
+    assert averaged_monthly_cost({"rent": 4200}) is None
 
 
 def test_nominatim_worldwide_geocoder_fallback_and_cache(tmp_path):
@@ -251,7 +252,7 @@ def test_honest_empty_collect_and_port_fallback(tmp_path):
     try:
         second = _bind_server(store, first.server_port)
         try:
-            assert second.server_port == first.server_port + 1
+            assert first.server_port < second.server_port < first.server_port + 20  # The next one free, which another program may hold.
         finally:
             second.server_close()
     finally:

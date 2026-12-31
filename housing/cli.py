@@ -25,7 +25,7 @@ from .recheck import recheck_listings
 from .search import assess, effective_monthly_cost, names_a_street, summarize, validate_search
 from .picks import code_of, load_picks, read_message, save_picks
 from .share import render_share_html
-from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, validate_listing
+from .store import PIPELINE_STAGES, PIPELINE_TIERS, Store, duplicate_groups, export_csv, read_listings, share_baths, share_photos, share_trips, validate_listing
 
 
 def print_json(value, *, file=None):
@@ -34,6 +34,9 @@ def print_json(value, *, file=None):
 
 def _origins(listings) -> dict:
     return {str(row["id"]): [row["lat"], row["lon"]] for row in listings if row.get("lat") is not None}
+
+
+FAILED = "routing_request_failed"
 
 
 def _saved_routes(store) -> dict:
@@ -54,8 +57,11 @@ def _write_private(path, value) -> None:
     temp.replace(path)
 
 
-def _commute_problem(store, config, routes) -> str | None:
-    """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it."""
+def _commute_problem(store, config, routes, waiting) -> str | None:
+    """Why some homes have no commute time, if the last attempt failed. Kept on disk so a reload still explains it.
+
+    ``waiting`` are the homes that only lack a commute. A home already out on rent or size is not worth a warning.
+    """
     from .routing import config_fingerprint
     try:
         saved = json.loads((store.workspace / "commute-problem.json").read_text(encoding="utf-8"))
@@ -63,10 +69,13 @@ def _commute_problem(store, config, routes) -> str | None:
             return str(saved["message"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    failed = len({r["listing_id"] for r in routes.get("results") or [] if r.get("unavailable_reason") == "routing_request_failed"})
-    if failed:
-        return f"The router did not answer for {failed} home{'' if failed == 1 else 's'}."
-    return None
+    failed = len(waiting & {str(r["listing_id"]) for r in routes.get("results") or [] if r.get("unavailable_reason") == FAILED})
+    if not failed:
+        return None
+    homes = f"{failed} apartment{'' if failed == 1 else 's'}"
+    if any("reached today's limit" in w for w in routes.get("warnings") or []):
+        return f"Today’s commute lookups ran out with {homes} still to time. Search again tomorrow to finish."
+    return f"The commute service did not answer for {homes}. Search again to try once more."
 
 
 def current_routes(listings, config, routes) -> dict:
@@ -82,7 +91,7 @@ def current_routes(listings, config, routes) -> dict:
             waiting = len(here) - len({str(r["listing_id"]) for r in kept})
             return {**routes, "results": kept, "status": "partial",
                     "message": f"{waiting} home{'' if waiting == 1 else 's'} not timed yet. Run goldblum route to add them."}
-    return {"results": [], "status": "stale", "message": "Origins or routing configuration changed. Run goldblum route again."}
+    return {"results": [], "status": "stale", "message": "Someone’s workplace or way of travelling has changed since commutes were timed. Search again to time them."}
 
 
 def off_the_list(listing: dict) -> bool:
@@ -101,7 +110,12 @@ def _open_homes(listings: list[dict], scored: list[dict]) -> list[dict]:
 def state(store):
     config = load_config(store.workspace)
     listings = store.review_listings()
+    groups = duplicate_groups(listings)
+    share_baths(listings, groups)
+    share_photos(listings, groups)
     routes = current_routes(listings, config, _saved_routes(store))
+    if routes.get("results"):
+        routes = {**routes, "results": share_trips(listings, routes["results"], groups, FAILED)}
     from .routing import rank_listings
     # With nothing timed yet every home is listed as not timed, never as one that passes.
     rankings = rank_listings(listings, config.get("people", []), routes) if routes.get("results") or commute_asked(config) else []
@@ -110,6 +124,8 @@ def state(store):
         listing["search"] = assess(listing, config.get("search", {}), rank_by_id.get(str(listing["id"])))
         listing["effective_monthly_cost"] = effective_monthly_cost(listing)
     scored = score_all(listings, config, rankings)
+    waiting = {str(row["id"]) for row in _open_homes(listings, scored)
+               if row["search"]["eligible"] and "commute" in row["search"]["needs_check"]}
     from .sources import source_catalog
     from .assisted import plan
     city = config.get("city", "")
@@ -118,7 +134,7 @@ def state(store):
         "config": config,
         "routes": routes,
         "rankings": rankings,
-        "commute_problem": _commute_problem(store, config, routes) if rankings else None,
+        "commute_problem": _commute_problem(store, config, routes, waiting) if rankings else None,
         "scored": scored,
         "weight_presets": WEIGHT_PRESETS,
         "pipeline_stages": list(PIPELINE_STAGES),
@@ -126,7 +142,7 @@ def state(store):
         "picks": load_picks(store),
         "status": store.status(),
         "search_summary": summarize(_open_homes(listings, scored), config.get("search", {}), rankings),
-        "duplicate_groups": duplicate_groups(listings),
+        "duplicate_groups": groups,
         "source_catalog": source_catalog(city) if city else [],
         "collection_plan": plan(store),
     }
@@ -197,7 +213,7 @@ def geocode_listings(store, limit=25, provider="auto"):
     new_lookups = skipped = 0
     unplaced = [row for row in store.listings() if row.get("lat") is None and row.get("address")]
     waiting = [row for row in unplaced if names_a_street(row["address"])]
-    unresolved += [{"id": row["id"], "reason": "The ad names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
+    unresolved += [{"id": row["id"], "reason": "The listing names only an area, not a street"} for row in unplaced if not names_a_street(row["address"])]
     # Homes that fit the brief are looked up first, in case the limit is reached.
     waiting.sort(key=lambda row: not assess(row, config.get("search", {}))["eligible"])
     for row in waiting:
@@ -275,16 +291,21 @@ def _worth_timing(row, search) -> bool:
     return verdict["eligible"] or (verdict["excluded"] == ["rent"] and bool(limit) and cost is not None and cost <= limit * CLOSE_RENT)
 
 
+def _trip(row) -> tuple:
+    return str(row["listing_id"]), row["person_id"], row["destination_id"], row["mode"]
+
+
 def _time_homes(store, config, only_new, progress):
     from . import routing
     listings = store.listings()
+    saved = _saved_routes(store)
+    known = (current_routes(listings, config, saved).get("results") or []
+             if saved.get("preference_fingerprint") == routing._preference_fingerprint(config) else [])
+    known = share_trips(listings, known, duplicate_groups(listings), FAILED)
     kept, asked = [], listings
     if only_new and not (config.get("routing") or {}).get("listing_ids"):
-        saved = _saved_routes(store)
-        if saved.get("preference_fingerprint") == routing._preference_fingerprint(config):
-            kept = current_routes(listings, config, saved).get("results") or []
-        failed = {str(r["listing_id"]) for r in kept if r.get("unavailable_reason") == "routing_request_failed"}
-        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": kept})
+        failed = {str(r["listing_id"]) for r in known if r.get("unavailable_reason") == FAILED}
+        complete = {r["listing_id"] for r in routing.rank_listings(listings, config.get("people", []), {"results": known})
                     if not r["untimed_people"]} - failed
         asked = [row for row in listings if str(row["id"]) not in complete and row.get("lat") is not None]
         fits = {str(row["id"]): _worth_timing(row, config.get("search", {})) for row in asked}
@@ -292,22 +313,23 @@ def _time_homes(store, config, only_new, progress):
         asked = asked[:max(sum(fits.values()), MIN_TIMED - len(complete))]
         asked = asked[:int((config.get("routing") or {}).get("max_origins") or routing.DEFAULT_ROUTING["max_origins"])]
         again = {str(row["id"]) for row in asked}
-        kept = [r for r in kept if str(r["listing_id"]) not in again]
-        if kept and not asked:
-            payload = {**saved, "results": kept}
-        else:
-            payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
-            payload["results"] = kept + payload["results"]
-            if any(r.get("mode") == "transit" and r.get("available") and not r.get("on_foot") for r in kept):  # The timetable is fine.
-                payload["warnings"] = [w for w in payload.get("warnings") or [] if w != routing.NO_TIMETABLE]
-        payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
-        valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
-        payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
-                              "unavailable_roundtrips": len(payload["results"]) - valid,
-                              "origin_count": len({r["listing_id"] for r in payload["results"]})}
-        payload["status"] = "success" if valid == len(payload["results"]) else "partial"
+        kept = [r for r in known if str(r["listing_id"]) not in again]
+    if kept and not asked:
+        payload = {**saved, "results": kept}
     else:
-        payload = routing.compute_routes(listings, config, store.workspace / "routing", progress=progress)
+        payload = routing.compute_routes(asked, config, store.workspace / "routing", progress=progress)
+        # A request that failed says nothing, so it never replaces an answer for the same trip.
+        answers = {_trip(r): r for r in known if r.get("unavailable_reason") != FAILED}
+        payload["results"] = kept + [answers.get(_trip(r), r) if r.get("unavailable_reason") == FAILED else r for r in payload["results"]]
+        if any(r.get("mode") == "transit" and r.get("available") and not r.get("on_foot") for r in kept):  # The timetable is fine.
+            payload["warnings"] = [w for w in payload.get("warnings") or [] if w != routing.NO_TIMETABLE]
+    if only_new:
+        payload["request_fingerprint"] = routing.request_fingerprint(listings, config)
+    valid = sum(bool(r.get("roundtrip_valid")) for r in payload["results"])
+    payload["summary"] = {**payload.get("summary", {}), "result_count": len(payload["results"]), "available_roundtrips": valid,
+                          "unavailable_roundtrips": len(payload["results"]) - valid,
+                          "origin_count": len({r["listing_id"] for r in payload["results"]})}
+    payload["status"] = "success" if valid == len(payload["results"]) else "partial"
     timed = {str(r["listing_id"]) for r in payload["results"]}
     payload["origins"] = {key: value for key, value in _origins(listings).items() if key in timed}
     return payload
@@ -506,7 +528,7 @@ def doctor(workspace: Path) -> dict:
             "motis_local": "supported via routing.engine='motis' and routing.motis_url",
             "Rscript": bool(shutil.which("Rscript")),
             "java": _java_working(),
-            "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous works in any city out of the box.",
+            "note": "R/Java are optional (only for local R5 departure-window percentiles). Transitous needs no setup, but some cities have no bus or train times there.",
         },
         "core": "No Node, Java, R, paid API key, or LLM needed for demo, import, ranking, Transitous commutes, or export.",
         "search": None,
@@ -558,7 +580,7 @@ def doctor_text(report: dict) -> str:
     search = report["search"]
     if search:
         lines.append(f"Your search: {search['city'] or 'no city yet'}, {search['homes']} apartments saved, {search['passing']} fit every limit"
-                     + (f" and {search['to_check']} more might, if you check what the ad leaves out." if search["to_check"] else "."))
+                     + (f" and {search['to_check']} more might, if you check what the listing leaves out." if search["to_check"] else "."))
         lines.append(f"Kept in {report['workspace']}, on this computer only.")
         lines.append("Commutes for: " + (", ".join(search["people"]) or "nobody yet") + {
             "success": ", up to date.", "partial": ", timed with some gaps.", "stale": ", out of date.", "not_run": ", not timed yet.",
@@ -610,6 +632,70 @@ def find_command(args) -> int:
     return 0
 
 
+def _city_store(args) -> Store:
+    """The workspace for reading a whole city. A new one is set to that city with every filter open, so the app shows it all."""
+    store = Store(args.workspace.expanduser().resolve())
+    fresh = not (store.workspace / "config.json").exists()
+    city = "" if fresh else load_config(store.workspace).get("city") or ""
+    if city and city.strip().lower() != args.city.strip().lower():
+        raise ValueError(f'This search is for {city}. Keep the two apart: goldblum --workspace another-folder {args.command} "{args.city}"')
+    if fresh:
+        save_config(store.workspace, default_config(args.city))
+    if not city:
+        setup(store, args.city, {})
+    return store
+
+
+def city_command(args) -> int:
+    from .wholecity import city_limits, collect_city, snapshot
+    store = _city_store(args)
+    progress = collect_city(store, args.city)
+    homes, summary = snapshot(store.listings(ad_pages=False), args.city, city_limits(args.city, store.workspace))
+    summary["sites"] = {key: {k: v for k, v in entry.items() if k != "left"} | {"unread_pages": len(entry.get("left") or [])} for key, entry in progress.items()}
+    folder = args.out or store.workspace / "snapshot"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "listings.json").write_text(json.dumps(homes), encoding="utf-8")
+    (folder / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"{summary['unique']:,} different listings in {args.city}, from {summary['raw_rows']:,} ads. The facts are in {folder}\n"
+          "Run goldblum to open and filter them.")
+    return 0 if homes else 1
+
+
+def window_command(args) -> int:
+    from . import chrome
+    store = _city_store(args)
+    path = store.workspace / "window.json"
+    progress = {}
+    if args.resume and path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous.get("city") != args.city or previous.get("version") != 1:
+            raise SystemExit("This workspace has no compatible window checkpoint for that city.")
+        progress = previous["sites"]
+
+    def checkpoint(sites):
+        _write_private(path, {"version": 1, "city": args.city, "read_at": datetime.now(timezone.utc).isoformat(), "sites": sites})
+
+    folder = store.workspace / "window-pages"
+    if not args.resume and path.exists():
+        raise SystemExit("This workspace already has window results. Use --resume or choose a different workspace.")
+    if args.pages < 1:
+        raise SystemExit("--pages must be at least 1.")
+    print("Opening a separate Chrome window with none of your accounts in it. If a site asks whether you are human, answer it there.\n"
+          "Closing the window stops the search.", flush=True)
+    window = chrome.Window(store.workspace / "chrome", reuse=args.resume)
+    saved = []
+    try:
+        report = chrome.read_city(window, args.city, args.sites or list(chrome.SITES), args.pages, folder,
+                                 lambda rows: saved.append(store.import_rows(rows)["received"]), lambda text: print(text, flush=True),
+                                 progress=progress, checkpoint=checkpoint)
+    finally:
+        if not window.keep_open:
+            window.close()
+    checkpoint(report)
+    print(f"{sum(saved):,} listings saved in {store.workspace}")
+    return 0 if saved or any(entry["homes"] for entry in report.values()) else 1
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):  # Older Windows consoles cannot show every letter in an address.
@@ -617,7 +703,7 @@ def main(argv=None):
     if hasattr(sys.stdin, "reconfigure"):  # Roommates' picks arrive as UTF-8, whatever the console uses.
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(
-        description="Goldblum: find apartments in any city and compare multi-roommate commutes. Run it alone to open your search.",
+        description="Goldblum: find apartments in your city and compare multi-roommate commutes. Run it alone to open your search.",
         epilog='Start here: goldblum find "Austin, TX" --beds 3 --budget 1100 --work "Alex: 500 W 2nd St, 35 min, transit"',
     )
     parser.add_argument("--version", action="version", version=__version__)
@@ -648,6 +734,16 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="print the result as JSON and stop; progress goes to stderr")
     p.add_argument("--quiet", action="store_true", help="with --json, no progress lines")
     p.add_argument("--port", type=int, default=8765)
+    p = sub.add_parser("city", help="read every listing in a whole city, all sizes and rents, and save the facts to filter later",
+                       description="Read every listing in a city with no size or rent limit. It saves as it goes: run it again within a day to carry on.")
+    p.add_argument("city", help='for example "Chicago, IL"')
+    p.add_argument("--out", type=Path, help="folder for listings.json and summary.json (default: snapshot in the workspace)")
+    p = sub.add_parser("window", help="read sites that only answer a real browser, in a separate Chrome window you can see",
+                       description="Open the first result pages of Zillow, Apartments.com and others in a separate Chrome window, at a person's pace.")
+    p.add_argument("city", help='for example "Chicago, IL"')
+    p.add_argument("--pages", type=int, default=3, help="result pages to read on each site (default 3)")
+    p.add_argument("--resume", action="store_true", help="carry on from the last saved page in this workspace")
+    p.add_argument("--sites", nargs="+", choices=("redfin", "apartments", "rentcafe", "zillow", "zumper", "realtor"), help="only these sites")
     p = sub.add_parser("watch", help="keep checking the saved search and message you about new apartments and price drops",
                        description="Keep checking the saved search. The first check is silent; after that you hear only about new homes "
                                    "that pass every limit and price drops on homes that pass.")
@@ -664,7 +760,7 @@ def main(argv=None):
     p = sub.add_parser("start", help="open your search; create a private workspace if needed")
     p.add_argument("--city", default=None)
     p.add_argument("--port", type=int, default=8765)
-    p = sub.add_parser("setup", help="save search requirements, timezone/currency, and starter sources for any city")
+    p = sub.add_parser("setup", help="save search requirements, timezone/currency, and starter sources for a city")
     p.add_argument("--city", required=False, default="Chicago")
     p.add_argument("--timezone", default=None)
     p.add_argument("--currency", default=None)
@@ -756,6 +852,10 @@ def main(argv=None):
             return 0
         if args.command == "find":
             return find_command(args)
+        if args.command == "city":
+            return city_command(args)
+        if args.command == "window":
+            return window_command(args)
         if args.command == "watch":
             from .watch import test_message, watch
             workspace = args.workspace.expanduser().resolve()

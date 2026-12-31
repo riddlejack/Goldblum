@@ -7,8 +7,8 @@ import math
 from statistics import median
 from typing import Any, Iterable
 
-from .search import LISTING_FLAGS, approximate, assess, effective_monthly_cost, income_restricted, listing_flags, might_fit, move_in
-from .store import duplicate_groups
+from .search import LISTING_FLAGS, approximate, assess, averaged_monthly_cost, effective_monthly_cost, income_restricted, listing_flags, might_fit, move_in
+from .store import cheaper_than_elsewhere, duplicate_groups
 
 WEIGHT_KEYS = ("rent", "commute", "bathrooms", "space", "evidence")
 
@@ -287,10 +287,10 @@ def score_listing(
     reasons: list[str] = []
     warnings: list[str] = [LISTING_FLAGS[tag] for tag in listing_flags(listing)]
 
-    if listing.get("concession_months") and eff_cost is not None and listing.get("rent"):
+    if (averaged := averaged_monthly_cost(listing)) is not None:
         label = listing.get("concession_text") or f"{listing['concession_months']:g} mo free"
-        reasons.append(f"{label} lowers effective rent to {_fmt_money(cost_per_person, currency)}/person")
-    elif cost_per_person is not None and budget_pp is not None:
+        reasons.append(f"{label}: averages {_fmt_money(averaged / residents, currency)}/person over the lease")
+    if cost_per_person is not None and budget_pp is not None:
         diff = budget_pp - cost_per_person
         if diff >= 50:
             reasons.append(f"{_fmt_money(diff, currency)}/person under budget")
@@ -328,7 +328,7 @@ def score_listing(
     if live_status == "unavailable":
         warnings.append("Live recheck flagged listing unavailable")
 
-    unsaid = [f.replace("_", " ") for f in sieve["needs_check"] if f != "income_restricted"]  # That one has its own warning above.
+    unsaid = [f.replace("_", " ") for f in sieve["needs_check"] if f not in ("income_restricted", "short_stay", "per_bed")]  # Those have their own warnings above.
     if unsaid:
         pretty = ", ".join(unsaid[:4])
         warnings.append(f"Verify: {pretty}")
@@ -462,6 +462,7 @@ def _flag_prices(items: list[dict[str, Any]], rows: dict[str, dict[str, Any]], l
             continue
         kind = "studios" if beds == 0 else f"{beds:g}-bedroom homes"
         item["price_flag"] = {
+            "short": "Far cheaper than similar apartments. See it before you send money.",
             "typical_rent": round(usual),
             "share_of_typical": round(rent / usual, 2),
             "sample": others,
@@ -472,6 +473,28 @@ def _flag_prices(items: list[dict[str, Any]], rows: dict[str, dict[str, Any]], l
             ),
         }
         item["warnings"] = ["Check this price: far below similar homes", *item["warnings"]][:3]
+
+
+def _flag_cheaper_copies(items: list[dict[str, Any]], rows: dict[str, dict[str, Any]], sites: dict[str, str], currency: str) -> None:
+    """Note an ad that asks far less than another site does for the same address. It says more than a typical rent, so it replaces that note."""
+    by_id = {item["listing_id"]: item for item in items if not listing_flags(rows[item["listing_id"]])
+             and (rows[item["listing_id"]].get("pipeline") or {}).get("live_status") != "unavailable"}
+    found = cheaper_than_elsewhere([rows[ident] for ident in by_id], {rows[ident]["id"]: item["group_lead"] for ident, item in by_id.items()})
+    for ident, other_id in found.items():
+        row, other = rows[str(ident)], rows[str(other_id)]
+        rent, elsewhere = _asking_rent(row), _asking_rent(other)
+        site = sites.get(other.get("source")) or other.get("source") or "another site"
+        unit = "unit" if row.get("unit") and other.get("unit") else "address"
+        by_id[str(ident)]["price_flag"] = {
+            "elsewhere": {"listing_id": str(other_id), "source": other.get("source"), "url": other.get("url"), "rent": elsewhere},
+            "short": f"Check this: {_fmt_money(rent, currency)} here, {_fmt_money(elsewhere, currency)} on {site}",
+            "note": (
+                f"Check this price: this listing asks {_fmt_money(rent, currency)}, and {site} has the same {unit} at {_fmt_money(elsewhere, currency)}. "
+                f"It could be an old price, one room{'' if unit == 'unit' else ', a different apartment'} or a scam. See it in person before you send money or documents."
+            ),
+        }
+        by_id[str(ident)]["warnings"] = [f"Check this price: {_fmt_money(elsewhere, currency)} on {site}",
+                                         *(w for w in by_id[str(ident)]["warnings"] if not w.startswith("Check this price"))][:3]
 
 
 def _find_beaten(
@@ -638,6 +661,8 @@ def score_all(
     # An income-limited rent is neither a fair comparison nor an option for everybody.
     open_leads = [item for item in scored if item["group_lead"] == item["listing_id"] and not item["held"]]
     _flag_prices([item for item in scored if not item["held"]], rows, open_leads, currency)
+    sites = {source["id"]: source.get("name") for source in config.get("sources") or [] if source.get("id")}
+    _flag_cheaper_copies([item for item in scored if not item["held"]], rows, sites, currency)
     for item in scored:  # A rent that needs checking is not yet a home to chase, unless the person has said so.
         if item["price_flag"] and item["suggested_tier"] in ("contact_now", "strong_next"):
             if ((rows[item["listing_id"]].get("pipeline") or {}).get("tier") or "auto") == "auto":
@@ -652,6 +677,8 @@ def score_all(
             # Homes that fit, then those that might, then those with no commute time yet, then those over a limit.
             # A tier you set yourself wins.
             0 if item["passes"] or item["listing_id"] in chosen else 1 if might_fit(item) else 2 if item["eligible"] else 3,
+            # A building that names no price comes after the homes that do.
+            item["listing_id"] not in chosen and might_fit(item) and item["cost_per_person"] is None,
             # An ad that gives only an area has an approximate commute, so it never outranks one with an address.
             bool(item["approximate"]) and item["listing_id"] not in chosen,
             tier_order.get(item["tier"], 2),

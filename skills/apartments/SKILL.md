@@ -30,6 +30,8 @@ If `uv` is missing, say that Goldblum needs one small free tool to run, and offe
 4. **Tell them what it will read.** Name the `sites` it printed and say: "Some rental sites, Craigslist and Rightmove among them, don't allow automated reading in their terms and could block you for it. That's your call. You can switch any site off under Brief & sources." Say it once.
 5. **Open it.** Run `goldblum start` in the background and give them the address it prints; it opens their browser too when it can. The form is filled in. They check it and press Find apartments, which takes 3 to 5 minutes. If they'd rather you did it, run `goldblum find --json` and tell them how many apartments fit (`counts.passing`) and how many more might (`counts.to_check`: the ad leaves something out, or has an income limit or a waiting list). Those are the numbers the page shows too.
 
+   Zillow, Realtor.com, Redfin and RentCafe answer only a real browser. The page offers to read them in the person's own Chrome and shows three steps. Mention it, with the risk the page gives: those sites could block the browser they use every day. They add the extension and answer any "are you human" check themselves; don't do either for them.
+
 Leave `goldblum start` running while they look around. Everything in the page saves itself.
 
 ## Later on

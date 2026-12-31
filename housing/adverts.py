@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 
 ROOM_TAG = "Room in a shared home"
+SHORT_STAY_TAG = "Furnished short stay"
+BY_BED_TAG = "Price may be per bed"
+INCOME_TAG = "Income-restricted"
 
 # No home rents for less than this a month in any currency we search. Sites use 0 or 1 for "ask us".
 LOWEST_RENT = 100
@@ -49,6 +52,7 @@ _ROOM_AD = re.compile(
     rf"\brooms?\s+(?:for|to|4)\s+(?:rent|lease|let)\b|\brooms?\s+(?:is\s+|are\s+|now\s+)?(?:available|avail|open(?:ing)?)\b"
     rf"|\b(?:private|furnished|unfurnished|furn|cozy|sunny|single|upstairs|downstairs|affordable)\s+(?:private\s+)?rooms?\b"
     rf"|\bprivate\s+bedrooms?\s+(?:for|in|available|w/|with\s+(?:shared|private))|\bindividual\s+(?:private\s+)?bedroom\b"
+    rf"|^unit private(?: at\b|$)"  # How Apartments.com names a private bedroom in a building let by the bed.
     rf"|^(?:\$\s?\d+\s+)?(?:a\s+)?bedroom\s+(?:is\s+)?(?:available|open|in|for)\b"
     rf"|\b(?:a|my|our|spare|extra|furnished|unfurnished)\s+bedroom\s+(?:is\s+)?(?:available|for\s+rent)\b"
     rf"|\b(?:master|primary)\s+bedroom\s+(?:(?:and|&|\+)\s+bath(?:room)?\s+)?(?:is\s+)?(?:available|for\s+rent)\b"
@@ -102,6 +106,21 @@ def room_price(row: dict) -> float | None:
     return float(found.group(1).replace(",", "")) if found and found.group(1) else None
 
 
+# Blueground, which lets furnished homes by the month, numbers them like "#CHI-1234" and advertises the price of one length of stay.
+_SHORT_STAY = re.compile(r"\bblueground\b|#\s?[A-Z]{3}-\d{2,}\b|(?<!no )\bshort[- ](?:term|stay)\s+(?:furnished\s+)?(?:rental|sublet|stay|let)\b|\bcorporate\s+(?:housing|rental)\b", re.I)
+# Chicago's Affordable Requirements Ordinance: managers put it in the number of the homes it covers, as in "609-ARO".
+_ARO = re.compile(r"\bARO\b")
+
+
+def mark_terms(row: dict) -> None:
+    """Tag a home whose advertised price only holds for a short stay, or only for renters under an income limit."""
+    words, tags = " ".join(str(row.get(key) or "") for key in ("title", "address", "unit")), row.get("amenities") or []
+    if SHORT_STAY_TAG not in tags and _SHORT_STAY.search(words):
+        tag(row, SHORT_STAY_TAG, "The ad is for a furnished short stay")
+    if INCOME_TAG not in tags and _ARO.search(words):
+        tag(row, INCOME_TAG, "The unit number says ARO, Chicago's income-limited homes")
+
+
 def same_pin(a: dict, b: dict) -> bool:
     """Exactly one spot on the map, give or take a metre of rounding."""
     return a.get("lat") is not None and b.get("lat") is not None and abs(a["lat"] - b["lat"]) < 2e-5 and abs(a["lon"] - b["lon"]) < 2e-5
@@ -135,6 +154,7 @@ def tidy(rows: list[dict]) -> list[dict]:
         if row.get("synthetic"):
             continue
         unknown_rents(row)
+        mark_terms(row)
         if not row.get("parser_version") or row["parser_version"].startswith("json"):
             continue
         noted = _SAVED_ROOM_NOTE.search(row.get("notes") or "")
@@ -156,4 +176,4 @@ def tidy(rows: list[dict]) -> list[dict]:
     return rows
 
 
-__all__ = ["LOWEST_RENT", "ROOM_TAG", "is_room_ad", "join_notes", "mark_room_ad", "near_rent", "room_price", "same_pin", "tag", "tidy", "unknown_rents"]
+__all__ = ["BY_BED_TAG", "INCOME_TAG", "LOWEST_RENT", "ROOM_TAG", "SHORT_STAY_TAG", "is_room_ad", "join_notes", "mark_room_ad", "mark_terms", "near_rent", "room_price", "same_pin", "tag", "tidy", "unknown_rents"]

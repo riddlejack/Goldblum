@@ -74,7 +74,7 @@ def parse_available_date(raw, reference: date | None = None) -> date | None:
 
 
 def effective_monthly_cost(row: dict) -> float | None:
-    """Compute effective monthly housing cost including fees and amortized free-month concessions."""
+    """What leaves the bank each month: rent and monthly fees. Free months never lower it, so a limit holds in every month you pay."""
     base = row.get("total_monthly_cost")
     if base is None:
         rent = row.get("rent")
@@ -84,12 +84,17 @@ def effective_monthly_cost(row: dict) -> float | None:
         base = float(rent) + (float(fees) if isinstance(fees, (int, float)) and not isinstance(fees, bool) else 0.0)
     else:
         base = float(base)
-    concession = row.get("concession_months")
-    if isinstance(concession, (int, float)) and not isinstance(concession, bool) and concession > 0:
-        lease = row.get("lease_months")
-        term = float(lease) if isinstance(lease, (int, float)) and not isinstance(lease, bool) and lease > concession else 12.0
-        base = base * (term - float(concession)) / term
     return round(base, 2)
+
+
+def averaged_monthly_cost(row: dict) -> float | None:
+    """The monthly cost spread over the lease after free months, for information only. None when no month is free."""
+    cost, free = effective_monthly_cost(row), row.get("concession_months")
+    if cost is None or not isinstance(free, (int, float)) or isinstance(free, bool) or free <= 0:
+        return None
+    lease = row.get("lease_months")
+    term = float(lease) if isinstance(lease, (int, float)) and not isinstance(lease, bool) and lease > free else 12.0
+    return round(cost * (term - float(free)) / term, 2) if free < term else None
 
 
 # Tags collectors put in a listing's amenities when the advertised price is not open to everybody.
@@ -97,6 +102,8 @@ LISTING_FLAGS = {
     "Income-restricted": "Income limits: only for renters who qualify",
     "Waiting list": "Waiting list, not open now",
     "Room in a shared home": "One room, not the whole home",
+    "Furnished short stay": "Furnished short stay: ask how long, and what a longer lease costs",
+    "Price may be per bed": "This may be the price of one bed: smaller apartments in the building cost far more",
 }
 INCOME_RESTRICTED = ("include", "flag", "exclude")
 
@@ -132,9 +139,9 @@ LOOSE_PIN = 20
 
 # Why a commute is only roughly right, and what to do about it.
 APPROXIMATE = {
-    "unopened": "The search results don’t show a street address, so commutes are approximate. The ad may give one.",
-    "no_address": "The ad gives no street address, so commutes are approximate. Ask for it.",
-    "loose_pin": "The ad’s map pin is only near its address, so commutes are approximate.",
+    "unopened": "The search results don’t show a street address, so commutes are approximate. The listing may give one.",
+    "no_address": "The listing gives no street address, so commutes are approximate. Ask for it.",
+    "loose_pin": "The listing’s map pin is only near its address, so commutes are approximate.",
 }
 
 
@@ -224,6 +231,10 @@ def assess(row, search, commute_rank: dict | None = None):
         excluded.append("income_restricted")
     elif search.get("income_restricted") != "include" and income_restricted(row):
         unknown.append("income_restricted")  # Whether this household qualifies, or the list is open, is still to be asked.
+    if "Furnished short stay" in listing_flags(row):
+        unknown.append("short_stay")  # Its price is for one length of stay, so it can't be held against a limit for a year.
+    if "Price may be per bed" in listing_flags(row):
+        unknown.append("per_bed")
     if commute_rank is not None:
         # One trip known to be too long, or not to exist, rules a home out even while another person's is unknown.
         if commute_rank.get("over_cap_count", 0) > 0 or commute_rank.get("no_trip_people"):

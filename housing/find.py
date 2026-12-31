@@ -25,7 +25,7 @@ STAGES = (
     ("collect", "Collecting apartments"),
     ("locate", "Placing them on the map"),
     ("commute", "Timing commutes"),
-    ("ads", "Opening Craigslist ads"),
+    ("ads", "Opening Craigslist listings"),
     ("rank", "Ranking"),
 )
 MODE_WORDS = {
@@ -225,12 +225,14 @@ class UnsurePlace(ValueError):
 
 
 def _chosen(place: str, config: dict) -> dict | None:
-    """A place the person was asked about and picked, now or in an earlier search."""
+    """A place the person picked from a list, or one already found for this city, so searching again never moves a workplace and times every trip afresh."""
     offered = [spot for person in config.get("not_placed") or [] for spot in person.get("maybe") or []]
-    kept = [{"matched": d.get("matched_address"), "lat": d["lat"], "lon": d["lon"]} for p in config.get("people") or [] for d in p.get("destinations") or []
-            if d.get("matched_address") == d.get("name")]
-    spot = next((spot for spot in offered + kept if str(spot["matched"]).casefold() == place.casefold()), None)
-    return spot and {"lat": spot["lat"], "lon": spot["lon"], "matched": spot["matched"], "provider": "your choice"}
+    center = config.get("center")
+    kept = [{"matched": d.get("matched_address"), "name": d.get("name"), "lat": d["lat"], "lon": d["lon"]} for p in config.get("people") or []
+            for d in p.get("destinations") or [] if d.get("lat") is not None and d.get("lon") is not None]
+    kept = [spot for spot in kept if spot["matched"] == spot["name"] or center and cli._km_apart(center, (spot["lat"], spot["lon"])) <= MAX_KM_FROM_CITY]
+    spot = next((spot for spot in offered + kept if place.casefold() in (str(spot["matched"]).casefold(), str(spot.get("name")).casefold())), None)
+    return spot and {"lat": spot["lat"], "lon": spot["lon"], "matched": spot["matched"] or place, "provider": "your choice"}
 
 
 def locate(place: str, store, config: dict) -> dict:
@@ -521,7 +523,7 @@ def home_rows(value: dict) -> list[dict]:
             "commutes": [
                 {"name": names.get(p["person_id"], p["person_id"]), "minutes": shown_minutes(p["worst_leg_minutes"], p.get("max_minutes")) if p.get("worst_leg_minutes") is not None else None,
                  "mode": p.get("best_mode"), "cap": p.get("max_minutes"), "over": bool(p.get("over_cap")),
-                 "status": p.get("status")}
+                 "status": p.get("status"), "rough": bool(p.get("rough"))}
                 for p in timed.get("people", [])
             ] or [{"name": name, "minutes": None, "mode": None, "cap": None, "over": False, "status": "unknown"} for name in names.values()],
             "over_limits": over, "unknown": unknown, "flags": listing_flags(listing), "income_restricted": income_restricted(listing),
@@ -546,7 +548,7 @@ def not_timed_yet(count: int) -> str:
 
 
 def might_fit_too(count: int) -> str:
-    return f"{count:,} more might, but the ad leaves something out"
+    return f"{count:,} more might, but the listing leaves something out"
 
 
 def repost_key(home: dict) -> str | None:
@@ -561,8 +563,11 @@ def _plural(count: int, word: str, many: str | None = None) -> str:
     return f"{count:,} {word if count == 1 else many or word + 's'}"
 
 
-def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP) -> dict:
-    """Collect, locate and time homes for the saved search. Every stage may fail without losing the others."""
+def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP, reading=None) -> dict:
+    """Collect, locate and time homes for the saved search. Every stage may fail without losing the others.
+
+    ``reading`` is the Goldblum page reading more sites in the person's own Chrome meanwhile; it is waited for before anything is timed.
+    """
     outcome = {"problems": [], "sources_ok": set()}
     config = load_config(store.workspace)
     routing = config.setdefault("routing", {"engine": "transitous"})
@@ -587,8 +592,14 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
                 progress("collect", "running", f"{name}: {_plural(summary['homes'], 'apartment')}")
 
         cli.collect(store, progress=heard)
-        if not enabled:
+        if not enabled and config.get("sources") and not reading:
+            problem("collect", "Every source is turned off. Turn some on under Brief & sources.")
+        elif not enabled and not reading:
             problem("collect", f"There is no ready-made source for {config['city']} yet. Add a local property manager or a listings page in the app under Brief & sources.")
+        if reading:
+            progress("collect", "running", "Waiting for the sites open in your Chrome ...")
+            if not reading.wait():
+                problem("collect", "The Goldblum page was closed before it had read every site in your Chrome. Search again to read the rest.")
         progress("collect", "done", f"{_plural(len(store.listings()), 'apartment')} saved in total")
     except (ValueError, OSError, RuntimeError) as exc:
         problem("collect", f"Collecting stopped: {exc}")
@@ -609,7 +620,7 @@ def gather(store, progress: Progress = _quiet, geocode_limit: int = GEOCODE_CAP)
     else:
         progress("locate", "done", "Every apartment with a street address already has a location" if listings else "Nothing to place")
     if len(unplaced) > len(missing):
-        progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'ad')} without a street address, so no commute for those")
+        progress("locate", "note", f"{_plural(len(unplaced) - len(missing), 'listing')} without a street address, so no commute for those")
 
     located = sum(r.get("lat") is not None for r in store.listings())
     people = config.get("people", [])
@@ -650,27 +661,27 @@ def read_ads(store, progress: Progress, problem) -> None:
     sites = {s["id"] for s in config.get("sources", []) if s.get("enabled") and s.get("adapter") == "craigslist"}
     unread = {row["id"] for row in store.listings() if not row.get("ad_opened") and row.get("source") in sites and row.get("url")}
     if not unread:
-        progress("ads", "skipped", "No new Craigslist ads to read")
+        progress("ads", "skipped", "No new Craigslist listings to read")
         return
     rows = [r for r in home_rows(cli.state(store)) if r["id"] in unread and (r["passes"] or r["to_check"]) and not r["copy_of"] and not r["ruled_out"]]
     if not rows:
-        progress("ads", "skipped", "No new Craigslist ads that fit")
+        progress("ads", "skipped", "No new Craigslist listings that fit")
         return
     try:
         result = open_ads(store, rows, lambda done, total: progress("ads", "running", f"{done} of {total} read, a few seconds apart ..."))
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
-        problem("ads", f"Craigslist ads could not be read: {exc}")
+        problem("ads", f"Craigslist listings could not be read: {exc}")
         return
-    done = f"{result['opened']} of {_plural(len(rows), 'ad')} read for their photo and address"
+    done = f"{result['opened']} of {_plural(len(rows), 'listing')} read for their photo and address"
     if result["gone"]:
         done += f"; {result['gone']} no longer up"
     if result["refused"] or result["failed"]:
-        why = f"Craigslist refused ({result['refused']}), so Goldblum stopped" if result["refused"] else f"{_plural(result['failed'], 'ad')} did not open"
-        problem("ads", f"{why}. The ads not read show no photo or address.")
+        why = f"Craigslist refused ({result['refused']}), so Goldblum stopped" if result["refused"] else f"{_plural(result['failed'], 'listing')} did not open"
+        problem("ads", f"{why}. The ones not read show no photo or address.")
     progress("ads", "done", done)
 
 
-def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False) -> dict:
+def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, prepare: bool = False, reading=None) -> dict:
     """Run the whole pipeline. ``ask`` may hold city, beds, baths, sqft, budget, max_rent, people, move_in,
     pets, parking, timezone, currency and work (a list of text like "Alex: 500 W 2nd St, 35 min, transit").
     ``prepare`` stops once the search is saved, before any rental site is read, so the app opens on its filled-in form."""
@@ -771,7 +782,7 @@ def run_find(store, ask: dict | None = None, progress: Progress = _quiet, *, pre
         progress("workplaces", "skipped", "None given")
 
     before = {row["id"] for row in store.listings()}
-    outcome = gather(store, progress)
+    outcome = gather(store, progress, **({"reading": reading} if reading else {}))
     problems += outcome["problems"]
     progress("rank", "running", "Ranking ...")
     value = cli.state(store)
@@ -837,7 +848,7 @@ def table(result: dict) -> str:
     shown, checking, untimed = (sum(bool(r[key]) for r in rows) for key in ("passes", "to_check", "untimed"))
     lines = [f"Top {shown} of {_plural(result['counts']['passing'], 'home')} that fit every limit"
              + (f", then {checking} that might" if checking else "") + (f", then {untimed} with no commute time yet" if untimed else "") if shown
-             else f"No home is known to fit every limit. {_plural(result['counts']['to_check'], 'home')} might, once you check what the ad leaves out:" if checking
+             else f"No home is known to fit every limit. {_plural(result['counts']['to_check'], 'home')} might, once you check what the listing leaves out:" if checking
              else "No home is known to fit every limit. These come closest:" if result["counts"]["untimed"]
              else "No home fits every limit. These come closest:", ""]
     head = f"{'#':>2}  {'score':>5}  {'each' if several else 'rent':>7}  {'bd/ba':<7}" + "".join(f"  {_clip(n, w):>{w}}" for n, w in zip(names, widths)) + "  home"
@@ -859,7 +870,7 @@ def table(result: dict) -> str:
         remarks = [LISTING_FLAGS[flag] for flag in row["flags"]]
         if row["over_limits"]:
             remarks.append("over your limit on " + ", ".join(x.replace("_", " ") for x in row["over_limits"]))
-        silent = [x.replace("_", " ") for x in row["unknown"] if x not in ("commute", "income_restricted")]
+        silent = [x.replace("_", " ") for x in row["unknown"] if x not in ("commute", "income_restricted", "short_stay", "per_bed")]
         if silent:
             remarks.append("not stated: " + ", ".join(silent))
         if row["approximate"] and any(c["minutes"] is not None for c in row["commutes"]):

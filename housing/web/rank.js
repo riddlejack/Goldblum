@@ -160,6 +160,8 @@
     }
     if (search.income_restricted === "exclude" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) excluded.push("income_restricted");
     else if (search.income_restricted !== "include" && (listing.amenities || []).some((tag) => LIMITED.includes(tag))) needs.push("income_restricted");
+    if ((listing.amenities || []).includes("Furnished short stay")) needs.push("short_stay");
+    if ((listing.amenities || []).includes("Price may be per bed")) needs.push("per_bed");
     if (ranking) {
       // A trip too long, or none at all, rules a home out even while another person's is unknown.
       if (ranking.over_cap_count > 0 || (ranking.no_trip_people || []).length) excluded.push("commute");
@@ -268,10 +270,12 @@
     const chosen = (x) => ((x.listing.pipeline || {}).tier || "auto") !== "auto";
     const group = (x) => (x.passes || chosen(x) ? 0 : mightFit(x) ? 1 : x.eligible ? 2 : 3);
     const vague = (x) => Number(Boolean(x.approximate) && !chosen(x)); // an approximate commute never outranks one from an address
+    const priceless = (x) => Number(group(x) === 1 && x.cost_per_person === null); // a building that names no price comes after the homes that do
     out.sort((a, b) =>
       Number(a.tier === "ruled_out") - Number(b.tier === "ruled_out")
       || Number(a.held) - Number(b.held)
       || group(a) - group(b)
+      || priceless(a) - priceless(b)
       || vague(a) - vague(b)
       || (TIERS[a.tier] ?? 2) - (TIERS[b.tier] ?? 2)
       || Number(b.eligible) - Number(a.eligible)

@@ -173,3 +173,66 @@ test("a shared link brings back the same page, and a broken one does no harm", (
   assert.equal(L.fromFragment("#map"), null);
   assert.deepEqual(L.fromFragment("#p=~~999,999~-5~rocket&beds=99").people[0], { name: "", place: "", cap: 10, mode: "transit" });
 });
+
+/* ------------------------------------------------------------ relay/worker.js: the public map's daily limit */
+
+const { default: relay, counter, question, savedName } = await import("../relay/worker.js");
+
+function relayWorld(limit) {
+  const kept = new Map();
+  const stored = new Map();
+  const Count = counter(class { constructor() { this.ctx = { storage: { get: async (k) => stored.get(k), put: async (k, v) => stored.set(k, v) } }; } });
+  const one = new Count();
+  const waiting = [];
+  return {
+    one, waiting,
+    env: {
+      ORIGINS: "https://riddlejack.github.io http://localhost:8000", DAILY_LIMIT: String(limit),
+      SAVED: { get: async (k) => kept.get(k) || null, put: async (k, v) => { kept.set(k, v); } },
+      COUNT: { idFromName: (n) => n, get: () => one },
+    },
+    ask: async function ask(place, origin = "https://riddlejack.github.io") {
+      const time = new Date(Date.now() + 3 * 864e5).toISOString().slice(0, 11) + "15:00:00Z";
+      const response = await relay.fetch(new Request(R.oneToAllUrl("https://relay.example", place, time, 75), { headers: { Origin: origin } }), this.env, { waitUntil: (p) => waiting.push(p) });
+      await Promise.all(waiting);
+      return response;
+    },
+  };
+}
+
+test("the public map stops asking Transitous at its daily limit, and repeats cost nothing", async (t) => {
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url) => { asked.push(String(url)); return new Response('{"all":[]}'); });
+  const world = relayWorld(3);
+  const at = (n) => ({ lat: 41 + n / 4, lon: -87.63 });
+  for (const n of [0, 0, 1, 2, 1]) assert.equal((await world.ask(at(n))).status, 200);
+  assert.equal(asked.length, 3);
+  const refused = await world.ask(at(3));
+  assert.deepEqual([refused.status, await refused.json()], [429, { error: "daily-limit" }]);
+  assert.equal(refused.headers.get("Access-Control-Allow-Origin"), "https://riddlejack.github.io");
+  assert.equal((await world.ask(at(2))).status, 200); // Saved places still answer.
+  assert.equal(asked.length, 3);
+  assert.equal((await world.ask(at(4), "https://elsewhere.example")).status, 403);
+});
+
+test("the limit covers any 24 hours, across midnight too", async () => {
+  const { one } = relayWorld(0);
+  const evening = Date.parse("2026-12-28T23:30:00Z");
+  for (let n = 0; n < 5; n += 1) assert.equal(await one.take(5, evening), true);
+  assert.equal(await one.take(5, evening + 3600e3), false);
+  assert.equal(await one.take(5, evening + 23 * 3600e3), false);
+  assert.equal(await one.take(5, evening + 25 * 3600e3), true);
+});
+
+test("the relay passes on only the map's own question", () => {
+  const now = Date.parse("2026-12-28T12:00:00Z");
+  const ask = (path) => question(new URL(path, "https://relay.example"), now);
+  const good = ask("/api/v1/one-to-all?one=41.87891234,-87.6359&time=2027-01-05T15:00:00Z&maxTravelTime=999&extra=1");
+  assert.equal(good, null); // more digits than the page ever sends
+  const asked = new URLSearchParams(ask("/api/v1/one-to-all?one=41.8789,-87.6359&time=2027-01-05T15:00:00Z&maxTravelTime=999&extra=1"));
+  assert.equal(asked.get("maxTravelTime"), "75");
+  assert.equal(asked.has("extra"), false);
+  for (const bad of ["/api/v1/plan?one=41.8,-87.6&time=2027-01-05T15:00:00Z", "/api/v1/one-to-all?one=41.8&time=2027-01-05T15:00:00Z",
+    "/api/v1/one-to-all?one=99,-87.6&time=2027-01-05T15:00:00Z", "/api/v1/one-to-all?one=41.8,-87.6&time=2030-01-05T15:00:00Z", "/api/v1/one-to-all?one=41.8,-87.6"]) assert.equal(ask(bad), null, bad);
+  assert.equal(savedName(asked.toString()), "stops:41.8789,-87.6359:15:00");
+});

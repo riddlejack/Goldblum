@@ -1,18 +1,20 @@
 # Goldblum
 
-**Find an apartment that works for everyone's commute.**
+**The rental sites in your city, in one list you can actually filter.**
 
-[![Goldblum's app. One roommate's commute limit is dragged from 50 minutes down to 40 and up to 60, and the list goes from 11 apartments to 6 to 15.](docs/assets/app.gif)](https://riddlejack.github.io/Goldblum/demo/)
+[![52 Chicago apartments that fit three people's limits: photos and prices on the left, all of them on a map on the right, and filters for rent, bedrooms, bathrooms and commute across the top.](docs/assets/chicago.png)](https://riddlejack.github.io/Goldblum/demo/)
 
-Rental sites sort by one address. I had three roommates and we had three different commutes, so I built this. It reads the rental sites for you, times the door-to-door trip for each person, and shows the apartments that fit everyone's commute, rent and size.
+The apartment we signed was on page 13 of Redfin's recommended sort.
 
-The apartment we signed was on page 13 of Redfin's recommended sort. I live there now.
+Looking for an apartment means searching eight sites, seeing the same places over and over, and still missing the one a small landlord only put on their own page. Goldblum reads the sites for you, merges the repeats, and shows you one list. Then you filter by what matters: rent, beds, baths, move-in date, or how long everyone's commute is.
 
-**[Try it in your browser](https://riddlejack.github.io/Goldblum/demo/)** with made-up Chicago apartments. Free, open source, no account. It runs on your computer.
+**On December 28, 2026 it found about 28,000 different listings in Chicago.** [Browse that day's list](https://riddlejack.github.io/Goldblum/demo/), with nothing to install. It has facts and links; the photos above appear when you run your own search.
+
+Free, open source, no account. It runs on your own computer, Mac, Windows or Linux.
 
 *Life, uh, finds a lease.*
 
-## Search your own city
+## Search your city
 
 **With Claude Code** (2.1.275 or later):
 
@@ -20,35 +22,37 @@ The apartment we signed was on page 13 of Redfin's recommended sort. I live ther
 /plugin install goldblum --marketplace riddlejack/Goldblum
 ```
 
-Then say "find us an apartment". Claude asks who's moving in and where everyone works, fills in the form and opens it in your browser. Press **Find apartments**.
+Then say "find me an apartment".
 
 **Without it**, install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 
 ```sh
 uv tool install git+https://github.com/riddlejack/Goldblum
 
-goldblum find "Austin, TX" --beds 3 --baths 2 --budget 1100 \
-  --work "Alex: Texas State Capitol, 40 min, transit" \
-  --work "Sam: University of Texas at Austin, 25 min, bike" \
-  --work "Jo: Austin Central Library, 45 min, transit"
+goldblum find "Austin, TX" --beds 3 --budget 1100
 ```
 
-Some rental sites forbid automated reading, so [read this first](#before-you-use-it). `--budget` is per person. Prefer a form? Run `goldblum` on its own.
+Apartments appear as each site answers. That Austin search took about 4 minutes.
 
-**That exact search, run on December 27, 2026 from a fresh install, took 4 minutes 11 seconds. It went through 648 apartments and found 10 that fit every limit.** Another 12 might fit, because the ad left something out or had an income limit or a waiting list, and 57 had no commute time.
+**Zillow, Realtor.com, Redfin and RentCafe** answer only a real browser. Press **Read them in my Chrome** on the search form and Goldblum sets up a small extension that turns their pages for you. If a site asks whether you're human, you answer, and the search carries on.
+
+Some rental sites forbid automated reading, so [read this first](#before-you-use-it).
 
 ## What you get
 
-- **Everyone's commute, both ways.** Each person has their own workplace, limit and way of getting there: transit, bike, walk or drive. You see a typical trip and a bad day.
-- **What it really costs.** Rent after free months and monthly fees, for the whole place and for each of you.
-- **Fewer bad leads.** The same apartment on several sites is one row. Single rooms posing as apartments are marked, and so are rents low enough to be a scam.
-- **Close calls.** Places up to 10% over a limit are kept to one side, so $50 more for a much shorter trip doesn't disappear.
-- **Your roommates get a say.** Send them one page. They tap the ones they like, with nothing to install. Ask Claude to "make a link for my roommates", or run `goldblum share`.
-- **It keeps looking.** `goldblum watch` runs in a terminal and messages you on Discord, Slack, Telegram or ntfy when a new place fits or a price drops.
+- **One list.** The same apartment on four sites is one card, with a link to each.
+- **The small landlords too.** Goldblum found apartments on 139 Chicago property managers' own sites. 850 of the listings were nowhere else.
+- **Everyone's commute.** Give each roommate a workplace and a limit, and see only the places that work for all of you.
+- **Fewer bad leads.** It marks single rooms, short stays, and prices far below what another site asks for the same address.
+- **Honest gaps.** If a listing leaves out the bathrooms, it's kept under "might fit", with what to check.
+- **It keeps looking.** `goldblum watch` messages you on Discord, Slack, Telegram or ntfy when a new place fits or a price drops.
+- **Roommates get a say.** Send them one page. They tap the ones they like.
 
-![The page roommates open: saved apartments with rent, minutes for each person and a Like button.](docs/assets/roommates.png)
+<img src="docs/assets/one-home.png" width="430" alt="One Chicago apartment found on four sites: twelve photos, the rent split three ways, and a link to each listing.">
 
-*The pictures show made-up apartments with stock photos ([credits](site/demo/photos/CREDITS.txt)).*
+## Does it really find everything?
+
+No, but close. I picked 50 Chicago listings at random from Craigslist, Redfin, Domu, Apartments.com and managers' own sites, before looking at what Goldblum had found. **It had 46 of them.** With a sample that small, the true share could be anywhere from 81% to 97%, and the test had none from Zillow, Realtor.com, Zumper or RentCafe. [How I tested it, and what the 28,000 counts](docs/how-complete.md).
 
 ## Not sure which neighborhoods?
 
@@ -58,20 +62,11 @@ Start with the **[commute map](https://riddlejack.github.io/Goldblum/)**. Put in
 
 ## Does it work in my city?
 
-Any US city should work. Elsewhere you may only get Craigslist, plus whatever you add. These are real first runs from December 22, 2026, with nothing set up beyond the city and the search. Counts are listings before duplicates are merged.
+Chicago is the only one I've measured in full. New York, San Francisco and Los Angeles are next.
 
-| City | 3-bed search | 1-bed search | Where from |
-|---|---:|---:|---|
-| Austin | 708 | 1,291 | Craigslist, Apartment List, Rentable, AffordableHousing.com |
-| New York | 667 | 749 | same |
-| Seattle | 601 | 1,117 | same |
-| Columbus, OH | 585 | 1,064 | same |
-| Chicago | 522 | 695 | same, plus local property managers |
-| Toronto | 328 | 356 | Craigslist, Kijiji |
-| London | 227 | 223 | Rightmove, Craigslist |
-| Bloomington, IN | 189 | 184 | same as Austin |
+**Listings:** US cities have the most sites: Craigslist, Apartment List, Rentable, Zumper and AffordableHousing.com, plus the ones read in your Chrome. On December 22, 2026, a first search with nothing set up found listings in all eight cities I tried: Austin, New York, Seattle, Columbus, Chicago, Toronto, London and Bloomington, Indiana. Toronto and London have fewer sites. If yours comes back thin, [add its property managers](#add-your-city).
 
-If your city comes back thin, [add its property managers](#add-your-city). Zillow, Redfin and Apartments.com are read through your own browser: [how, and every other source](docs/collection.md).
+**Bus and train times:** not everywhere. Columbus, Ohio had none when I checked on December 27, and some other large US cities are missing too. Goldblum checks before it searches, tells you, and offers bike, walk or drive instead.
 
 ## Add your city
 
@@ -87,23 +82,17 @@ Once it's merged, everyone who searches your city gets those apartments too.
 ## Before you use it
 
 - **Some rental sites forbid automated reading** and could block you for it. Craigslist and Rightmove are two, and both are on by default. Switch any site off under **Brief & sources**.
-- **Commutes are timetable estimates.** Driving times ignore traffic. Check your finalists in the app you normally use.
+- **The Chrome extension reads in the browser you use every day,** so a site that objects could block that browser. It's off until you add it. It can open only those sites' search pages and Goldblum itself, and it never answers a check for you. If a site refuses, Goldblum leaves it alone.
+- **Commutes are timetable estimates.** On 20 fresh test points in Chicago they were off by 1.3 minutes on average and 6.5 at worst. Driving times ignore traffic.
 - **Nothing goes to me.** Your search stays on your computer. [What gets sent where](docs/guide.md#privacy-and-scraping).
-
-## How the commute math works
-
-Timing 300 apartments for three people, one trip at a time, takes 1,800 requests. Goldblum asks from each workplace instead, about 100 apartments at once, and needs 96.
-
-On 20 fresh test points in Chicago, typical times were off by 1.3 minutes on average and 6.5 at worst. [The details](docs/routing.md).
 
 ## More
 
+- [How each site is read](docs/collection.md) and [how commutes are timed](docs/routing.md)
 - [Every command, and the rest of the settings](docs/guide.md)
-- [The search that started it](docs/case-study.md): 32,242 listing captures, and how they were counted
+- [The search that started it](docs/case-study.md)
 - [Using it with Codex or another agent](docs/guide.md#with-codex-or-another-agent)
 
-**Want to help?** The most useful thing you can do is [add your city](#add-your-city). If you write code, you can also [teach Goldblum a new site](docs/guide.md#working-on-the-code).
-
-If Goldblum helps you find a place, a star helps the next person find Goldblum.
+**Want to help?** The most useful thing you can do is [add your city](#add-your-city). If Goldblum helps you find a place, a star helps the next person find Goldblum.
 
 MIT license. Travel times from [Transitous](https://transitous.org/) and [its sources](https://transitous.org/sources/), run by volunteers who [take donations](https://transitous.org/donate/). Map data © OpenStreetMap contributors. Listings belong to their sources.

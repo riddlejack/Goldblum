@@ -11,11 +11,13 @@ import re
 import sqlite3
 import unicodedata
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
+from statistics import median
 from urllib.parse import urlparse
 
-from .adverts import near_rent, room_price, same_pin, tidy, unknown_rents
-from .search import effective_monthly_cost
+from .adverts import BY_BED_TAG, near_rent, room_price, same_pin, tag, tidy, unknown_rents
+from .search import approximate, averaged_monthly_cost, effective_monthly_cost, listing_flags
 
 FIELDS = (
     "id", "source", "source_id", "url", "title", "address", "unit", "grain",
@@ -28,7 +30,22 @@ FIELDS = (
 )
 
 # The only places a photo is shown from. Goldblum keeps the ad's own link and never copies the picture.
-PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org")
+PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.affordablehousing.com", "images.craigslist.org",
+               "photos.zillowstatic.com", "ar.rdcpix.com", "ap.rdcpix.com", "nh.rdcpix.com", "ssl.cdn-redfin.com",
+               "cdngeneral.rentcafe.com", "img.zumpercdn.com", "images.cdn.appfolio.com", "content.domu.com")
+
+MOST_PHOTOS = 40  # of one listing
+
+
+def shown_photos(urls) -> list[str]:
+    """The photo links Goldblum will show, each once: only from the sites' own picture hosts."""
+    kept = []
+    for url in urls if isinstance(urls, list) else []:
+        link = urlparse(url) if isinstance(url, str) and len(url) < 500 else None
+        if link and link.scheme == "https" and link.netloc in PHOTO_HOSTS and url not in kept:
+            kept.append(url)
+    return kept[:MOST_PHOTOS]
+
 
 PIPELINE_STAGES = (
     "found",
@@ -218,6 +235,7 @@ class Store:
               CREATE INDEX IF NOT EXISTS events_time ON events(occurred_at DESC);
               CREATE TABLE IF NOT EXISTS ad_pages (
                 listing_id TEXT PRIMARY KEY, opened_at TEXT NOT NULL, address TEXT, pin_accuracy REAL, photo_url TEXT);
+              CREATE TABLE IF NOT EXISTS photos (listing_id TEXT PRIMARY KEY, urls TEXT NOT NULL);
               PRAGMA user_version=3;
             """)
             if "details" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
@@ -269,15 +287,27 @@ class Store:
                     (row["id"], row["observed_at"], digest(row), json.dumps(row, allow_nan=False)),
                 )
                 inserted += cursor.rowcount
+            # Kept apart from the sightings: a gallery is long, changes order, and is only read when a home is on screen.
+            galleries = [(row["id"], shown_photos(raw.get("photos"))) for row, raw in zip(normalized, rows)]
+            db.executemany("INSERT OR REPLACE INTO photos VALUES(?,?)", [(key, json.dumps(urls)) for key, urls in galleries if len(urls) > 1])
         return {"received": len(normalized), "observations_added": inserted, "listings": len(self.listings())}
 
-    def save_ad_page(self, listing_id: str, *, address: str | None = None, pin_accuracy: float | None = None, photo_url: str | None = None) -> None:
+    def save_ad_page(self, listing_id: str, *, address: str | None = None, pin_accuracy: float | None = None, photo_url: str | None = None, photos: list[str] | None = None) -> None:
         """Keep what an ad's own page says. It stays apart from the sightings, which come from result pages that say less."""
         photo = urlparse(photo_url or "")
         if photo.scheme != "https" or photo.netloc not in PHOTO_HOSTS:
             photo_url = None
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO ad_pages VALUES(?,?,?,?,?)", (listing_id, now(), address, pin_accuracy, photo_url))
+            if len(shown_photos(photos)) > 1:
+                db.execute("INSERT OR REPLACE INTO photos VALUES(?,?)", (listing_id, json.dumps(shown_photos(photos))))
+
+    def photos(self, listing_ids: list[str]) -> dict[str, list[str]]:
+        """Every photo of the listings asked for that have more than the one on the card."""
+        ids = [str(key) for key in listing_ids][:500]
+        with self.connect() as db:
+            found = db.execute(f"SELECT listing_id,urls FROM photos WHERE listing_id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        return {key: json.loads(urls) for key, urls in found}
 
     def _add_ad_pages(self, rows: list[dict]) -> list[dict]:
         with self.connect() as db:
@@ -299,7 +329,21 @@ class Store:
                 ROW_NUMBER() OVER (PARTITION BY listing_id ORDER BY observed_at DESC,seq DESC) rn
                 FROM observations) WHERE rn=1 ORDER BY listing_id""").fetchall()
         rows = tidy([json.loads(row[0]) for row in rows])
-        return self._add_ad_pages(rows) if ad_pages else rows
+        if not ad_pages:
+            return rows
+        return self._mark_bed_prices(borrow_pins(self._add_ad_pages(rows)))
+
+    @staticmethod
+    def _mark_bed_prices(rows):
+        cheap = priced_by_bed(rows)
+        for row in rows:
+            if row["id"] in cheap:
+                tag(row, BY_BED_TAG, "Smaller apartments at this address cost far more, so this may be the price of one bed")
+        return rows
+
+    def is_empty(self) -> bool:
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM observations LIMIT 1").fetchone() is None
 
     def annotate(self, listing_id, status="none", note=""):
         if status not in ("none", "shortlist", "rejected") or not isinstance(note, str) or len(note) > 10000:
@@ -411,6 +455,15 @@ class Store:
             )
         return {"id": listing_id, **current, "annotation": {"status": ann_status, "note": note}}
 
+    def marks(self, listing_id: str) -> dict:
+        """What a person has recorded about one listing, as review_listings gives it, and the latest events."""
+        with self.connect() as db:
+            ann = db.execute("SELECT status, note FROM annotations WHERE listing_id=?", (listing_id,)).fetchone() or ("none", "")
+            names = tuple(_default_pipeline())
+            row = db.execute(f"SELECT {', '.join(names)} FROM pipeline WHERE listing_id=?", (listing_id,)).fetchone()
+        pipe = dict(zip(names, row)) if row else {**_default_pipeline(), **({"stage": "dropped", "tier": "ruled_out"} if ann[0] == "rejected" else {})}
+        return {"annotation": {"status": ann[0], "note": ann[1]}, "pipeline": pipe, "events": self.events(limit=40)}
+
     def review_listings(self):
         with self.connect() as db:
             annotations = {r[0]: {"status": r[1], "note": r[2]} for r in db.execute("SELECT * FROM annotations")}
@@ -450,7 +503,7 @@ class Store:
                 "previous_rent": previous.get("rent") if previous else None,
             }
             result.append(row)
-        return self._add_ad_pages(result)
+        return self._mark_bed_prices(borrow_pins(self._add_ad_pages(result)))
 
     def record_run(self, source, result):
         with self.connect() as db:
@@ -515,7 +568,9 @@ def export_csv(rows):
 
 
 _UNIT_WORD = r"(?:apartment|apt|unit|suite|ste|flat)"
-_UNIT_IN_ADDRESS = re.compile(rf"(?:\b{_UNIT_WORD}\b\.?\s*#?\s*|#\s*)(\d[a-z0-9-]*|[a-z]-?\d*[a-z]?)(?![a-z0-9])")
+_UNIT_IN_ADDRESS = re.compile(rf"(?:\b{_UNIT_WORD}\b\.?\s*#?\s*|#\s*)(\d[a-z0-9-]*|[a-z]-?\d*[a-z]?|garden|gdn|bsmt|basement|coach|rear)(?![a-z0-9])")
+_UNIT_AFTER_DASH = re.compile(r"\s-\s+(?:(\d+)\s*-\s*)?(\d[a-z0-9-]{0,7}|[a-z]\d{0,4}|garden|gdn|bsmt|basement|coach|rear)\s*(?=,|$)")  # "- 1F" or "- 952-505"
+_UNIT_ALONE = re.compile(r"\d{1,4}[a-z]{0,2}|[a-z](?:\d{3,4})?|garden|gdn|bsmt|basement|coach|rear")  # "Oak St, 2E, Chicago", but not "Oak Rd, E1, London"
 _STREET_TYPES = {
     "street": "st", "avenue": "ave", "av": "ave", "road": "rd", "boulevard": "blvd", "drive": "dr", "lane": "ln",
     "court": "ct", "place": "pl", "terrace": "ter", "parkway": "pkwy", "square": "sq", "circle": "cir", "trail": "trl",
@@ -529,7 +584,8 @@ _COUNTRY_WORDS = {"usa", "united", "states", "kingdom", "canada"}
 
 def _norm_unit(value: str) -> str:
     cleaned = re.sub(rf"^(?:{_UNIT_WORD}\b\.?|#)\s*#?", "", str(value).strip(), flags=re.I)
-    return re.sub(r"[^a-z0-9]", "", cleaned.lower())
+    cleaned = re.sub(r"(?<![0-9a-z])0+(?=[0-9a-z])", "", cleaned.lower())  # Sites pad numbers: "0917" is 917 and "06-506" is 6-506.
+    return re.sub(r"[^a-z0-9]", "", cleaned)
 
 
 def _is_street_line(words, first) -> bool:
@@ -544,6 +600,11 @@ def _is_street_line(words, first) -> bool:
 
 
 def _parse_address(raw) -> dict:
+    return dict(_address_parts(raw))
+
+
+@lru_cache(maxsize=100_000)
+def _address_parts(raw) -> dict:
     """Split an address into a comparable street line, a unit, a postcode and the remaining place words.
 
     ``street`` stays empty without a house number, because a street name alone does not identify a home.
@@ -555,11 +616,19 @@ def _parse_address(raw) -> dict:
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     found = _UNIT_IN_ADDRESS.search(text)
     unit = _norm_unit(found.group(1)) if found else ""
-    parts = [re.findall(r"\w+", part) for part in _UNIT_IN_ADDRESS.sub(" ", text).split(",")]
+    text = _UNIT_IN_ADDRESS.sub(" ", text)
+    if not unit and (dashed := _UNIT_AFTER_DASH.search(text)):
+        door, unit = dashed.groups()
+        unit = _norm_unit(unit if not door or text.lstrip().startswith(door) else f"{door}-{unit}")
+        text = _UNIT_AFTER_DASH.sub(" ", text, count=1)
+    parts = [re.findall(r"\w+", part) for part in text.split(",")]
     parts = [part for part in parts if part]
     at = next((i for i, part in enumerate(parts) if _is_street_line(part, first=i == 0)), None)
     if at is None:
         return {**empty, "unit": unit}
+    typed = [i for i in range(at, len(parts)) if parts[i][0][0].isdigit() and any(_STREET_TYPES.get(w, w) in _STREET_TYPES.values() for w in parts[i][2:])]
+    if typed:  # "731 Plymouth by 3L Living, 731 S Plymouth Ct": the building's name can start with a number too.
+        at = typed[0]
     words = [_STREET_TYPES.get(w, _DIRECTIONS.get(w, w)) for w in parts[at]]
     rest = [w for part in parts[at + 1:] for w in part]
     end = max((i for i, w in enumerate(words) if i >= 2 and w in _STREET_TYPES.values()), default=None)
@@ -570,6 +639,8 @@ def _parse_address(raw) -> dict:
         tail, words = words[end + 1:], words[: end + 1]
         if not unit and len(tail) == 1 and re.fullmatch(r"\d{1,4}[a-z]?|[a-z]\d{1,3}", tail[0]):
             unit, tail = tail[0], []
+        elif not unit and at + 2 < len(parts) and len(parts[at + 1]) == 1 and _UNIT_ALONE.fullmatch(parts[at + 1][0]):
+            unit, rest = parts[at + 1][0], rest[1:]
         rest = tail + rest
     return {
         "street": " ".join(words),
@@ -582,12 +653,16 @@ def _parse_address(raw) -> dict:
 def _home_facts(row) -> dict:
     facts = _parse_address(row.get("address"))
     if row.get("unit"):
-        facts["unit"] = _norm_unit(row["unit"]) or facts["unit"]
+        door = facts["street"].split(" ")[0]
+        named = re.fullmatch(rf"\s*{re.escape(door)}\s*-\s*(\w.*)", str(row["unit"])) if door else None  # "952-505" at number 952
+        facts["unit"] = _norm_unit(named.group(1) if named else row["unit"]) or facts["unit"]
+    elif row.get("grain") == "property":
+        facts["unit"] = ""  # An ad for a whole building names no home in it.
     row_id = str(row["id"])
     facts["source"] = str(row.get("source") or row_id.split(":", 1)[0])
     facts["grain"], facts["title"] = row.get("grain"), row.get("title")
     facts["single"] = row.get("grain") not in ("floorplan", "property")
-    rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row)}
+    rents = {row.get("rent"), row.get("total_monthly_cost"), effective_monthly_cost(row), averaged_monthly_cost(row)}
     facts["rents"] = [float(r) for r in rents if r]
     facts["asked"] = row.get("rent") or row.get("total_monthly_cost") or room_price(row)  # What reposts are compared on.
     if not facts["unit"]:  # Many ads name the unit or floor only in the title.
@@ -632,8 +707,8 @@ def _same_place(a, b) -> bool | None:
     apart = _metres_apart(a, b)
     if apart is not None and apart > 2000:
         return False
-    if a["postcode"] and b["postcode"]:
-        return a["postcode"] == b["postcode"]
+    if a["postcode"] and b["postcode"]:  # Sites do disagree on a building's postcode; its pins settle it.
+        return a["postcode"] == b["postcode"] or apart is not None and apart <= 150
     if a["place"] and b["place"] and (a["place"] <= b["place"] or b["place"] <= a["place"]):
         return True
     if apart is not None:
@@ -663,7 +738,7 @@ def _conflict(a, b) -> bool:
     """Known facts that two copies of one home cannot disagree on."""
     if a["unit"] and b["unit"] and a["unit"] != b["unit"]:
         return True
-    if a["source"] == b["source"] and not (a["unit"] and a["unit"] == b["unit"]) and not _repost(a, b):
+    if a["source"] == b["source"] and (a["grain"] == "floorplan") == (b["grain"] == "floorplan") and not (a["unit"] and a["unit"] == b["unit"]) and not _repost(a, b):
         return True
     return _within(a["bedrooms"], b["bedrooms"], 0) is False or _rent_within(a, b, 0.20) is False
 
@@ -671,13 +746,14 @@ def _conflict(a, b) -> bool:
 def duplicate_groups(rows):
     """Group listings that are the same home, as lists of ids. Deliberately misses some rather than merging two homes.
 
-    Five kinds of evidence count, strongest first:
+    Eight kinds of evidence count, strongest first:
 
     1. The same street address and the same named unit, with bedrooms that agree and rents within 20%.
        A copy at a much lower rent stays separate, because a cloned advert is how rental scams work.
     2. The same address on two different sites where one or both omit the unit, with equal bedrooms,
-       agreeing baths and size, and rents within 2%. Not used when the building shows more than one home
-       on any site or under any unit name: towers rent identical floorplans at identical prices.
+       agreeing baths and size, and rents within 2%. When the building shows more than one home on any site or
+       under any unit name, the baths must be stated and the rents equal: towers rent identical floorplans at identical
+       prices, so an ad that fits two of its homes joins neither.
     3. One of them has no street address: pins within 60 m, equal beds and baths, matching known size and equal rent.
 
     4. The same site carrying one home several times: exactly the same pin, equal bedrooms and nearly equal rents (see
@@ -685,9 +761,13 @@ def duplicate_groups(rows):
     5. The same street address and bedrooms, where one ad is for all the building's homes of that size and the other names
        no unit of its own. On two sites baths agree and rents are within 20%, or one gives none. On one site both are
        such ads, at the same pin and rent.
+    6. An ad for all the building's homes of one size, when a home of that size with a unit of its own is listed there within
+       2% of its price: the ad is already covered by that home, and joins the one nearest in price.
+    7. One page read twice, as a building with a range of sizes and again size by size: the range joins its cheapest size.
+    8. One home's page read in two ways, such as once by Goldblum and once in your Chrome. It needs no street number.
 
     For 2, 3 and 5 the match has to be the only candidate on that site, and 3 also skips buildings with several homes.
-    Floorplans group only by 5, and whole buildings only by 4 and 5.
+    Floorplans group only by 5 and 6, and whole buildings only by 4, 5 and 7.
     """
     ids = [row["id"] for row in rows]
     facts = [_home_facts(row) for row in rows]
@@ -734,16 +814,18 @@ def duplicate_groups(rows):
         per_source: dict = {}
         for i in members:
             per_source.setdefault(facts[i]["source"], set()).add(facts[i]["unit"] or f"ad {cluster[i][0]}")
-        if len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values()):
+        several = len(by_unit.keys() - {""}) >= 2 or any(len(homes) >= 2 for homes in per_source.values())
+        if several:
             shared_buildings.update(members)
-            continue
         for i in by_unit.get("", []):
             for j in members:
                 a, b = facts[i], facts[j]
                 if i == j or (not b["unit"] and j < i) or a["source"] == b["source"]:
                     continue
-                if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.02):
+                if not _within(a["bedrooms"], b["bedrooms"], 0) or not _rent_within(a, b, 0.0 if several else 0.02):
                     continue
+                if several and not (_within(a["bathrooms"], b["bathrooms"], 0) or _within(a["sqft"], b["sqft"], 0)):
+                    continue  # Equal baths, or exactly the same square feet where one site leaves the baths out.
                 if _within(a["bathrooms"], b["bathrooms"], 0) is False or _within(a["sqft"], b["sqft"], 0.02) is False:
                     continue
                 if _same_place(a, b):
@@ -792,6 +874,40 @@ def duplicate_groups(rows):
     for i, j in [edge for edge in edges if only_match(*edge) and only_match(edge[1], edge[0])]:
         join(i, j)
 
+    named: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and home["street"] and home["unit"] and home["asked"] and home["bedrooms"] is not None:
+            named.setdefault((home["street"], home["bedrooms"]), []).append(i)
+    for key, members in plans.items():
+        for i in members:
+            if facts[i]["grain"] != "floorplan" or not facts[i]["asked"] or any(facts[x]["unit"] for x in cluster[i]):
+                continue
+            near = [j for j in named.get(key, []) if _rent_within(facts[i], facts[j], 0.02) and _same_place(facts[i], facts[j])
+                    and _within(facts[i]["bathrooms"], facts[j]["bathrooms"], 0) is not False]
+            for j in sorted(near, key=lambda j: (abs(facts[i]["asked"] - facts[j]["asked"]), str(ids[j]))):
+                join(i, j)
+                if cluster[i] is cluster[j]:
+                    break
+
+    pages: dict = {}
+    for i, home in enumerate(facts):
+        if home["grain"] in ("floorplan", "property") and rows[i].get("url"):
+            pages.setdefault((home["source"], rows[i]["url"]), {}).setdefault(home["grain"], []).append(i)
+    for page in pages.values():
+        sizes = sorted(page.get("floorplan", []), key=lambda j: (facts[j]["asked"] or math.inf, str(ids[j])))
+        for i in page.get("property", []):
+            if sizes and facts[i]["bedrooms"] is None:
+                join(sizes[0], i)
+
+    ads: dict = {}
+    for i, home in enumerate(facts):
+        if home["single"] and rows[i].get("url"):
+            ads.setdefault((str(rows[i]["url"]).split("?")[0], home["bedrooms"], home["unit"]), []).append(i)
+    for same in ads.values():
+        if len(same) > 1 and len({facts[i]["source"] for i in same}) == len(same):  # A building's page can hold several homes.
+            for i in same[1:]:
+                join(same[0], i)
+
     groups, seen = [], set()
     for i in range(len(rows)):
         members = cluster[i]
@@ -799,3 +915,147 @@ def duplicate_groups(rows):
             seen.add(id(members))
             groups.append([ids[x] for x in sorted(members)])
     return groups
+
+
+# An ad asking at most this share of what the same address asks on another site is worth a warning.
+CHEAPER_ELSEWHERE_SHARE = 0.70
+
+
+def borrow_pins(rows):
+    """Place homes whose site gives no map position where another ad places the same street address.
+
+    Realtor.com's results carry no position for a home. An address is one spot whoever advertises it, so this needs no
+    lookup. The ads that place it have to agree, and an ad whose own pin is loose places nothing but itself.
+    """
+    lost = {}
+    for row in rows:
+        if row.get("lat") is None and (home := _parse_address(row.get("address")))["street"]:
+            lost.setdefault(home["street"], []).append((row, {**home, "lat": None, "lon": None}))
+    placed: dict = {}
+    for row in rows if lost else ():
+        if row.get("lat") is not None and not row.get("synthetic") and approximate(row) is None:
+            home = _parse_address(row.get("address"))
+            if home["street"] in lost:
+                placed.setdefault(home["street"], []).append({**home, "lat": row["lat"], "lon": row["lon"]})
+    for street, pins in placed.items():
+        for row, home in lost[street]:
+            here = [pin for pin in pins if _same_place(home, pin)]
+            if here and all(_metres_apart(here[0], pin) <= 300 for pin in here):
+                row["lat"], row["lon"] = here[0]["lat"], here[0]["lon"]
+    return rows
+
+
+SAME_SPOT_METRES = 60
+
+
+def share_baths(rows, groups):
+    """Fill a bathroom count one ad leaves out from the other ads for the same home, where all that give it agree.
+
+    Realtor.com's list often leaves it out, and a home whose baths are unknown can only be said to might fit.
+    """
+    by_id = {row["id"]: row for row in rows}
+    for ids in groups:
+        copies = [by_id[i] for i in ids if by_id[i].get("grain") != "property"]  # a building's own ad speaks for many homes
+        said = {row["bathrooms"] for row in copies if row.get("bathrooms") is not None}
+        if len(said) == 1:
+            for row in copies:
+                if row.get("bathrooms") is None:
+                    row["bathrooms"] = next(iter(said))
+    return rows
+
+
+def share_photos(rows, groups):
+    """Give a home with no photo on any site one from the same page or the same street address, kept apart as ``building_photo``.
+
+    Many are whole buildings a site names without a price, and another listing there has a picture. The app says whose it is.
+    """
+    def places(row):
+        at = _parse_address(row.get("address"))
+        return [str(row["url"]).split("?")[0] if row.get("url") else None, (at["street"], at["postcode"]) if at["street"] and at["postcode"] else None]
+
+    photos: dict = {}
+    for row in sorted(rows, key=lambda row: str(row.get("observed_at") or "")):  # the newest stays
+        if row.get("photo_url"):
+            photos.update({place: row["photo_url"] for place in places(row) if place})
+    shown = {row["id"] for row in rows if row.get("photo_url")}
+    shown |= {i for ids in groups if shown.intersection(ids) for i in ids}
+    for row in rows:
+        if row["id"] not in shown and (photo := next((photos[place] for place in places(row) if place in photos), None)):
+            row["building_photo"] = photo
+    return rows
+
+
+def share_trips(rows, results, groups, failed):
+    """Give an ad with no commute times those of another ad for the same home at the same spot.
+
+    A home seen on one more site gets a new ad, often the one shown, and its commutes are already known. ``failed`` is the
+    reason a request that got no answer carries: such a trip is not known, so it is not passed on.
+    """
+    trips: dict = {}
+    for result in results:
+        trips.setdefault(str(result["listing_id"]), []).append(result)
+    known = {ident for ident, own in trips.items() if not any(r.get("unavailable_reason") == failed for r in own)}
+    by_id = {row["id"]: row for row in rows}
+    extra = []
+    for ids in groups:
+        timed = [by_id[i] for i in ids if str(i) in known]
+        for row in (by_id[i] for i in ids if str(i) not in trips and by_id[i].get("lat") is not None) if timed else ():
+            near = [(apart, str(other["id"])) for other in timed if (apart := _metres_apart(row, other)) is not None and apart <= SAME_SPOT_METRES]
+            if near:
+                extra += [{**result, "listing_id": str(row["id"])} for result in trips[min(near)[1]]]
+    return [*results, *extra] if extra else results
+
+
+def priced_by_bed(rows) -> set:
+    """Apartments of two bedrooms or more that ask far less than smaller ones at the same address: their ids.
+
+    Buildings that let by the bed often advertise a four-bedroom apartment at the price of one of its beds. Only an ad for
+    one size in a building counts, because an old or modest building can hold a single cheap unit beside dear small ones.
+    The middle price of the smaller homes decides, so one odd ad among them doesn't. Asking less than every home of two or
+    more smaller sizes says the same, by however little: rent that falls as bedrooms are added is rent for a bed.
+    """
+    places: dict = {}
+    for row in rows:
+        asked = row.get("rent") or row.get("total_monthly_cost")
+        if asked and row.get("bedrooms") is not None and row.get("grain") != "property" and not listing_flags(row):
+            home = {**_parse_address(row.get("address")), "asked": asked, **{key: row.get(key) for key in ("bedrooms", "lat", "lon", "grain")}}
+            if home["street"]:
+                places.setdefault(home["street"], []).append((row["id"], home))
+    found = set()
+    for homes in places.values():
+        for ident, home in homes:
+            if home["bedrooms"] < 2 or home["grain"] != "floorplan":
+                continue
+            smaller = [(other["asked"], other["bedrooms"]) for _, other in homes if other["bedrooms"] < home["bedrooms"] and _same_place(home, other)]
+            asked = [rent for rent, _ in smaller]
+            if asked and (home["asked"] <= CHEAPER_ELSEWHERE_SHARE * median(asked) or home["asked"] < min(asked) and len({beds for _, beds in smaller}) > 1):
+                found.add(ident)
+    return found
+
+
+def cheaper_than_elsewhere(rows, home_of) -> dict:
+    """Ads that ask far less than another site asks for the same address: {id: the id of the other site's ad}.
+
+    ``home_of`` gives each listing's home, so copies already joined as one home are not compared with each other. Two ads
+    that name the same unit are compared directly. Otherwise a building can hold a cheap unit and a dear one, so an ad has
+    to be far below every other ad there with as many bedrooms, on its own site too. Ads for a whole building are left
+    out, and an ad for one size, which gives its lowest price, is only compared with other such ads.
+    """
+    places: dict = {}
+    for row in rows:
+        home = _home_facts(row)
+        if home["street"] and home["asked"] and home["bedrooms"] is not None and home["grain"] != "property":
+            places.setdefault((home["street"], home["bedrooms"]), []).append((row["id"], home))
+    found = {}
+    for ads in places.values():
+        if len({home["source"] for _, home in ads}) < 2:
+            continue
+        for ident, home in ads:
+            others = [(other["asked"], other["source"] == home["source"], str(key), key, other) for key, other in ads
+                      if home_of[key] != home_of[ident] and (home["single"] or not other["single"]) and _same_place(home, other)]
+            same_unit = [ad for ad in others if home["unit"] and ad[4]["unit"] == home["unit"] and not ad[1]]
+            compared = same_unit or [ad for ad in others if _within(home["bathrooms"], ad[4]["bathrooms"], 0) is not False]
+            elsewhere = [ad for ad in compared if not ad[1] and (same_unit or not (home["unit"] and ad[4]["unit"]))]
+            if elsewhere and home["asked"] <= CHEAPER_ELSEWHERE_SHARE * min(ad[0] for ad in compared):
+                found[ident] = min(elsewhere, key=lambda ad: ad[:3])[3]
+    return found

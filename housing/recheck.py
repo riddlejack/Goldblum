@@ -99,11 +99,12 @@ def read_craigslist_ad(html: str) -> dict[str, Any] | None:
     if pin is None and not places and collectors._first(page, lambda node: node.attrs.get("id") in ("postingbody", "titletextonly")) is None:
         return None
     named = (re.sub(r"\W*\b(?:google|yahoo) maps?\b\W*", " ", collectors._text(node), flags=re.I).strip(" ,") for node in places)
-    photo = re.search(r"https://images\.craigslist\.org/[\w-]+?_\d+x\d+\w?\.jpg", html)
+    photos = [f"{name}_600x450.jpg" for name in dict.fromkeys(re.findall(r"(https://images\.craigslist\.org/[\w-]+?)_\d+x\d+\w?\.jpg", html))]
     return {
         "address": next((text[:200] for text in named if text), None),
         "pin_accuracy": collectors._coerce_number(pin.attrs["data-accuracy"]) if pin is not None else None,
-        "photo_url": re.sub(r"_\d+x\d+\w?\.jpg$", "_600x450.jpg", photo.group()) if photo else None,
+        "photo_url": photos[0] if photos else None,
+        "photos": photos,
     }
 
 

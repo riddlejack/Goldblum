@@ -90,11 +90,12 @@
     return p || 1;
   }
 
-  const unsaid = (item) => item.needs_check.filter((f) => f !== "commute" && f !== "income_restricted").map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
+  const unsaid = (item) => item.needs_check.filter((f) => !["commute", "income_restricted", "short_stay", "per_bed"].includes(f)).map((f) => FIELD_LABEL[f] || f.replace(/_/g, " "));
   const isUntimed = (item) => item.eligible && item.needs_check.includes("commute");
   const FIELD_LABEL = { sqft: "sq ft", bathrooms: "baths", available_date: "move-in date", pets: "pet policy", rent: "rent" };
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+  const freeNow = (date) => fmtDate(date) === "now" || new Date(`${String(date).slice(0, 10)}T00:00`) <= Date.now();
   function fmtDate(value) {
     if (!value) return "";
     const s = String(value).trim();
@@ -151,6 +152,19 @@
     else delete box.dataset.tone;
   }
 
+  // One press takes an apartment off the list, so the way back is right there
+  let undoTimer = 0;
+  function offerUndo(words, undo) {
+    const box = $("#undo");
+    const back = el("button", "text-btn is-link", "Undo");
+    back.type = "button";
+    back.addEventListener("click", () => { box.hidden = true; undo(); });
+    box.replaceChildren(el("span", "", words), back);
+    box.hidden = false;
+    clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => { if (!box.contains(document.activeElement)) box.hidden = true; }, 12000);
+  }
+
   const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
   async function api(path, options) {
@@ -174,11 +188,20 @@
   let scoreCache = { key: null, state: null, homes: [] };
 
   const hourValue = () => num(state.config?.search?.value_of_time_per_hour);
-  const nameOf = (item) => splitTitle(item.listing.title || item.listing.address || "Untitled listing")[0];
+  const townName = () => String(state.config.city || "").split(",")[0].trim();
+  // Some sites give an address and no headline, and some ads give neither, only the city
+  function namesOf(l) {
+    const names = l.title ? splitTitle(l.title) : [l.address ? streetOf(l) : "Untitled listing", ""];
+    return townName() && names[0].toLowerCase() === townName().toLowerCase() ? [`Somewhere in ${townName()}`, ""] : names;
+  }
+  const nameOf = (item) => namesOf(item.listing)[0];
+
+  const SITES_IN_CHROME = { zillow: "Zillow", realtor: "Realtor.com", redfin: "Redfin", rentcafe: "RentCafe", zumper: "Zumper", apartments: "Apartments.com" };
 
   function sourceName(id) {
     const source = (state.config.sources || []).find((s) => s.id === id);
-    return (source && source.name) || id || "another site";
+    const name = source && source.name && (townName() && source.name.split(` ${townName()}`)[0]) || (source && source.name); // "Craigslist Chicago apartments" is Craigslist
+    return name || SITES_IN_CHROME[String(id).replace(/-window$/, "")] || id || "another site";
   }
 
   // One row per home, in rank order. A home listed on several sites appears once and carries its copies in also_on.
@@ -205,12 +228,12 @@
     if (amenities.includes("Income-restricted")) warnings.push("Income limits: only for renters who qualify");
     if (amenities.includes("Waiting list")) warnings.push("Waiting list, not open now");
     if (amenities.includes("Room in a shared home")) warnings.push("One room, not the whole place");
+    if (amenities.includes("Furnished short stay")) warnings.push("Furnished short stay. Ask what a longer lease costs");
+    if (amenities.includes("Price may be per bed")) warnings.push("May be the price of one bed. Smaller apartments here cost far more");
     const flags = [...warnings];
     if (item.price_flag) warnings.push(item.price_flag.note);
-    if (row.concession_months && each !== null && num(row.rent)) {
-      const months = num(row.concession_months);
-      reasons.push(`${fmtMoney(each)} each after ${months} ${months === 1 ? "month" : "months"} free`);
-    } else if (each !== null && budget !== null) {
+    if (averagedCost(item) !== null) reasons.push(`Averages ${fmtMoney(averagedCost(item) / residentsCount())} each with ${plural(num(row.concession_months), "month")} free`);
+    if (each !== null && budget !== null) {
       const diff = budget - each;
       if (diff >= 50) reasons.push(`${fmtMoney(diff)} each under budget`);
       else if (diff < 0) warnings.push(`${fmtMoney(-diff)} each over budget`);
@@ -280,6 +303,8 @@
         activePreset = same ? same[0] : "custom";
       }
       syncCompare();
+      galleries.forEach((urls, id) => { if (!urls.length) galleries.delete(id); }); // a new search may have found some
+      document.body.classList.toggle("no-photos", !state.listings.some((l) => l.photo_url));
       const cityMatch = /^(.*?)\s*\((.+)\)\s*$/.exec(state.config.city || "");
       const cityEl = $("#header-city");
       cityEl.replaceChildren();
@@ -305,6 +330,19 @@
   // Compare follows the saved apartments: a new one joins while there is room, and one that is put away leaves.
   // One that was unticked stays out, here and after a reload.
   let compareSeen = null; // every saved apartment that has already had its chance to join
+  // Shows what was just recorded about one listing. Reading a whole city again for it would freeze the page for seconds.
+  function marked(id, { marks }) {
+    const row = state.listings.find((l) => String(l.id) === String(id));
+    if (!row) return;
+    Object.assign(row, { annotation: marks.annotation, pipeline: marks.pipeline });
+    state.events = marks.events;
+    scoreCache = { key: null, state: null, homes: [] };
+    syncCompare();
+    renderHomes();
+    renderCompare();
+    renderSaved();
+  }
+
   function syncCompare() {
     if (!state.listings.length) return;
     if (!compareSeen) {
@@ -365,7 +403,7 @@
   const people = () => state.config.people || [];
   const capOf = (p) => capOverrides[p.id] ?? num(p.max_minutes) ?? 45;
   const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || `${one}s`}`;
-  const view = { source: "", known: false, each: true, misses: false, start: null }; // what this page remembers and nobody saves
+  const view = { source: "", known: false, inMap: false, each: true, misses: false, start: null }; // what this page remembers and nobody saves
 
   const FILTERS = {
     rent: {
@@ -391,12 +429,13 @@
       },
       body: commutePanel,
     },
+    space: { title: "Square feet", value: () => (num(limits().min_sqft) ? `${limits().min_sqft.toLocaleString()}+` : "Any"), body: spacePanel },
     move: { title: "Move in by", value: () => (limits().move_in_date ? fmtDate(limits().move_in_date) : "Any date"), body: movePanel },
     more: {
       title: "More limits",
       value() {
         const s = limits();
-        const set = [num(s.min_sqft) ? `${s.min_sqft.toLocaleString()}+ sq ft` : "", s.pets_required ? "pets" : "", s.parking_required ? "parking" : "",
+        const set = [s.pets_required ? "pets" : "", s.parking_required ? "parking" : "",
           s.income_restricted === "exclude" ? "no income limits" : "", view.known ? "all facts known" : "", view.source ? sourceName(view.source) : ""].filter(Boolean);
         return set.length > 2 ? `${set.length} set` : set.join(", ") || "None";
       },
@@ -461,6 +500,7 @@
     state.config.search = search;
     capOverrides = Object.fromEntries(caps);
     Object.assign(view, { source: "", known: false });
+    keepToMap(false);
     $("#search-input").value = "";
     closePop();
     limitsChanged();
@@ -479,7 +519,7 @@
   function renderFilterBar() {
     $("#people-box .filter-value").textContent = plural(residentsCount(), "person", "people");
     $$(".filter[data-filter]").forEach((b) => { b.querySelector(".filter-value").textContent = FILTERS[b.dataset.filter].value(); });
-    $("#reset-btn").hidden = !view.start || (snapshot() === view.start && !view.known && !view.source);
+    $("#reset-btn").hidden = !view.start || (snapshot() === view.start && !view.known && !view.source && !view.inMap);
   }
 
   // ---- the small panel under a filter; on a phone it is a sheet at the foot of the screen
@@ -566,7 +606,7 @@
       const note = el("p", "sec-note");
       const say = () => {
         const max = num(limits().max_rent);
-        note.textContent = rentUpsideDown() ? "The lowest is above the highest, so nothing can fit." : (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees and spreads out any free months.";
+        note.textContent = rentUpsideDown() ? "The lowest is above the highest, so nothing can fit." : (res > 1 && max !== null ? `${view.each ? `${fmtMoney(max)} for the whole place, split ${res} ways` : `${fmtMoney(max / res)} each, split ${res} ways`}. ` : "") + "Counts monthly fees. Free months don’t lower it.";
       };
       row.append(
         moneyField("At least", range.min, "No minimum", (v) => { changeLimits({ min_rent: v === null ? null : v * share }); say(); }),
@@ -653,6 +693,19 @@
     return box;
   }
 
+  function spacePanel() {
+    const box = el("div", "pop-stack");
+    const size = el("label", "field");
+    const sqft = document.createElement("input");
+    Object.assign(sqft, { type: "number", min: "0", step: "50", inputMode: "numeric", placeholder: "Any size", value: num(limits().min_sqft) ?? "" });
+    sqft.addEventListener("input", () => changeLimits({ min_sqft: num(sqft.value) }));
+    size.append(el("span", "", "At least"), sqft);
+    const silent = computeHomes().filter((x) => num(x.listing.sqft) === null).length;
+    box.append(size);
+    if (silent) box.append(el("p", "sec-note", `${plural(silent, "listing")} ${silent === 1 ? "doesn’t" : "don’t"} give a size. They stay on the list under “might fit”.`));
+    return box;
+  }
+
   function morePanel() {
     const box = el("div", "pop-stack");
     const tick = (label, on, change) => {
@@ -665,12 +718,7 @@
       return wrap;
     };
     const s = limits();
-    const size = el("label", "field");
-    const sqft = document.createElement("input");
-    Object.assign(sqft, { type: "number", min: "0", step: "50", inputMode: "numeric", placeholder: "Any size", value: num(s.min_sqft) ?? "" });
-    sqft.addEventListener("input", () => changeLimits({ min_sqft: num(sqft.value) }));
-    size.append(el("span", "", "Square feet, at least"), sqft);
-    box.append(size,
+    box.append(
       tick("Pets allowed", s.pets_required === true, (v) => changeLimits({ pets_required: v })),
       tick("Has parking", s.parking_required === true, (v) => changeLimits({ parking_required: v })),
       tick("Leave out apartments with income limits", s.income_restricted === "exclude", (v) => changeLimits({ income_restricted: v ? "exclude" : null })),
@@ -734,6 +782,7 @@
   function matchesView(item) {
     const l = item.listing;
     if (view.known && item.needs_check.length) return false;
+    if (view.inMap && !onScreen(l)) return false;
     if (view.source && l.source !== view.source && !item.also_on.some((c) => c.source === view.source)) return false;
     const q = $("#search-input").value.trim().toLowerCase();
     if (!q) return true;
@@ -751,13 +800,15 @@
     return item.excluded.flatMap((field) => {
       if (field === "rent") {
         const over = num(s.max_rent) !== null && item.effective_monthly_cost > s.max_rent;
-        return [`${fmtMoney(Math.abs(item.effective_monthly_cost - (over ? s.max_rent : s.min_rent)) / res)}${each} ${over ? "over" : "under"} your ${over ? "limit" : "minimum"}`];
+        const gap = Math.abs(item.effective_monthly_cost - (over ? s.max_rent : s.min_rent));
+        const share = gap / res >= 1 ? `${fmtMoney(gap / res)}${each}` : `${fmtMoney(Math.max(1, gap))} in all`; // never "$0 each over"
+        return [`${share} ${over ? "over" : "under"} your ${over ? "limit" : "minimum"}`];
       }
       if (short[field]) return [`Only ${plural(num(l[field]), short[field])}`];
       if (field === "sqft") return [`Only ${Math.round(l.sqft).toLocaleString()} sq ft`];
       if (field === "available_date") return [`Not free until ${fmtDate(l.available_date)}`];
       if (field === "commute") {
-        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
+        const over = item.commute.people.filter((p) => p.over_cap).map((p) => `${names.get(String(p.person_id)) || p.person_id} ${p.rough ? "about " : ""}${Math.ceil(p.worst_leg_minutes - p.max_minutes)} min over`);
         return [...over, ...(item.commute.no_trip_people || []).map((id) => `No trip found for ${names.get(String(id)) || id}`)];
       }
       return [{ pets: "No pets", parking: "No parking", income_restricted: "Has income limits" }[field] || field];
@@ -766,12 +817,15 @@
 
   // One limit missed, and by no more than a tenth of it. A missing bedroom is never close.
   const isClose = (item) => item.excluded.length === 1 && gapOf(item) <= 0.1;
+  // The minutes under the card already say who is over
+  const onlyCommuteOver = (item) => item.excluded.length === 1 && item.excluded[0] === "commute" && !(item.commute.no_trip_people || []).length;
   // What you'd get for bending: the side of the trade the missed limit doesn't show
   function noteOf(item) {
-    const said = item.excluded.length === 1 && item.excluded[0] === "commute" && !(item.commute.no_trip_people || []).length;
     const trade = tradeOf(item);
-    return said ? trade && trade.replace(/^but (.)/, (_, c) => c.toUpperCase()) : [...missesOf(item), trade].filter(Boolean).join(", ");
+    return onlyCommuteOver(item) ? trade && trade.replace(/^but (.)/, (_, c) => c.toUpperCase()) : [...missesOf(item), trade].filter(Boolean).join(", ");
   }
+  // Only what is past a limit is red. What you'd get for bending is good news.
+  const noteLine = (item) => el("p", `home-note${onlyCommuteOver(item) ? "" : " is-over"}`, noteOf(item));
   function tradeOf(item) {
     if (!isClose(item)) return "";
     if (item.excluded[0] === "rent") {
@@ -786,6 +840,7 @@
   const notSaved = () => (state.status && state.status.not_saved) || {};
   const farOutside = () => Object.values(notSaved()).reduce((sum, n) => sum + n, 0);
   const siteCounts = () => {
+    if (state.status.ads) return Object.entries(state.status.ads); // a saved city keeps one row for each home, and how many ads they came from
     const count = new Map();
     state.listings.forEach((l) => count.set(l.source, (count.get(l.source) || 0) + 1));
     Object.entries(notSaved()).forEach(([id, n]) => count.set(id, (count.get(id) || 0) + n));
@@ -795,15 +850,17 @@
     const live = scored.filter((x) => !isDropped(x));
     const count = (test) => live.filter(test).length;
     $("#pool").hidden = !state.listings.length;
+    // The first number is the listings that are left once an apartment on several sites counts once. The total before that is in the panel.
+    const sites = plural(siteCounts().length, "site");
+    const repeats = siteCounts().reduce((sum, [, n]) => sum + n, 0) - farOutside() > scored.length;
     $("#pool").replaceChildren(...[
-      [state.listings.length + farOutside(), `ads on ${plural(siteCounts().length, "site")}`],
-      [scored.length, farOutside() ? "apartments worth a look" : "apartments"],
+      [scored.length, `listings on ${sites}${repeats ? ", repeats joined" : ""}`],
       [count((x) => !x.eligible), "ruled out"],
       [scored.length - live.length, "you passed on"],
       [count(isUntimed), "not timed yet"],
       [count(Rank.mightFit), "might fit"],
       [count((x) => x.passes), "fit", "is-fit"],
-    ].filter(([n, , cls], at) => n || at < 2 || cls).map(([n, words, cls]) => {
+    ].filter(([n, , cls], at) => n || !at || cls).map(([n, words, cls]) => {
       const step = el("span", `pool-step ${cls || ""}`);
       step.append(el("b", "", n.toLocaleString()), document.createTextNode(` ${words}`));
       return step;
@@ -819,12 +876,13 @@
       box.append(el("h3", "", title), dl);
     };
     const copies = state.listings.length - scored.length;
-    table("Ads read", [...siteCounts().map(([id, n]) => [sourceName(id), n]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
+    const read = siteCounts().reduce((sum, [, n]) => sum + n, 0);
+    table(`${read.toLocaleString()} listings read, counting repeats`, [...siteCounts().map(([id, n]) => [sourceName(id), n.toLocaleString()]), ...(farOutside() ? [["Far outside your limits, so not kept", `−${farOutside().toLocaleString()}`]] : []), ...(copies ? [["Same apartment advertised twice", `−${copies}`]] : [])]);
     const why = [["rent", "Over the rent limit"], ["commute", "Someone’s commute is too long"], ["bedrooms", "Too few bedrooms"], ["bathrooms", "Too few bathrooms"], ["sqft", "Too small"], ["available_date", "Free too late"], ["pets", "No pets"], ["parking", "No parking"], ["income_restricted", "Has income limits"]]
       .map(([f, words]) => [words, out.filter((x) => x.excluded.includes(f)).length]).filter(([, n]) => n);
     if (why.length) table("Ruled out", why);
     if (out.some((x) => x.excluded.length > 1)) box.append(el("p", "sec-note", "Some miss more than one limit, so these add up to more than the total."));
-    const go = el("button", "btn btn-quiet btn-sm", `See all ${out.length} that were ruled out`);
+    const go = el("button", "btn btn-quiet btn-sm", `See all ${out.length.toLocaleString()} that were ruled out`);
     go.type = "button";
     go.addEventListener("click", () => { view.misses = true; mapFitted = false; closePop(); renderHomes(); $("#misses").scrollIntoView({ block: "start", behavior: "smooth" }); });
     if (out.length) box.append(go);
@@ -867,22 +925,31 @@
     const missed = shown.filter((x) => !x.eligible);
     if (!sort) missed.sort((a, b) => gapOf(a) - gapOf(b) || b.score - a.score);
 
-    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits` : "No apartment fits all your limits";
+    $("#count-line").textContent = !scored.length ? "No apartments yet" : fits.length ? `${plural(fits.length, "apartment")} ${view.inMap ? "here " : ""}${fits.length === 1 ? "fits" : "fit"} your limits` : maybe.length ? `${plural(maybe.length, "apartment")} might fit your limits`
+      : runActive && untimed.length ? `${plural(untimed.length, "apartment")} so far, commutes still to come` : runActive ? "Nothing that fits so far" : "No apartment fits all your limits";
     const wider = isWider();
     renderPool(scored);
     const early = ((state.status && state.status.stopped_early) || []).map(sourceName);
     $("#found-line").textContent = wider ? "You’ve widened the search, so there may be more apartments out there." : "";
-    $("#early-line").hidden = !early.length;
-    $("#early-line").textContent = early.length ? `${andWords(early)} had more ads than one search reads, so this isn’t everything there.` : "";
+    const readInChrome = ((state.status && state.status.in_chrome) || []).filter((s) => s.on && s.status !== "running");
+    const whole = readInChrome.filter((s) => s.all_read && s.homes);
+    const reads = [early.length ? `${andWords(early)} had more listings than one search reads, so this isn’t everything there.` : "", ...(whole.length > 1 ? [`Every page read in your Chrome: ${andWords(whole.map((s) => `${s.name} ${s.homes.toLocaleString()}`))} listings.`] : []),
+      ...readInChrome.filter((s) => whole.length < 2 || !s.all_read).map((s) => `${s.name}: ${readOf(s)}`)].filter(Boolean);
     $("#top-refresh-btn").hidden = Boolean(demo);
     $("#top-refresh-btn").disabled = runActive;
     $("#saved-count").textContent = String(scored.filter(isSaved).length);
 
     const note = $("#route-context");
     const noTimetable = ((state.routes && state.routes.warnings) || []).find((w) => /^No public transport was found/.test(w));
-    const trouble = state.commuteProblem || (untimed.length && noTimetable) || (state.routes && state.routes.status === "stale" && (state.routes.message || "Commutes are out of date. Open Brief & sources and compute routes again."));
-    note.hidden = !trouble;
+    const trouble = state.commuteProblem || (untimed.length && noTimetable) || (!runActive && state.routes && state.routes.status === "stale" && state.routes.message);
+    const later = trouble && / still to time\. /.test(trouble); // the day's lookups ran out, which the next search puts right
+    note.hidden = !trouble || Boolean(later);
     note.textContent = trouble || "";
+    const partial = readInChrome.filter((s) => !s.all_read);
+    const gaps = [early.length || partial.length ? `${andWords([...early, ...partial.map((s) => s.name)])} only partly read` : "", later ? "Commute lookups ran out for today" : "", oldExtension ? "Extension needs a reload" : ""].filter(Boolean);
+    $("#gaps").hidden = !gaps.length && !reads.length;
+    $("#gaps-line").textContent = gaps.length ? gaps.join(" · ") : "What was read in your Chrome";
+    $("#early-line").replaceChildren(...[...reads, later ? trouble : "", oldExtension ? RELOAD : ""].filter(Boolean).map((words) => el("span", "read-line", words)));
 
     // Redrawing replaces the button that was just pressed, so put the keyboard back on its successor
     const held = document.activeElement && document.activeElement.closest(".listing-stack [data-key]");
@@ -890,11 +957,12 @@
     const main = [...fits, ...maybe, ...untimed];
     const rows = document.createDocumentFragment();
     main.slice(0, rowLimit).forEach((item, i) => {
-      if (i === fits.length && maybe.length) rows.append(el("p", "stack-divider", `${plural(maybe.length, "apartment")} might fit. Check what the ad leaves out, or who can rent it`));
+      if (i === fits.length && maybe.length) rows.append(el("p", "stack-divider", `${plural(maybe.length, "apartment")} might fit. Check what the listing leaves out, or who can rent it`));
       if (i === fits.length + maybe.length) rows.append(el("p", "stack-divider", `${plural(untimed.length, "apartment")} ${untimed.length === 1 ? "fits" : "fit"} your other limits, but the commute isn’t timed yet`));
       rows.append(homeCard(item, { best: !sort && i === 0 && item.passes && !item.approximate }));
     });
     $("#listing-stack").replaceChildren(rows);
+    askPhotos(main.slice(0, rowLimit));
     const left = main.length - rowLimit;
     $("#more-rows").hidden = left <= 0;
     $("#more-note").textContent = `Showing ${Math.min(rowLimit, main.length)} of ${main.length.toLocaleString()}`;
@@ -904,13 +972,15 @@
 
     $("#misses").hidden = !missed.length;
     const close = missed.filter(isClose).slice(0, 3);
-    $("#misses-title").textContent = view.misses ? `All ${missed.length} that were ruled out` : close.length ? "Close calls" : `${plural(missed.length, "apartment")} ruled out`;
+    $("#misses-title").textContent = view.misses ? `All ${missed.length.toLocaleString()} that were ruled out` : close.length ? "Close calls" : `${plural(missed.length, "apartment")} ruled out`;
     const why = [["rent", "on rent"], ["commute", "on commute"], ["rooms", "on size"], ["available_date", "on move-in date"], ["other", "on something else"]]
       .map(([key, words]) => [missed.filter((x) => x.excluded.some((f) => (key === "rooms" ? ["bedrooms", "bathrooms", "sqft"].includes(f) : key === "other" ? ["pets", "parking", "income_restricted"].includes(f) : f === key))).length, words]).filter(([n]) => n);
     $("#misses-line").textContent = view.misses ? `${why.map(([n, words]) => `${n} ${words}`).join(", ")}.${sort ? "" : " The closest are first."}` : close.length ? "Just past one limit, in case it’s worth bending." : "None of them came close to your limits.";
-    $("#misses-btn").textContent = view.misses ? (close.length ? "Show only close calls" : "Hide them") : `See all ${missed.length} ruled out`;
+    $("#misses-btn").textContent = view.misses ? (close.length ? "Show only close calls" : "Hide them") : `See all ${missed.length.toLocaleString()} ruled out`;
     $("#misses-btn").setAttribute("aria-expanded", String(view.misses));
     $("#misses-stack").replaceChildren(...(view.misses ? missed.slice(0, 60) : close).map((item) => homeCard(item, {})));
+
+    askPhotos(view.misses ? missed.slice(0, 60) : close);
 
     onMap = [...fits, ...maybe, ...(view.misses ? missed.slice(0, 60) : close), ...untimed];
     if (selectedId && !scored.some((x) => x.listing_id === selectedId)) selectedId = null;
@@ -945,7 +1015,7 @@
     if (!missed.length) {
       $("#empty-title").textContent = "Nothing matches";
       msg.textContent = typed ? `No apartment here mentions “${typed}”.` : "No apartment here matches the extra choices under More.";
-      button("Clear them", "btn-ink", () => { $("#search-input").value = ""; view.source = ""; view.known = false; renderHomes(); });
+      button("Clear them", "btn-ink", () => { $("#search-input").value = ""; view.source = ""; view.known = false; keepToMap(false); renderHomes(); });
       return;
     }
     if (rentUpsideDown()) {
@@ -976,10 +1046,16 @@
     num(l.bedrooms) === null ? "Bedrooms not given" : l.bedrooms === 0 ? "Studio" : `${l.bedrooms} bed`,
     num(l.bathrooms) === null ? "baths not given" : `${l.bathrooms} bath`,
     num(l.sqft) === null ? null : `${Math.round(l.sqft).toLocaleString()} sq ft`,
-    l.available_date ? (fmtDate(l.available_date) === "now" ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
+    l.available_date ? (freeNow(l.available_date) ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
   ].filter(Boolean).join(" · ");
 
-  // Everyone's trip against their own limit: the bar is full at the limit
+  // "transit/walk" is how the way there and the way back were fastest
+  function byWords(mode) {
+    const said = { transit: "by bus or train", drive: "by car", walk: "on foot", bike: "by bike", mixed: "by different ways" };
+    const [there, back] = String(mode).split("/").map((m) => said[m] || `by ${m}`);
+    return back && back !== there ? `${there}, ${back} home` : there;
+  }
+
   // Everyone's trip in words. The limit is only said when a trip is close to it or past it.
   function commuteLine(item) {
     if (!people().length) return document.createDocumentFragment();
@@ -997,10 +1073,21 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(item.approximate ? "about " : ""), el("b", "", `${shownMinutes(worst, cap)} min`), document.createTextNode(band === "tight" || band === "over" ? `, limit ${cap}` : ""));
+      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), minutes(shownMinutes(worst, cap)), band === "tight" || band === "over" ? limitWords(cap) : "");
       box.append(trip);
     });
     return box;
+  }
+
+  function limitWords(cap) {
+    const words = el("span", "trip-limit");
+    words.append(el("span", "sep", ", "), document.createTextNode(`limit ${cap}`));
+    return words;
+  }
+  function minutes(n) {
+    const b = el("b", "", String(n));
+    b.append(el("span", "unit", " min"));
+    return b;
   }
 
   const SAVE_ICON = '<svg viewBox="0 0 12 15" width="12" height="15" aria-hidden="true"><path d="M1.5 1.5h9v12L6 10.2 1.5 13.5z" fill="var(--mark, none)" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path></svg>';
@@ -1021,11 +1108,17 @@
       if (on && contacted) { switchTab("saved"); return; } // there is history on it, so it is put away from the Saved page instead
       try {
         if (on && stage === "verified") await post("/api/pipeline", { id: l.id, stage: "found" });
-        await post("/api/annotation", { id: l.id, status: on ? "none" : "shortlist", note: (l.annotation || {}).note || "" });
-        await loadState({ preserveForms: true, keepWeights: true });
+        marked(l.id, await post("/api/annotation", { id: l.id, status: on ? "none" : "shortlist", note: (l.annotation || {}).note || "" }));
       } catch (err) { setNotice(err.message, "error"); }
     });
     return b;
+  }
+
+  // What a month comes to once free months are spread over the lease. Only ever shown beside the real monthly cost, never judged.
+  function averagedCost(item) {
+    const free = num(item.listing.concession_months), cost = num(item.effective_monthly_cost), lease = num(item.listing.lease_months);
+    const term = lease !== null && lease > free ? lease : 12;
+    return free && free > 0 && free < term && cost !== null ? cost * (term - free) / term : null;
   }
 
   function priceLine(item) {
@@ -1034,13 +1127,19 @@
     if (item.cost_per_person === null) { box.append(el("b", "", "Rent not given")); return box; }
     box.append(el("b", "", fmtMoney(item.cost_per_person)), document.createTextNode(res > 1 ? " each" : " a month"));
     const months = num(item.listing.concession_months);
-    const more = [res > 1 ? `${fmtMoney(item.effective_monthly_cost)} in all` : "", months ? `${plural(months, "month")} free` : ""].filter(Boolean).join(", ");
+    const averaged = averagedCost(item);
+    const more = [res > 1 ? `${fmtMoney(item.effective_monthly_cost)} in all` : "", averaged !== null ? `averages ${fmtMoney(averaged / res)}${res > 1 ? " each" : ""} with ${plural(months, "month")} free` : ""].filter(Boolean).join(", ");
     if (more) box.append(el("span", "price-more", more));
     return box;
   }
 
-  const streetOf = (l) => `${String(l.address || "Address not given").split(",")[0]}${l.unit ? `, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}` : ""}`;
-  const NO_STREET = { unopened: "address not in the search results", no_address: "no street address in the ad" };
+  const streetOf = (l) => {
+    const street = String(l.address || "Address not given").split(",")[0];
+    if (!l.unit) return street;
+    const bare = street.replace(/\s+(?:#|apt\.?|unit)\s*(\S+)$/i, (all, unit) => (unit.toLowerCase() === String(l.unit).replace(/^(?:#|apt\.?|unit)\s*/i, "").toLowerCase() ? "" : all)); // "12 Oak St #2" with unit 2
+    return `${bare}, ${/^(unit|apt|#)/i.test(l.unit) ? "" : "unit "}${l.unit}`;
+  };
+  const NO_STREET = { unopened: "address not in the search results", no_address: "no street address given" };
   // An ad that gives only an area says so, because its pin and its commutes are then only roughly right
   const whereOf = (item) => (item.approximate ? [String(item.listing.address || "").split(",")[0], NO_STREET[item.approximate]].filter(Boolean).join(", ") : streetOf(item.listing));
 
@@ -1054,45 +1153,222 @@
     return names.length ? el("p", "home-fans", `Liked by ${names.join(", ")}`) : document.createDocumentFragment();
   }
 
-  // The ad's own photo, or a plain tile that says there is none, so a gap never looks like a loading error
+  // The copy to open: this one, unless it was last seen days ago and another site showed the home more recently
+  const daysSince = (l) => (l.observed_at ? (Date.now() - new Date(l.observed_at)) / 864e5 : 0);
+  function freshCopy(item) {
+    const copies = (item.also_on || []).map((c) => state.listings.find((x) => x.id === c.listing_id)).filter((x) => x && x.url && x.observed_at);
+    const best = copies.sort((a, b) => daysSince(a) - daysSince(b))[0];
+    return best && daysSince(item.listing) > 1.5 && daysSince(best) < daysSince(item.listing) ? best : item.listing;
+  }
+
+  // Every photo of the homes on screen. The list comes with one each; the rest are asked for once, when a home is shown.
+  const galleries = new Map();
+  let asking = new Set();
+  const copiesOf = (item) => [item.listing_id, ...(item.also_on || []).map((c) => String(c.listing_id))];
+  const coverOf = (item) => item.listing.photo_url || (item.also_on || []).map((c) => (state.listings.find((x) => x.id === c.listing_id) || {}).photo_url).find(Boolean) || null;
+  // The copy with the most photos is shown on its own, because sites resize the same pictures and mixing them would repeat every room
+  function photosOf(item) {
+    const most = copiesOf(item).map((id) => galleries.get(id) || []).sort((a, b) => b.length - a.length)[0];
+    const cover = coverOf(item);
+    return most.length ? most : cover ? [cover] : [];
+  }
+  function askPhotos(items) {
+    items.flatMap(copiesOf).forEach((id) => { if (!galleries.has(id)) { galleries.set(id, []); asking.add(id); } });
+    if (demo || !asking.size) { asking.clear(); return; }
+    const ids = [...asking];
+    asking = new Set();
+    for (let i = 0; i < ids.length; i += 60) {
+      const some = ids.slice(i, i + 60);
+      api(`/api/photos?${some.map((id) => `id=${encodeURIComponent(id)}`).join("&")}`).then((found) => {
+        Object.entries(found || {}).forEach(([id, urls]) => galleries.set(id, urls));
+        if (Object.keys(found || {}).length) document.dispatchEvent(new CustomEvent("photos", { detail: new Set(Object.keys(found)) }));
+      }).catch(() => some.forEach((id) => galleries.delete(id))); // asked again the next time they are drawn
+    }
+  }
+
+  function picture(src, onGone, eager) {
+    const img = document.createElement("img");
+    Object.assign(img, { src, alt: "", loading: eager ? "eager" : "lazy", decoding: "async", referrerPolicy: "no-referrer" });
+    if (onGone) img.addEventListener("error", onGone, { once: true });
+    return img;
+  }
+  // Four sites list their photos small but keep a large copy at a matching address; if that one is missing, the small one stays
+  const LARGE = [[/^(https:\/\/content\.domu\.com\/)styles\/\w+\/s3\/(.+)\.webp$/, "$1$2"], [/^(https:\/\/photos\.zillowstatic\.com\/fp\/\w+)-\w+\.(jpg|webp)$/, "$1-cc_ft_1536.jpg"],
+    [/^(https:\/\/ssl\.cdn-redfin\.com\/photo\/rent\/[\w-]+)\/islphoto\/genIsl\./, "$1/bigphoto/"],
+    [/^(https:\/\/ap\.rdcpix\.com\/.+-)w480_h360(\.\w+)$/, "$1w1280_h960$2"]];
+  function largePicture(src, onGone) {
+    const large = LARGE.reduce((url, [from, to]) => url.replace(from, to), src);
+    if (large === src) return picture(src, onGone, true);
+    const img = picture(large, () => { if (onGone) img.addEventListener("error", onGone, { once: true }); img.src = src; }, true);
+    return img;
+  }
+  const ARROW = (d) => `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>`;
+  const PREV = ARROW("M10 3 5 8l5 5"), NEXT = ARROW("m6 3 5 5-5 5");
+  function arrow(cls, label, icon, go) {
+    const b = el("button", `flip ${cls}`);
+    b.type = "button";
+    b.innerHTML = icon;
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", (e) => { e.stopPropagation(); go(); });
+    return b;
+  }
+
+  // A home without a photo shows the streets around it, from the same map the page already draws
+  function spotOf(item) {
+    const lat = num(item.listing.lat), lon = num(item.listing.lon);
+    if (demo || lat === null || lon === null || !(mapAllowed || remembers("goldblum-map"))) return [];
+    const box = el("span", `photo-spot${item.approximate ? " is-loose" : ""}`);
+    const across = 2 ** 15, turn = Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+    const x = ((lon + 180) / 360) * across, y = ((1 - turn / Math.PI) / 2) * across;
+    for (let tx = Math.floor(x - 0.7); tx <= Math.floor(x + 0.7); tx += 1) {
+      for (let ty = Math.floor(y - 0.5); ty <= Math.floor(y + 0.5); ty += 1) {
+        const tile = Object.assign(el("img"), { src: `https://tile.openstreetmap.org/15/${tx}/${ty}.png`, alt: "", loading: "lazy" });
+        tile.addEventListener("error", () => tile.remove());
+        Object.assign(tile.style, { left: `calc(50% + ${Math.round((tx - x) * 256)}px)`, top: `calc(50% + ${Math.round((ty - y) * 256)}px)` });
+        box.append(tile);
+      }
+    }
+    return [box];
+  }
+
+  // The home's photos, one at a time, or where it is when no site shows one, so a gap never looks like a loading error
   function photoOf(item, cls) {
-    const l = item.listing;
     const box = el("div", `photo ${cls || ""}`);
-    const photo = l.photo_url || (item.also_on || []).map((c) => (state.listings.find((x) => x.id === c.listing_id) || {}).photo_url).find(Boolean);
-    if (photo) {
-      const img = document.createElement("img");
-      Object.assign(img, { src: photo, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" });
-      img.addEventListener("error", () => { box.classList.add("is-none"); box.replaceChildren(el("span", "", "Photo didn’t load")); });
-      box.append(img);
-    } else { box.classList.add("is-none"); box.append(el("span", "", "No photo")); }
+    let at = 0;
+    const bare = (words) => {
+      box.classList.add("is-none");
+      const open = freshCopy(item);
+      const say = el("span", "photo-none", `${words}${open.url ? ` from ${sourceName(open.source)}. ` : ""}`);
+      if (open.url) say.append(Object.assign(el("a", "", "See the listing"), { href: open.url, target: "_blank", rel: "noopener noreferrer" }));
+      box.replaceChildren(...spotOf(item), say);
+    };
+    const draw = () => {
+      const all = photosOf(item);
+      if (!all.length && item.listing.building_photo) {
+        box.replaceChildren(picture(item.listing.building_photo, () => bare("No photo")), el("span", "photo-count", "Same building"));
+        return;
+      }
+      if (!all.length) { bare("No photo"); return; }
+      at = (at + all.length) % all.length;
+      const parts = [picture(all[at], () => bare("Photo didn’t load"))];
+      if (all.length > 1 && cls !== "is-column") {
+        const step = (by) => () => { at += by; draw(); };
+        parts.push(arrow("is-prev", "Photo before", PREV, step(-1)), arrow("is-next", "Next photo", NEXT, step(1)), el("span", "photo-count", `${at + 1} / ${all.length}`));
+        const frames = el("div", "frames");
+        all.slice(1, 4).forEach((src) => frames.append(picture(src, (e) => e.target.remove())));
+        parts.push(frames);
+      }
+      box.replaceChildren(...parts);
+    };
+    draw();
+    const ids = copiesOf(item);
+    document.addEventListener("photos", function late(e) {
+      if (!box.isConnected) { document.removeEventListener("photos", late); return; }
+      if (at === 0 && ids.some((id) => e.detail.has(id))) draw();
+    });
     return box;
   }
 
+  // An open home's photos: the first one large, four more beside it, and all of them at full size behind a click
+  function galleryBox(item) {
+    const all = photosOf(item);
+    if (!all.length && item.listing.building_photo) return photoOf(item, "is-building");
+    const box = el("div", `gallery has-${Math.min(all.length, 5)}`);
+    all.slice(0, 9).forEach((src, i) => {
+      const b = el("button", "gallery-shot");
+      b.type = "button";
+      b.setAttribute("aria-label", `Photo ${i + 1} of ${all.length}, full size`);
+      b.append((i ? picture : largePicture)(src, () => b.classList.add("is-gone"), i < 5));
+      b.addEventListener("click", () => openPhotos(item, i));
+      box.append(b);
+    });
+    if (all.length > 9) {
+      const more = el("button", "btn btn-line btn-sm gallery-all", `See all ${all.length} photos`);
+      more.type = "button";
+      more.addEventListener("click", () => openPhotos(item, 0));
+      box.append(more);
+    }
+    return box;
+  }
+  function openPhotos(item, start) {
+    const all = photosOf(item);
+    const box = document.createElement("dialog");
+    box.className = "lightbox";
+    box.setAttribute("aria-label", `Photos of ${nameOf(item)}`);
+    let at = start;
+    const stage = el("div", "lightbox-stage");
+    const count = el("span", "lightbox-count");
+    const strip = el("div", "lightbox-strip");
+    const show = (i) => {
+      at = (i + all.length) % all.length;
+      stage.replaceChildren(largePicture(all[at]));
+      count.textContent = `${at + 1} of ${all.length}`;
+      [...strip.children].forEach((b, n) => b.setAttribute("aria-current", String(n === at)));
+      if (strip.children[at]) strip.children[at].scrollIntoView({ block: "nearest", inline: "center" });
+    };
+    all.forEach((src, i) => {
+      const b = el("button", "lightbox-thumb");
+      b.type = "button";
+      b.setAttribute("aria-label", `Photo ${i + 1}`);
+      b.append(picture(src));
+      b.addEventListener("click", () => show(i));
+      strip.append(b);
+    });
+    const close = el("button", "btn btn-quiet btn-sm", "Close");
+    close.type = "button";
+    close.addEventListener("click", () => box.close());
+    const top = el("div", "lightbox-top");
+    top.append(el("b", "", nameOf(item)), count, close);
+    box.append(top, stage, strip);
+    if (all.length > 1) box.append(arrow("is-prev", "Photo before", PREV, () => show(at - 1)), arrow("is-next", "Next photo", NEXT, () => show(at + 1)));
+    box.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") show(at - 1); if (e.key === "ArrowRight") show(at + 1); });
+    stage.addEventListener("click", (e) => { if (e.target === stage) box.close(); });
+    let from = null; // a finger drawn sideways turns the photo
+    stage.addEventListener("touchstart", (e) => { from = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+    stage.addEventListener("touchend", (e) => {
+      if (!from || all.length < 2) return;
+      const { clientX, clientY } = e.changedTouches[0], x = clientX - from.clientX, y = clientY - from.clientY;
+      if (Math.abs(x) > 40 && Math.abs(x) > Math.abs(y) * 1.5) show(at + (x < 0 ? 1 : -1));
+    }, { passive: true });
+    box.addEventListener("close", () => box.remove());
+    document.body.append(box);
+    box.showModal();
+    show(start);
+  }
+
+  const sitesOf = (item) => [...new Set([item.listing.source, ...item.also_on.map((c) => c.source)].map(sourceName))];
+
   function homeCard(item, { best }) {
     const l = item.listing;
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
+    const where = l.title && [hood, whereOf(item)].filter(Boolean).join(", ");
+    const same = where && (where === name || where.startsWith(`${name}, unit `)); // the title is only the address
     const card = el("article", `home${item.eligible ? "" : " is-miss"}`);
     card.dataset.listing = item.listing_id;
     card.classList.toggle("is-selected", item.listing_id === selectedId);
     const main = el("div", "home-main");
     const title = el("h3", "home-name");
-    const open = el("button", "home-open", name);
+    const open = el("button", "home-open", same ? where : name);
     open.type = "button";
     open.dataset.key = "open";
     title.append(open);
-    if (best) title.append(el("span", "home-best", "Best match"));
-    main.append(title, el("p", "home-where", [hood, whereOf(item)].filter(Boolean).join(", ")), priceLine(item), el("p", "home-facts", factsOf(l)));
-    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
-    else if (item.price_flag) main.append(el("p", "home-note is-tight", "Far cheaper than similar apartments. See it before you send money."));
+    if (best) { card.classList.add("is-best"); title.append(el("span", "home-best", "Best match")); }
+    card.classList.toggle("is-saved", isSaved(item));
+    main.append(priceLine(item), title, el("p", "home-where", where && !same ? where : `On ${andWords(sitesOf(item))}`), el("p", "home-facts", factsOf(l)));
+    if (noteOf(item)) main.append(noteLine(item));
+    else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
-    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Ad doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
-    main.append(commuteLine(item), fansLine(item));
+    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note", `Doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
+    main.append(fansLine(item));
+    main.insertBefore(commuteLine(item), main.querySelector(".home-note"));
     card.append(photoOf(item), main, saveButton(item));
     card.addEventListener("click", (e) => { if (!e.target.closest("a, button:not(.home-open)")) openDetail(item.listing_id); });
     card.addEventListener("pointerenter", () => pinHover(item.listing_id, true));
     card.addEventListener("pointerleave", () => pinHover(item.listing_id, false));
     return card;
   }
+
+  document.addEventListener("photos", (e) => { if (selectedId && computeHomes().some((x) => x.listing_id === selectedId && copiesOf(x).some((id) => e.detail.has(id)))) renderDetail(); });
 
   const andWords = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
   const listWords = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
@@ -1141,93 +1417,118 @@
     if (!item) return;
     const l = item.listing;
     const res = residentsCount();
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
     const top = box.scrollTop;
     box.replaceChildren();
 
     const bar = el("div", "detail-bar");
-    const back = el("button", "text-btn is-link", "Back to the map");
+    const back = el("button", "text-btn is-link", window.matchMedia("(max-width: 960px)").matches && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
     back.type = "button";
     back.addEventListener("click", closeDetail);
-    bar.append(back, saveButton(item));
+    const actions = el("span", "detail-actions");
+    if (!isDropped(item)) {
+      const no = el("button", "btn btn-sm", "Not for us");
+      no.type = "button";
+      no.addEventListener("click", async () => {
+        const before = (l.pipeline || {}).stage || "found";
+        closeDetail();
+        if (await updateHome(item.listing_id, { stage: "dropped" })) offerUndo(`${nameOf(item)} is off your list.`, () => updateHome(item.listing_id, { stage: before }));
+      });
+      actions.append(no);
+    }
+    actions.append(saveButton(item));
+    bar.append(back, actions);
 
+    askPhotos([item]);
+    const gallery = galleryBox(item);
     const head = el("header", "detail-head");
-    head.append(photoOf(item, "is-wide"), priceLine(item), el("h2", "", hood ? `${name}, ${hood}` : name));
-    const where = [l.address, l.unit ? `Unit ${String(l.unit).replace(/^(unit|apt\.?|#)\s*/i, "")}` : null].filter(Boolean).join(", ");
-    if (where) head.append(el("p", "list-sub", where));
+    head.append(el("h2", "", hood ? `${name}, ${hood}` : name));
+    const where = !l.title ? String(l.address || "").split(",").slice(1).join(",").trim() : [l.address, l.unit ? `Unit ${String(l.unit).replace(/^(unit|apt\.?|#)\s*/i, "")}` : null].filter(Boolean).join(", ");
+    if (where) head.append(el("p", "detail-where", where));
     const misses = missesOf(item);
     if (misses.length) head.append(el("p", "home-note is-over", misses.join(", ")));
-    if (l.url) {
-      const go = el("a", "btn btn-ink", `See the ad on ${sourceName(l.source)}`);
-      Object.assign(go, { href: l.url, target: "_blank", rel: "noopener noreferrer" });
-      head.append(go);
-    } else head.append(el("p", "list-sub", l.synthetic ? "An invented apartment, so there is no ad to open." : `Listed on ${sourceName(l.source)}.`));
-    box.append(bar, head);
+
+    const facts = (rows, cls) => {
+      const dl = el("dl", cls || "facts");
+      rows.filter(Boolean).forEach(([k, v, tone]) => { const row = el("div"); row.append(el("dt", "", k), el("dd", tone || "", v)); dl.append(row); });
+      return dl;
+    };
+    // What it costs and where to see it stay in view beside the rest
+    const side = el("aside", "detail-side");
+    side.setAttribute("aria-label", "Rent and links");
+    const months = num(l.concession_months);
+    const fees = num(l.monthly_fees);
+    const budget = budgetEach();
+    side.append(priceLine(item));
+    const open = freshCopy(item);
+    if (open.url) {
+      const go = el("a", "btn btn-ink", `See it on ${sourceName(open.source)}`);
+      Object.assign(go, { href: open.url, target: "_blank", rel: "noopener noreferrer" });
+      side.append(go);
+      if (daysSince(open) > 1.5) side.append(el("p", "sec-note", `Last seen there ${fmtDate(open.observed_at)}, so it may be gone. Search again to check.`));
+    } else side.append(el("p", "sec-note", l.synthetic ? "An invented apartment, so there is no listing to open." : `Listed on ${sourceName(l.source)}.`));
+    const rent = item.effective_monthly_cost === null ? el("p", "sec-note", "The listing doesn’t give the rent.") : facts([
+      ["Advertised", `${fmtMoney(l.rent)} a month`],
+      ["Monthly fees", fees ? `+ ${fmtMoney(fees)}` : fees === 0 ? "None" : "Not given"],
+      fees ? ["You pay", `${fmtMoney(item.effective_monthly_cost)} a month`] : null,
+      res > 1 ? [`Split ${res} ways`, `${fmtMoney(item.cost_per_person)} each`] : null,
+      budget !== null ? [item.cost_per_person > budget ? "Over your limit by" : "Under your limit by", `${fmtMoney(Math.abs(budget - item.cost_per_person))}${res > 1 ? " each" : ""}`, item.cost_per_person > budget ? "is-over" : ""] : null,
+      months ? ["Free months", l.concession_text || plural(months, "month")] : null,
+      averagedCost(item) !== null ? ["Average with those", `${fmtMoney(averagedCost(item))} a month${res > 1 ? `, ${fmtMoney(averagedCost(item) / res)} each` : ""}`] : null,
+      num(l.one_time_fees) ? ["To move in", `${fmtMoney(l.one_time_fees)} in fees, once`] : null,
+    ]);
+    side.append(rent, alsoOn(item, open));
+
+    const main = el("div", "detail-main");
+    const body = el("div", "detail-body");
+    body.append(head, side, main);
+    box.append(bar, gallery, body);
 
     const section = (title, ...nodes) => {
       const s = el("section", "detail-sec");
-      s.append(el("h3", "", title), ...nodes.filter(Boolean));
-      box.append(s);
+      s.append(...(title ? [el("h3", "", title)] : []), ...nodes.filter(Boolean));
+      main.append(s);
     };
-    const facts = (rows) => {
-      const dl = el("dl", "facts");
-      rows.filter(Boolean).forEach(([k, v, cls]) => dl.append(el("dt", "", k), el("dd", cls || "", v)));
-      return dl;
-    };
+    const yes = (v, a, b) => (v === true ? a : v === false ? b : "Not given");
+    section("", facts([
+      ["Bedrooms", num(l.bedrooms) === 0 ? "Studio" : num(l.bedrooms) ?? "Not given"],
+      ["Bathrooms", num(l.bathrooms) ?? "Not given"],
+      ["Size", num(l.sqft) === null ? "Not given" : `${Math.round(l.sqft).toLocaleString()} sq ft`],
+      ["Free from", l.available_date ? (freeNow(l.available_date) ? "Now" : fmtDate(l.available_date)) : "Not given"],
+      ["Pets", yes(l.pets, "Allowed", "Not allowed")],
+      ["Parking", yes(l.parking, "Yes", "No")],
+    ], "fact-grid"), (l.amenities || []).length ? el("p", "sec-note", l.amenities.join(", ")) : null);
 
     if (item.commute && item.commute.people.length) {
       const names = personNames();
       const table = el("table", "commute-table");
       table.innerHTML = "<thead><tr><th>Who</th><th>There</th><th>Back</th><th>Bad day</th><th>Limit</th></tr></thead>";
-      const body = el("tbody");
+      const rows = el("tbody");
       item.commute.people.forEach((p) => {
         const d = (p.destinations || [])[0] || {};
         const min = (v) => (num(v) === null ? "—" : `${shownMinutes(num(v), num(p.max_minutes))}`);
         const tr = el("tr");
         const who = el("td");
-        who.append(el("b", "", names.get(String(p.person_id)) || p.person_id), el("span", "cell-sub", p.best_mode ? `by ${{ transit: "bus or train", drive: "car" }[p.best_mode] || p.best_mode}` : p.status === "no_trip" ? "no trip found" : "not timed"));
+        who.append(el("b", "", names.get(String(p.person_id)) || p.person_id), el("span", "cell-sub", p.best_mode ? byWords(p.best_mode) : p.status === "no_trip" ? "no trip found" : "not timed"));
         const cls = (v) => ({ over: "is-over", tight: "is-tight" })[capBand(num(v), num(p.max_minutes))] || "";
         const bad = Math.max(num(d.outbound_bad_day_minutes) ?? 0, num(d.return_bad_day_minutes) ?? 0) || null;
         tr.append(who, el("td", cls(d.outbound_minutes), min(d.outbound_minutes)), el("td", cls(d.return_minutes), min(d.return_minutes)), el("td", cls(bad), min(bad)), el("td", "", min(p.max_minutes)));
-        body.append(tr);
+        rows.append(tr);
       });
-      table.append(body);
+      table.append(rows);
       section("Commutes, in minutes", table, el("p", "sec-note", "Door to door from published timetables. A bad day is the slowest trip around your usual time, such as when you just miss the bus."),
         item.approximate ? el("p", "home-note is-tight", {
-          unopened: "Approximate. The search results don’t show a street address, so these start from a map pin that may only mark the neighborhood. The ad itself may give the address.",
-          no_address: "Approximate. The ad gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.",
-          loose_pin: "Approximate. The ad’s map pin is only near its address.",
+          unopened: "Approximate. The search results don’t show a street address, so these start from a map pin that may only mark the neighborhood. The listing itself may give the address.",
+          no_address: "Approximate. The listing gives no street address, so these start from its map pin, which may only mark the neighborhood. Ask for the address.",
+          loose_pin: "Approximate. The listing’s map pin is only near its address.",
         }[item.approximate]) : null);
     }
 
-    const months = num(l.concession_months);
-    const fees = num(l.monthly_fees);
-    const budget = budgetEach();
-    section("Rent", item.effective_monthly_cost === null ? el("p", "", "The ad doesn’t give the rent.") : facts([
-      ["Advertised", `${fmtMoney(l.rent)} a month`],
-      fees ? ["Monthly fees", `+ ${fmtMoney(fees)}`] : null,
-      months ? ["Free months", l.concession_text || plural(months, "month")] : null,
-      months || fees ? ["Works out at", `${fmtMoney(item.effective_monthly_cost)} a month`] : null,
-      res > 1 ? [`Split ${res} ways`, `${fmtMoney(item.cost_per_person)} each`] : null,
-      budget !== null ? ["Against your limit", `${fmtMoney(Math.abs(budget - item.cost_per_person))}${res > 1 ? " each" : ""} ${item.cost_per_person > budget ? "over" : "under"}`, item.cost_per_person > budget ? "is-over" : ""] : null,
-      num(l.one_time_fees) ? ["To move in", `${fmtMoney(l.one_time_fees)} in fees, once`] : null,
-    ]));
-
-    const yes = (v, a, b) => (v === true ? a : v === false ? b : "Not given");
-    section("The apartment", facts([
-      ["Bedrooms", num(l.bedrooms) ?? "Not given"],
-      ["Bathrooms", num(l.bathrooms) ?? "Not given"],
-      ["Size", num(l.sqft) === null ? "Not given" : `${Math.round(l.sqft).toLocaleString()} sq ft${res > 1 ? `, ${Math.round(l.sqft / res)} each` : ""}`],
-      ["Free from", l.available_date ? fmtDate(l.available_date).replace(/^now$/, "Now") : "Not given"],
-      ["Pets", yes(l.pets, "Allowed", "Not allowed")],
-      ["Parking", yes(l.parking, "Yes", "No")],
-    ]), (l.amenities || []).length ? el("p", "sec-note", l.amenities.join(", ")) : null);
-
     const ask = [...item.flags, item.price_flag ? item.price_flag.note : null].filter(Boolean);
     const unknown = unsaid(item);
-    if (unknown.length) ask.push(`Ask about the ${listWords(unknown).replace(/ or ([^,]*)$/, " and $1")}. The ad doesn’t say.`);
+    if (unknown.length) ask.push(`Ask about the ${listWords(unknown).replace(/ or ([^,]*)$/, " and $1")}. The listing doesn’t say.`);
     if (ask.length) {
-      const ul = el("ul", "plain-list is-tight");
+      const ul = el("ul", "plain-list");
       ask.forEach((t) => ul.append(el("li", "", t)));
       section("Check before you go", ul);
     }
@@ -1239,39 +1540,71 @@
       line.append(go);
       section("There’s a better one", line);
     }
-    if (item.also_on.length) section("Also listed", alsoOn(item));
+    const spot = spotMap(item);
+    if (spot) section("Where it is", spot);
     box.scrollTop = top;
   }
 
-  // "Also on Rentable $3,100": the same home on other sites, each with its own rent
-  function alsoOn(item) {
-    const line = el("p", "card-also");
-    const add = (copies, label) => copies.forEach((copy, i) => {
-      if (i) line.append(document.createTextNode(", "));
-      const text = label(copy, i);
-      if (!copy.url) { line.append(document.createTextNode(text)); return; }
-      const link = el("a", "", text);
-      link.href = copy.url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      line.append(link);
+  // The same home on other sites, one line a site, each with its own rent
+  function alsoOn(item, open) {
+    const lead = { listing_id: item.listing.id, source: item.listing.source, url: item.listing.url, rent: item.listing.rent };
+    const page = (c) => (c.url ? String(c.url).split("?")[0] : c.listing_id);
+    const sites = new Map(), pages = new Set([page({ ...open, listing_id: open.id })]); // one listing read in two ways is one link
+    [lead, ...item.also_on].filter((c) => c.listing_id !== open.id && !pages.has(page(c)) && pages.add(page(c)))
+      .forEach((c) => { const name = sourceName(c.source); sites.set(name, [...(sites.get(name) || []), c]); });
+    if (!sites.size) return document.createDocumentFragment();
+    const box = el("div", "card-also");
+    box.append(el("h3", "", "Also on"));
+    const list = el("ul");
+    const link = (copy, text) => {
+      const a = el(copy.url ? "a" : "span", "", text);
+      if (copy.url) Object.assign(a, { href: copy.url, target: "_blank", rel: "noopener noreferrer" });
+      return a;
+    };
+    sites.forEach((copies, site) => {
+      const row = el("li");
+      const names = el("span");
+      const name = site === sourceName(open.source) ? `${site} again` : site;
+      if (copies.length === 1) names.append(link(copies[0], name));
+      else names.append(name, ...copies.slice(0, 5).flatMap((c, i) => [i ? " " : ": ", link(c, String(i + 1))]));
+      const rents = copies.map((c) => num(c.rent) ?? num(c.effective_monthly_cost)).filter((r) => r !== null);
+      const low = Math.min(...rents), high = Math.max(...rents);
+      row.append(names, el("span", "", !rents.length ? "" : low === high ? fmtMoney(low) : `${fmtMoney(low)} to ${fmtMoney(high)}`));
+      list.append(row);
     });
-    const elsewhere = item.also_on.filter((c) => c.source !== item.listing.source);
-    const reposts = item.also_on.filter((c) => c.source === item.listing.source);
-    if (elsewhere.length) {
-      line.append(document.createTextNode("Also on "));
-      add(elsewhere, (copy) => {
-        const rent = num(copy.rent) ?? num(copy.effective_monthly_cost);
-        return `${sourceName(copy.source)}${rent !== null ? ` ${fmtMoney(rent)}` : ""}`;
-      });
-      if (reposts.length) line.append(document.createTextNode(". "));
+    box.append(list);
+    return box;
+  }
+
+  // The open home covers the big map, so it carries a small one: this home and everyone's work
+  let spot = null;
+  function spotMap(item) {
+    const at = [num(item.listing.lat), num(item.listing.lon)];
+    if (!mapReady || !window.L || at.includes(null)) return null;
+    if (!spot) {
+      const holder = el("div", "spot-map");
+      spot = { holder, map: null, layer: null, key: "" };
     }
-    if (reposts.length) {
-      line.append(document.createTextNode(`Posted ${reposts.length + 1} times on ${sourceName(item.listing.source)}: `));
-      add(reposts.slice(0, 5), (copy, i) => `ad ${i + 2}`);
-      if (reposts.length > 5) line.append(document.createTextNode(` and ${reposts.length - 5} more`));
-    }
-    return line;
+    requestAnimationFrame(() => {
+      if (!spot.holder.isConnected || !spot.holder.offsetWidth) return;
+      if (!spot.map) {
+        spot.map = window.L.map(spot.holder, { zoomControl: false, scrollWheelZoom: false, preferCanvas: true });
+        baseTiles(spot.map);
+        spot.layer = window.L.layerGroup().addTo(spot.map);
+        addSpecks(spot.map);
+      }
+      spot.map.invalidateSize({ pan: false });
+      const work = people().flatMap((p) => (p.destinations || []).filter((d) => num(d.lat) !== null && num(d.lon) !== null).map((d) => [p.name || p.id, [d.lat, d.lon]]));
+      const key = JSON.stringify([at, work]);
+      if (key === spot.key) return;
+      spot.key = key;
+      spot.layer.clearLayers();
+      const mark = (point, cls, words) => spot.layer.addLayer(window.L.marker(point, { interactive: false, keyboard: false, icon: window.L.divIcon({ className: cls, iconSize: null, html: el("span", "", words) }) }));
+      work.forEach(([who, point]) => mark(point, "work-pin", `${who}’s work`));
+      mark(at, "price-pin is-selected", item.cost_per_person === null ? "Here" : fmtMoney(item.cost_per_person));
+      spot.map.fitBounds(window.L.latLngBounds([at, ...work.map(([, point]) => point)]), { padding: [44, 30], maxZoom: 15, animate: false });
+    });
+    return spot.holder;
   }
 
   // ------------------------------------------------------------------ Homes: the map
@@ -1281,11 +1614,19 @@
 
   function ensureMap() {
     const invented = state.listings.length > 0 && state.listings.every((l) => l.synthetic === true);
-    const ask = !mapReady && !invented && !mapAllowed && !remembers("goldblum-map");
+    const ask = !mapReady && !demo && !invented && !mapAllowed && !remembers("goldblum-map");
     $("#map-gate").hidden = !ask;
     if (ask || !$("#side-pane").offsetParent) return; // hidden on a phone until it is asked for
     initLeaflet();
     updateMapMarkers();
+  }
+
+  function baseTiles(map) {
+    if (demo && demo.basemap(map)) return;
+    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+    }).addTo(map);
   }
 
   function initLeaflet() {
@@ -1293,29 +1634,76 @@
     const center = state.config.center || [41.8781, -87.6298];
     leafletMap = window.L.map("listing-map", { zoomControl: false, preferCanvas: true }).setView(center, 12);
     window.L.control.zoom({ position: "topright" }).addTo(leafletMap);
-    if (!(demo && demo.basemap(leafletMap))) {
-      window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors',
-        maxZoom: 19,
-      }).addTo(leafletMap);
-    }
+    baseTiles(leafletMap);
     leafletMap.createPane("zone").style.zIndex = 350; // over the map, under the homes
     markerLayer = window.L.layerGroup().addTo(leafletMap);
     leafletMap.on("zoomend", spreadPins);
+    leafletMap.on("moveend", () => { if (view.inMap) renderHomes(); });
+    $("#in-map").hidden = false;
     landmarkLayer = window.L.layerGroup().addTo(leafletMap);
     mapReady = true;
+    specks = addSpecks(leafletMap);
     $("#map-tools").hidden = !people().length;
     if (demo && people().length > 1 && !$("#zone-select").value) { $("#zone-select").value = "all"; switchZone(); }
   }
 
+  const onScreen = (l) => num(l.lat) !== null && num(l.lon) !== null && (!mapReady || leafletMap.getBounds().contains([l.lat, l.lon]));
+  function keepToMap(on) {
+    view.inMap = on;
+    $("#in-map-check").checked = on;
+  }
+
+  // Every listing in the city as one speck, under the prices: pale where a limit rules it out, dark where it could still fit
+  let specks = null;
+  function drawSpecks(map, layer) {
+    const size = map.getSize(), pad = 200, ratio = window.devicePixelRatio || 1;
+    const canvas = layer.canvas;
+    canvas.width = (size.x + pad * 2) * ratio;
+    canvas.height = (size.y + pad * 2) * ratio;
+    canvas.style.width = `${size.x + pad * 2}px`;
+    canvas.style.height = `${size.y + pad * 2}px`;
+    window.L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([-pad, -pad]));
+    const pen = canvas.getContext("2d");
+    pen.scale(ratio, ratio);
+    const r = { 9: 0.6, 10: 0.7, 11: 0.85, 12: 1.15, 13: 1.6, 14: 2.2, 15: 3 }[Math.round(map.getZoom())] || (map.getZoom() > 15 ? 4 : 0.5);
+    const homes = computeHomes().filter((x) => !isDropped(x) && num(x.listing.lat) !== null && num(x.listing.lon) !== null);
+    [["#adada4", (x) => !x.eligible], ["#4b4b47", (x) => x.eligible]].forEach(([color, test]) => {
+      pen.fillStyle = color;
+      pen.beginPath();
+      homes.forEach((x) => {
+        if (!test(x)) return;
+        const p = map.latLngToContainerPoint([x.listing.lat, x.listing.lon]);
+        if (p.x < -pad || p.y < -pad || p.x > size.x + pad || p.y > size.y + pad) return;
+        pen.moveTo(p.x + pad + r, p.y + pad);
+        pen.arc(p.x + pad, p.y + pad, r, 0, 6.3);
+      });
+      pen.fill();
+    });
+  }
+  function addSpecks(map) {
+    const layer = { canvas: document.createElement("canvas") };
+    map.createPane("specks").style.zIndex = 340;
+    map.getPane("specks").append(layer.canvas);
+    layer.draw = () => drawSpecks(map, layer);
+    map.on("moveend zoomend resize", layer.draw);
+    return layer;
+  }
+
+  // Dots are drawn on one canvas, because a whole city is thousands of them
+  const dotStyle = (item, on) => {
+    const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return { radius: on ? 7 : item.passes ? 4 : 3, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
+  };
+
   function pinHover(id, on) {
     const pin = pins.get(id);
+    if (pin && pin.dotOf) { pin.setStyle(dotStyle(pin.dotOf, on)); if (on) pin.bringToFront(); return; }
     if (!pin || !pin.getElement()) return;
     pin.getElement().classList.toggle("is-hover", on);
     pin.setZIndexOffset(on || id === selectedId ? 1000 : 0);
   }
 
-  // Homes on the same block would hide each other's price, so a label that lands on another moves aside a little
+  // Homes on the same block would hide each other's price: a label moves up or down a little, and past that it is a dot until you zoom in
   function spreadPins() {
     const taken = [];
     landmarkLayer.eachLayer((m) => { const at = leafletMap.latLngToLayerPoint(m.getLatLng()); taken.push([at.x, at.y, 64]); });
@@ -1323,12 +1711,13 @@
     pins.forEach((pin) => {
       const label = pin.getElement() && pin.getElement().firstChild;
       if (!label || !label.textContent) return;
+      pin.getElement().classList.remove("is-tight");
       const { x, y } = leafletMap.latLngToLayerPoint(pin.getLatLng());
       const w = label.offsetWidth || 56;
-      const tries = [[0, 0], [0, -25], [0, 25], [w, 0], [-w, 0], [w / 2, -25], [-w / 2, 25], [w / 2, 25], [-w / 2, -25]];
-      const [dx, dy] = tries.find(([a, b]) => !hits(x + a, y + b, w)) || [0, 0];
-      label.style.translate = `${dx}px ${dy}px`;
-      taken.push([x + dx, y + dy, w]);
+      const free = [0, -25, 25].find((dy) => !hits(x, y + dy, w));
+      label.style.translate = `0 ${free || 0}px`;
+      pin.getElement().classList.toggle("is-tight", free === undefined);
+      if (free !== undefined) taken.push([x, y + free, w]);
     });
   }
 
@@ -1341,9 +1730,11 @@
     const placed = onMap.filter((x) => num(x.listing.lat) !== null && num(x.listing.lon) !== null);
     const picked = selectedId && !placed.some((x) => x.listing_id === selectedId) ? computeHomes().filter((x) => x.listing_id === selectedId && num(x.listing.lat) !== null) : [];
     [...placed, ...picked].forEach((item, i) => {
-      const dot = i >= 60 || item.cost_per_person === null;
-      const icon = window.L.divIcon({ className: `price-pin${dot ? " is-dot" : ""}${item.eligible ? "" : " is-miss"}${item.listing_id === selectedId ? " is-selected" : ""}`, iconSize: null, html: `<span>${dot ? "" : fmtMoney(item.cost_per_person)}</span>` });
-      const pin = window.L.marker([num(item.listing.lat), num(item.listing.lon)], { icon, keyboard: false, title: nameOf(item), zIndexOffset: item.listing_id === selectedId ? 1000 : item.eligible ? 100 : 0 });
+      const at = [num(item.listing.lat), num(item.listing.lon)];
+      const dot = item.cost_per_person === null || (i >= 60 && item.listing_id !== selectedId);
+      const icon = dot ? null : window.L.divIcon({ className: `price-pin${item.eligible ? "" : " is-miss"}${item.listing_id === selectedId ? " is-selected" : ""}`, iconSize: null, html: `<span>${fmtMoney(item.cost_per_person)}</span>` });
+      const pin = dot ? window.L.circleMarker(at, dotStyle(item)) : window.L.marker(at, { icon, keyboard: false, title: nameOf(item), zIndexOffset: item.listing_id === selectedId ? 1000 : item.eligible ? 100 : 0 });
+      if (dot) pin.dotOf = item;
       pin.on("click", () => {
         openDetail(item.listing_id);
         const card = document.querySelector(`.home[data-listing="${CSS.escape(item.listing_id)}"]`);
@@ -1363,6 +1754,7 @@
     }
     drawZone();
     if (!mapFitted) fitMap();
+    if (specks) specks.draw();
     spreadPins();
   }
 
@@ -1371,7 +1763,9 @@
     leafletMap.invalidateSize({ pan: false });
     const size = leafletMap.getSize();
     if (!size.x || !size.y) return;
-    let homes = [...pins.values()].map((pin) => pin.getLatLng());
+    // Frame the homes that fit; one far-off maybe should not shrink them all into a corner
+    const fit = onMap.filter((x) => x.passes && pins.has(x.listing_id));
+    let homes = (fit.length > 4 ? fit.map((x) => pins.get(x.listing_id)) : [...pins.values()]).map((pin) => pin.getLatLng());
     if (!homes.length) return;
     // One address placed in the wrong state must not zoom the map out to the whole country
     const middle = (key) => homes.map((at) => at[key]).sort((a, b) => a - b)[Math.floor(homes.length / 2)];
@@ -1553,7 +1947,7 @@
     hr.append(corner);
     items.forEach((it) => {
       const th = el("th");
-      const [name, hood] = splitTitle(it.listing.title || it.listing.address || "Untitled");
+      const [name, hood] = namesOf(it.listing);
       const titleLine = el("span", "compare-col-title");
       titleLine.append(el("span", "compare-col-name", name));
       th.append(photoOf(it, "is-column"), titleLine, el("span", "compare-col-meta", hood || ""));
@@ -1602,7 +1996,7 @@
       frag.append(lines(main, `${fmtMoney(i.effective_monthly_cost)} a month in all`));
       if (gap !== null) frag.append(el("span", `cell-sub${gap < 0 ? " is-over" : ""}`, gap === 0 ? "right at your limit" : `${fmtMoney(Math.abs(gap))} ${gap < 0 ? "over" : "under"} your limit`));
       return frag;
-    }, { best: best(items.map((i) => i.cost_per_person), "min"), note: "Lowest", labelSub: "with fees and free months" });
+    }, { best: best(items.map((i) => i.cost_per_person), "min"), note: "Lowest", labelSub: "with monthly fees" });
     if (hourValue() !== null) {
       addRow("With commuting time", (i) => (i.true_monthly_cost === null ? lines("Unknown", null, "cell-quiet") : lines(el("span", "cell-figure", `${fmtMoney(i.true_monthly_cost)}/mo`))),
         { best: best(items.map((i) => i.true_monthly_cost), "min"), note: "Lowest", labelSub: `an hour at ${fmtMoney(hourValue())}` });
@@ -1643,9 +2037,9 @@
           const frag = document.createDocumentFragment();
           const main = el("span", "commute-cell");
           main.dataset.band = band || "under";
-          main.append(el("span", "cell-figure", `${it.approximate ? "about " : ""}${worst}`), el("span", "commute-cell-mode", band === "tight" || band === "over" ? ` min, limit ${cap}` : " min"));
+          main.append(el("span", "cell-figure", `${pr.rough || it.approximate ? "about " : ""}${worst}`), el("span", "commute-cell-mode", band === "tight" || band === "over" ? ` min, limit ${cap}` : " min"));
           frag.append(lines(main));
-          const sub = [pr.best_mode ? `By ${{ transit: "bus or train", drive: "car" }[pr.best_mode] || pr.best_mode}` : null, num(pr.bad_day_leg_minutes) !== null && Math.round(pr.bad_day_leg_minutes) > worst ? `${Math.round(pr.bad_day_leg_minutes)} on a bad day` : null].filter(Boolean).join(" · ");
+          const sub = [pr.best_mode ? byWords(pr.best_mode).replace(/^./, (c) => c.toUpperCase()) : null, num(pr.bad_day_leg_minutes) !== null && Math.round(pr.bad_day_leg_minutes) > worst ? `${Math.round(pr.bad_day_leg_minutes)} on a bad day` : null].filter(Boolean).join(" · ");
           if (sub) frag.append(el("span", "cell-sub", sub));
           return frag;
         }, { best: best(legs.map((pr) => (pr ? num(pr.worst_leg_minutes) : null)), "min"), note: "Shortest" });
@@ -1687,16 +2081,16 @@
 
   async function updateHome(id, changes) {
     try {
-      await post("/api/pipeline", { id, ...changes });
-      await loadState({ preserveForms: true, keepWeights: true });
-    } catch (err) { setNotice(err.message, "error"); }
+      marked(id, await post("/api/pipeline", { id, ...changes }));
+      return true;
+    } catch (err) { setNotice(err.message, "error"); return false; }
   }
 
   function savedRow(item) {
     const l = item.listing;
     const pipe = l.pipeline || {};
     const note = (l.annotation || {}).note || "";
-    const [name, hood] = splitTitle(l.title || l.address || "Untitled listing");
+    const [name, hood] = namesOf(l);
     const row = el("article", "saved");
     row.dataset.saved = item.listing_id;
 
@@ -1708,7 +2102,7 @@
     title.append(open);
     if (hood) title.append(el("span", "hood", hood));
     main.append(priceLine(item), title, el("p", "home-facts", factsOf(l)));
-    if (noteOf(item)) main.append(el("p", "home-note is-over", noteOf(item)));
+    if (noteOf(item)) main.append(noteLine(item));
 
     const status = el("div", "saved-status");
     const pick = el("select", "stage-select");
@@ -1819,7 +2213,7 @@
         const row = el("p", "passed-row");
         const back = el("button", "text-btn is-link", "Bring it back");
         back.type = "button";
-        back.addEventListener("click", () => updateHome(item.listing_id, { stage: "verified" }));
+        back.addEventListener("click", () => updateHome(item.listing_id, { stage: "found" })); // to the list, not to Saved
         row.append(el("span", "", `${nameOf(item)}${(item.listing.annotation || {}).note ? `. ${item.listing.annotation.note}` : ""}`), back);
         group.append(row);
       });
@@ -1988,26 +2382,154 @@
     });
   }
 
+  // ------------------------------------------------------------------ Sites read in the person's own Chrome
+  const Chrome = window.GoldblumChrome;
+  const IN_CHROME = ["zillow", "realtor", "redfin", "rentcafe", "zumper"];
+
+  const chromePlan = () => (demo || !state.config.city ? Promise.resolve(null) : api("/api/your-chrome").catch(() => null));
+
+  function copyButton(text) {
+    const button = el("button", "text-btn", "Copy");
+    button.type = "button";
+    button.addEventListener("click", async () => { await navigator.clipboard.writeText(text); button.textContent = "Copied"; });
+    return button;
+  }
+
+  // Says what reading them means before anybody adds it, then the three steps Chrome asks for.
+  function askForChrome(box, names) {
+    const open = el("button", "btn btn-quiet btn-sm", "Read them in my Chrome");
+    open.type = "button";
+    box.replaceChildren(el("p", "sec-note", `${andWords(names)} ${names.length === 1 ? "isn’t" : "aren’t"} read yet, because they only answer a real browser.`), open);
+    open.addEventListener("click", async () => {
+      open.disabled = true;
+      try {
+        const { folder } = await post("/api/your-chrome/folder", {});
+        const steps = el("ol", "chrome-steps");
+        const step = (words, copied) => { const li = el("li", "", words); if (copied) li.append(" ", el("code", "", copied), " ", copyButton(copied)); steps.append(li); };
+        if (!/Chrome\//.test(navigator.userAgent)) step("Open this page in Chrome instead of this browser:", location.origin);
+        step("Open a new tab in Chrome and go to", "chrome://extensions");
+        step("Turn on Developer mode, at the top right.");
+        step("Press Load unpacked and pick this folder:", folder);
+        box.replaceChildren(
+          el("p", "", "Goldblum opens one tab for each site and turns the pages. If a site asks whether you’re human, its tab comes forward and you answer. If a site refuses, Goldblum leaves it alone."),
+          el("p", "is-tight", "Most of these sites forbid reading them with a tool. One could block you, and this is the browser you use every day."),
+          el("p", "", "The extension can open only their search pages and this app. What it reads goes to Goldblum on this computer and nowhere else."),
+          steps, el("p", "sec-note", "Then come back here. This page notices by itself."));
+      } catch (err) { open.disabled = false; setNotice(err.message, "error"); }
+    });
+  }
+
+  // How much of what a site has was read, so a search that stopped early never looks finished
+  function readOf(s) {
+    const n = s.homes.toLocaleString();
+    const said = String(s.message || "").replace(s.name, "").replace(/^: /, "").trim();
+    const why = said ? ` ${said[0].toUpperCase()}${said.slice(1)}${/[.!?]$/.test(said) ? "" : "."}` : "";
+    if (!s.all_read && !s.homes && said) return why[1].toLowerCase() + why.slice(2);
+    if (!s.all_read) return `${s.found ? `read ${n} of its ${s.found.toLocaleString()} listings.` : `read ${plural(s.homes, "listing")}.`}${why}`;
+    if (!s.found || s.homes >= s.found) return `all ${s.homes === 1 ? "of its 1 listing" : `${n} of its listings`} that match were read.`;
+    return `all ${plural(s.pages, "page")} read, with ${plural(s.homes, "listing")}. The site’s own count is ${s.found.toLocaleString()}.`;
+  }
+
+  // New files are in the folder already, but Chrome only picks them up when the person reloads the extension.
+  const RELOAD = "The extension has changed. Open chrome://extensions, press the reload arrow on Goldblum for Chrome, then reload this page.";
+  let oldExtension = false;
+  async function checkExtension() {
+    const plan = Chrome.installed() ? await chromePlan() : null;
+    if (!plan || plan.version === Chrome.installed()) return;
+    await post("/api/your-chrome/folder", {}).catch(() => {});
+    oldExtension = runActive || !Chrome.update(plan.version);
+    if (oldExtension) renderHomes();
+  }
+
+  async function renderChromeSites() {
+    const plan = await chromePlan();
+    const sites = plan ? plan.sites : [];
+    $("#chrome-sites").hidden = !sites.length;
+    if (!sites.length) return;
+    const ready = Chrome.installed();
+    $("#chrome-list").replaceChildren(...sites.map((s) => {
+      const line = el("div", "source-item");
+      const refused = s.status === "refused";
+      const right = el("span", "source-state");
+      right.append(el("span", "muted-note", !s.on ? "Off" : refused ? "Refused" : s.homes ? `${s.homes.toLocaleString()}${s.found > s.homes ? ` of ${s.found.toLocaleString()}` : ""} listings last time` : ready ? "Ready" : "Not added yet"));
+      const flip = el("button", "text-btn", s.on && !refused ? "Turn off" : "Turn on");
+      flip.type = "button";
+      flip.setAttribute("aria-label", `${flip.textContent} ${s.name}`);
+      flip.addEventListener("click", async () => {
+        flip.disabled = true;
+        try { await post("/api/your-chrome/switch", { site: s.site, on: !s.on || refused }); renderChromeSites(); } catch (err) { flip.disabled = false; setNotice(err.message, "error"); }
+      });
+      right.append(flip);
+      line.append(el("strong", "", s.name), right);
+      return line;
+    }));
+    if (!ready) askForChrome($("#chrome-ask"), sites.map((s) => s.name));
+    else if (ready === plan.version) $("#chrome-ask").replaceChildren(el("p", "sec-note", "The extension is added. These are read each time you search."));
+    else {
+      await post("/api/your-chrome/folder", {}).catch(() => {}); // puts the new files where Chrome looks for them
+      $("#chrome-ask").replaceChildren(el("p", "is-tight", RELOAD));
+    }
+  }
+
+  // The same offer under the first form, so nobody finds out afterwards that Zillow was left out.
+  async function renderStartChrome() {
+    const box = $("#start-chrome");
+    const plan = demo ? null : await api("/api/your-chrome").catch(() => null);
+    const names = plan ? plan.sites.filter((s) => s.on && s.status !== "refused").map((s) => s.name) : IN_CHROME.slice(0, 4).map((site) => SITES_IN_CHROME[site]);
+    box.hidden = Boolean(demo);
+    if (demo) return;
+    if (Chrome.installed()) box.replaceChildren(el("p", "sec-note", `It will also read ${andWords(names.length ? names : ["no other site"])} in this Chrome, for a US city. Your list grows as they answer.`));
+    else askForChrome(box, names.length ? names : ["Zillow", "Realtor.com", "Redfin", "RentCafe"]);
+  }
+
+  let reading = null; // the sites open in tabs right now
+  function watchChrome(status) {
+    if (reading || !status.running || !status.reading || sessionStorage.getItem("goldblum-reading") !== status.started_at) return;
+    reading = Chrome.read({ api, post, changed: renderChromeRun });
+  }
+
+  function renderChromeRun(rows, over) {
+    const box = $("#run-chrome");
+    box.hidden = !rows.length || over;
+    box.replaceChildren(...rows.map((r) => {
+      const li = el("li");
+      li.dataset.state = r.state;
+      const ads = `${r.homes.toLocaleString()}${r.found ? ` of ${r.found.toLocaleString()}` : ""} listings`;
+      const said = r.state === "waiting" ? "is asking whether you’re human. Answer it in its tab and the search carries on."
+        : r.state === "reading" ? (r.homes ? `${ads} so far, page ${r.pages + 1}${r.of ? ` of ${r.of}` : ""}` : "opening")
+        : r.message ? r.message.replace(r.name, "").replace(/^: /, "").trimStart() : readOf(r);
+      li.append(el("b", "", r.name), " ", el("span", "", said));
+      const act = (label, run) => { const b = el("button", "text-btn", label); b.type = "button"; b.setAttribute("aria-label", `${label}: ${r.name}`); b.addEventListener("click", run); li.append(" ", b); };
+      if (r.state === "waiting") act("Go to it", () => reading.show(r.site));
+      if (r.state !== "done") act("Skip", () => reading.skip(r.site));
+      return li;
+    }));
+  }
+
+  const MANAGERS = ["appfolio", "managebuilding", "showmojo"];
   function renderSourcesPanel() {
     const list = $("#source-run-list");
+    const managers = $("#source-rest-list"); // a big city has over a hundred of these, so they fold away under one line
     list.replaceChildren();
+    managers.replaceChildren();
     const sources = state.config.sources || [];
     const runs = state.status.runs || [];
     const latest = new Map();
     runs.forEach((r) => { if (r.source && !latest.has(r.source)) latest.set(r.source, r); });
 
+    renderChromeSites();
     if (!sources.length) {
       list.append(el("div", "source-item", "No sources yet. Saving a brief for a city adds the ones Goldblum knows, or add your own below."));
     } else {
-      sources.forEach((s) => {
+      sources.filter((s) => !(s.adapter === "assisted" && IN_CHROME.includes(s.browser_recipe))).forEach((s) => {
         const run = latest.get(s.id);
         const row = el("div", "source-item");
         const left = el("span");
         const dot = el("span", "source-dot");
         dot.dataset.status = run && s.enabled ? run.status : "ready";
-        left.append(dot, el("strong", "", s.name || s.id), document.createTextNode(` (${s.adapter})`));
+        left.append(dot, el("strong", "", s.name || s.id), document.createTextNode({ json: " from a file", assisted: " read with your agent" }[s.adapter] || ""));
         const right = el("span", "source-state");
-        right.append(el("span", "muted-note", !s.enabled ? "Off" : run ? `${run.status} · ${run.count} listings` : "Ready"));
+        right.append(el("span", "muted-note", !s.enabled ? "Off" : !run ? "Ready" : ["success", "complete", "empty"].includes(run.status) ? plural(run.count, "listing") : run.count ? `${plural(run.count, "listing")}, not all read` : "Couldn’t be read"));
         if (s.adapter !== "assisted") { // those are read in the user's own browser, so there is nothing to switch
           const flip = el("button", "text-btn", s.enabled ? "Turn off" : "Turn on");
           flip.type = "button";
@@ -2022,9 +2544,12 @@
           right.append(flip);
         }
         row.append(left, right);
-        list.append(row);
+        (MANAGERS.includes(s.adapter) ? managers : list).append(row);
       });
     }
+
+    $("#source-rest").hidden = !managers.children.length;
+    $("#source-rest summary").textContent = `Property managers’ own sites (${managers.children.length})`;
 
     const assisted = $("#assisted-plan");
     assisted.replaceChildren();
@@ -2039,6 +2564,7 @@
 
   // ------------------------------------------------------------------ First search: one form, then live progress
   let runActive = false;
+  let firstRun = false; // nothing was saved before this search
   let startSkipped = false;
   const TRAVEL = [["transit", "Bus or train"], ["bike", "Bike"], ["transit or bike", "Bus, train or bike"], ["walk", "Walk"], ["drive", "Drive"]];
 
@@ -2115,7 +2641,7 @@
       });
       (state.config.not_placed || []).forEach((p) => rows.push({ name: p.name, place: p.place, minutes: p.minutes, how: howOf(p.modes || []), lost: true, why: p.why, maybe: p.maybe }));
       (state.config.at_home || []).forEach((name) => rows.push({ name }));
-      const count = Math.max(1, rows.length ? num(search.residents) || 0 : 0, rows.length);
+      const count = Math.max(1, rows.length || num(search.budget_per_person) !== null ? num(search.residents) || 0 : 0, rows.length);
       while (rows.length < count) rows.push({});
       rows.forEach(addStartPerson);
     }
@@ -2128,6 +2654,7 @@
     $("#start-sites").textContent = `It will read ${[...new Set(sites)].join(", ").replace(/, ([^,]*)$/, " and $1")}. To leave one out, open the full setup below.`;
     $("#start-skip-text").textContent = state.listings.length ? "Nothing to change?" : "Already have listings, or want to set each source by hand?";
     $("#start-skip").textContent = state.listings.length ? "Back to the apartments" : "Open the full setup";
+    renderStartChrome();
     document.body.classList.add("is-starting");
     $("#start").hidden = false;
     window.scrollTo(0, 0);
@@ -2175,7 +2702,8 @@
   async function startRun(ask) {
     setNotice("");
     try {
-      const status = await post("/api/find", ask);
+      const status = await post("/api/find", !demo && Chrome.installed() ? { ...ask, your_chrome: true } : ask);
+      if (!demo) sessionStorage.setItem("goldblum-reading", status.started_at); // this tab reads them, also after a reload
       closeStart();
       if (demo) { startSkipped = true; await loadState(); switchTab("homes"); return; }
       watchRun(status, !state.listings.length);
@@ -2189,6 +2717,7 @@
 
   function watchRun(status, first) {
     runActive = true;
+    firstRun = status.first;
     document.body.classList.toggle("is-first-run", first);
     $("#run").hidden = false;
     $("#run-steps").open = first;
@@ -2199,9 +2728,21 @@
     $("#run-close").hidden = true;
     $("#top-refresh-btn").disabled = true;
     renderRun(status);
+    let shown = 0;
     const poll = async () => {
       try { status = await api("/api/find/status"); } catch (_) { setTimeout(poll, 3000); return; } // the program may be busy or restarting
+      if (status.running && status.changes > shown && !saving && !unsaved) { // each site's apartments join the list as it answers
+        shown = status.changes;
+        await loadState({ keepWeights: !first, preserveForms: !first });
+        if (first && state.listings.length) {
+          first = false;
+          document.body.classList.remove("is-first-run");
+          $("#run-steps").open = false;
+          switchTab("homes");
+        }
+      }
       renderRun(status);
+      watchChrome(status);
       if (status.running) setTimeout(poll, 1000);
       else await endRun(status, first);
     };
@@ -2209,12 +2750,16 @@
   }
 
   async function endRun(status, first) {
-    runActive = false;
+    runActive = firstRun = false;
+    if (reading) reading.stop();
+    reading = null;
+    $("#run-chrome").hidden = true;
     document.body.classList.remove("is-first-run");
     $("#run-stop").hidden = true;
     $("#run-change").hidden = Boolean(status.error && !state.listings.length);
     $("#run-close").hidden = false;
     $("#top-refresh-btn").disabled = false;
+    if (unsaved) await saveLimits(); // changed while the search was still writing
     await loadState({ keepWeights: !first, searched: true });
     if (status.needs_answer) { // the form says what is missing beside each person, so the box above it would only repeat that
       $("#run").hidden = true;
@@ -2242,7 +2787,7 @@
     line.classList.toggle("is-warn", Boolean(status.error));
     if (status.running) {
       const seconds = Math.max(0, (Date.now() - Date.parse(status.started_at)) / 1000);
-      title.textContent = state.listings.length ? "Looking for new apartments" : "Finding your apartments";
+      title.textContent = firstRun ? "Finding your apartments" : "Looking for new apartments";
       $("#run-time").textContent = clock(seconds);
       line.textContent = `${now ? `${now.label}. ${now.message}` : "Starting"}`;
     } else {
@@ -2310,8 +2855,13 @@
       if (first) first.focus({ preventScroll: true });
     });
     $("#misses-btn").addEventListener("click", () => { view.misses = !view.misses; mapFitted = false; renderHomes(); });
+    $("#map-peek").addEventListener("click", () => $("#view-toggle").click());
+    let listAt = 0;
     $("#view-toggle").addEventListener("click", () => {
-      const map = document.body.classList.toggle("is-map");
+      const map = !document.body.classList.contains("is-map");
+      if (map) listAt = scrollY;
+      document.body.classList.toggle("is-map", map);
+      scrollTo(0, map ? 0 : listAt); // back where they were in the photos
       $("#view-toggle").textContent = map ? "List" : "Map";
       window.scrollTo(0, 0);
       if (!map) return;
@@ -2322,6 +2872,7 @@
 
     $("#load-map-btn").addEventListener("click", () => { remembers("goldblum-map", "yes"); mapAllowed = true; ensureMap(); });
     $("#zone-select").addEventListener("change", switchZone);
+    $("#in-map-check").addEventListener("change", (e) => { keepToMap(e.target.checked); renderHomes(); });
     watchMapSize();
     $("#locate-listings-btn").addEventListener("click", async () => {
       const btn = $("#locate-listings-btn");
@@ -2368,7 +2919,7 @@
         setNotice(res.message);
         await loadState({ preserveForms: true, keepWeights: true });
       } catch (err) { setNotice(err.message, "error"); }
-      finally { btn.disabled = false; btn.textContent = "Check the ads now"; }
+      finally { btn.disabled = false; btn.textContent = "Check the listings now"; }
     });
 
     const refresh = () => {
@@ -2534,9 +3085,15 @@
   }
 
   bindEvents();
+  window.addEventListener("message", (e) => {
+    if (e.source !== window || !e.data || e.data.from !== "goldblum-extension" || e.data.type !== "ready") return;
+    if (!$("#start").hidden) renderStartChrome();
+    if (state.config.city) renderChromeSites();
+  });
   const TABS = { map: "homes", shortlist: "homes", pipeline: "saved", homes: "homes", saved: "saved", compare: "compare", brief: "brief" }; // old links still land
   switchTab(TABS[location.hash.slice(1)] || "homes", { step: "replaceState" });
   loadState().then(async () => {
+    if (!demo) setTimeout(checkExtension, 500); // the extension marks the page a moment after it opens
     if (demo) return;
     try {
       const status = await api("/api/find/status");

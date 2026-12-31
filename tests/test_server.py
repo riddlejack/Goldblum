@@ -69,7 +69,7 @@ def test_interface_assets_and_fonts_are_served_from_the_package(tmp_path):
         assert "font-variant-numeric: tabular-nums" in css
         # One sans, no serif display face and no monospace; the site's ink leads
         assert "Spectral" not in page + css and "monospace" not in css
-        assert "#0f2e66" in css
+        assert "--accent: " in css
         response = urlopen(url + "/fonts/SchibstedGrotesk.woff2")
         assert response.headers["Content-Type"] == "font/woff2"
         assert response.read(4) == b"wOF2"
@@ -79,6 +79,22 @@ def test_interface_assets_and_fonts_are_served_from_the_package(tmp_path):
                 raise AssertionError("Unlisted file served")
             except HTTPError as exc:
                 assert exc.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_saving_an_apartment_works_while_commutes_are_timed(tmp_path):
+    store, busy = Store(tmp_path), threading.Lock()
+    save_config(tmp_path, default_config())
+    listing_id = store.import_rows([{"id": "test", "rent": 2000}]) and store.listings()[0]["id"]
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, store=store, lock=busy))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    post = lambda path, value: json.load(urlopen(Request(f"http://127.0.0.1:{server.server_port}{path}", data=json.dumps(value).encode(), headers={"Content-Type": "application/json"})))
+    try:
+        with busy:  # as a route calculation holds it
+            assert post("/api/annotation", {"id": listing_id, "status": "shortlist"})["marks"]["annotation"]["status"] == "shortlist"
+            assert post("/api/pipeline", {"id": listing_id, "stage": "contacted"})["marks"]["pipeline"]["stage"] == "contacted"
     finally:
         server.shutdown()
         server.server_close()

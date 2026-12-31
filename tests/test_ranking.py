@@ -6,7 +6,7 @@ import pytest
 
 from housing.ranking import fair_rent_split, score_all, score_listing
 from housing.search import validate_search
-from housing.store import _parse_address, duplicate_groups
+from housing.store import _parse_address, duplicate_groups, share_photos
 
 
 def trip(person, minutes, cap, days=5):
@@ -127,6 +127,23 @@ def test_an_unknown_fact_is_never_a_loss(change):
     assert ranked([home("a:1", rent=2000), home("a:2", **change)], ranks)["a:2"]["beaten_by"] is None
 
 
+def test_an_ad_far_cheaper_than_the_same_address_on_another_site_is_marked():
+    config = {"people": [], "search": {"residents": 1}, "sources": [{"id": "zil", "name": "Zillow"}]}
+    street = {"address": "1400 S Example Ave, Springfield", "grain": "unit"}
+    dear, cheap = home("zil:1", **street, unit="4B", rent=2300), home("cl:2", **street, unit="4B", rent=1200)
+    flags = lambda *rows: {key: row["price_flag"] for key, row in ranked(rows, [], config).items() if row["price_flag"]}
+    found = flags(dear, cheap)
+    assert list(found) == ["cl:2"] and found["cl:2"]["elsewhere"]["listing_id"] == "zil:1"
+    assert found["cl:2"]["short"] == "Check this: $1,200 here, $2,300 on Zillow" and "the same unit at $2,300" in found["cl:2"]["note"]
+    assert "the same address at $2,300" in flags(dear, {**cheap, "unit": None})["cl:2"]["note"]
+    # A smaller gap, another unit, another size, another town, the same site, or a price that isn't for everybody.
+    for change in ({"rent": 1700}, {"unit": "9C"}, {"bedrooms": 1}, {"address": "1400 S Example Ave, Shelbyville"}, {"source": "zil"},
+                   {"amenities": ["Income-restricted"]}, {"amenities": ["Room in a shared home"]}, {"grain": "property"}, {"grain": "floorplan", "unit": None}):
+        assert flags(dear, {**cheap, **change}) == {}, change
+    # A building with other homes at about the low price is a building with a range of prices.
+    assert flags({**dear, "unit": None}, cheap, home("cl:3", **street, unit="2A", rent=1250)) == {}
+
+
 def test_beaten_by_holds_back_when_the_other_home_is_not_provably_better():
     same = [commute(i, trip("ana", 20, 40), trip("ben", 20, 40)) for i in ("a:1", "a:2")]
     # Its own size is unknown, somebody travels a minute longer, it is off the market, or the gain is trivial.
@@ -172,6 +189,30 @@ def test_same_home_is_recognised_across_address_styles():
     assert ids(flat, home("ru:2", address="12 Example Rd, London", unit="3", rent=1500)) == [["ru:2", "uk:1"]]
 
 
+def test_one_ad_read_two_ways_is_one_home_even_without_a_street_number():
+    ad = {"url": "https://rentals.example/listings/7", "address": "N Oak St #0303, Springfield, IL 62701", "unit": "0303", "grain": "unit", "rent": 3000, "bedrooms": 3, "bathrooms": 2}
+    rows = [{**ad, "id": "a:7", "source": "a"}, {**ad, "id": "a-window:7", "source": "a-window", "url": ad["url"] + "?ref=1", "rent": 2950}]
+    assert duplicate_groups(rows) == [["a:7", "a-window:7"]]
+    # A building's page can hold several homes of one size, and without a unit the link alone says nothing
+    unnamed = [{**row, "unit": None, "address": "N Oak St, Springfield, IL 62701"} for row in rows]
+    assert duplicate_groups([*unnamed, {**unnamed[0], "id": "a:8", "rent": 2900}]) == []
+
+
+def test_a_building_named_by_a_number_still_gives_its_street_address():
+    assert _parse_address("731 Oak by Sample Living, 731 S Oak Ct APT 710, Springfield, IL 62701")["street"] == "731 s oak ct"
+
+
+def test_a_home_without_a_photo_borrows_one_from_its_building_and_keeps_it_apart():
+    row = {"url": None, "observed_at": "2026-12-28", "photo_url": None}
+    rows = [{**row, "id": "a", "address": "12 S Oak Ct, Springfield, IL 62701"},
+            {**row, "id": "b", "address": "12 S Oak Ct APT 4, Springfield, IL 62701", "photo_url": "https://images.rentable.co/b.jpg"},
+            {**row, "id": "c", "address": "12 S Oak Ct, Riverton, IL 62561"}, {**row, "id": "d", "address": "Oak Ct, Springfield, IL 62701"},
+            {**row, "id": "e", "address": "12 S Oak Ct APT 4, Springfield, IL 62701"}]
+    share_photos(rows, [["b", "e"]])
+    assert [r.get("building_photo") for r in rows] == ["https://images.rentable.co/b.jpg", None, None, None, None]
+    assert rows[0]["photo_url"] is None
+
+
 def test_a_postcode_is_not_a_street_address():
     for text in ("Examplestrasse, 10115 Berlin", "Example House, Docklands, E99 9XX", "Example Ave, Toronto, M0X 0X0", "10115 Berlin"):
         assert _parse_address(text)["street"] == ""
@@ -188,9 +229,49 @@ def test_unit_missing_on_one_site_groups_only_when_unambiguous():
     # A second home in the building, on either site, makes the bare listing ambiguous.
     assert ids(named, bare, home("zil:3", address=street, unit="2", grain="unit")) == []
     assert ids(named, bare, home("cl:4", address=street)) == []
+    # Unless only one of them has its exact rent, and its baths or its exact square feet agree.
+    dearer = home("zil:3", address=street, unit="2", grain="unit", rent=named["rent"] + 40)
+    assert ids(named, bare, dearer) == [["cl:2", "zil:1"]]
+    assert ids(named, {**bare, "bathrooms": None}, dearer) == [["cl:2", "zil:1"]]
+    assert ids(named, {**bare, "bathrooms": None, "sqft": None}, dearer) == []
+
+
+def test_a_unit_number_with_padding_is_the_same_unit():
+    street = "1400 S Example Ave, Springfield"
+    for one, two in (("0917", "917"), ("03S", "3S"), ("06-506", "6-506")):
+        assert ids(home("zil:1", address=street, unit=one, grain="unit"), home("cl:2", address=street, unit=two, grain="unit")) == [["cl:2", "zil:1"]]
+    assert ids(home("zil:1", address=street, unit="100", grain="unit"), home("cl:2", address=street, unit="1", grain="unit")) == []
+
+
+def test_the_rest_of_a_building_still_needs_the_same_rent():
+    street = "1400 S Example Ave, Springfield"
+    named, bare = home("zil:1", address=street, unit="1", grain="unit"), home("cl:2", address=street)
     assert ids(named, {**bare, "rent": 3300}) == []
     assert ids(named, {**bare, "bedrooms": None}) == []
-    assert ids(named, {**bare, "grain": "floorplan"}) == []
+    # An ad for every home of this size is covered by the nearest priced one, and never joins two homes together.
+    size = {**bare, "grain": "floorplan"}
+    assert ids(named, size) == [["cl:2", "zil:1"]]
+    assert ids(named, size, home("zil:3", address=street, unit="2", grain="unit", rent=named["rent"] * 1.01)) == [["cl:2", "zil:1"]]
+    assert ids(named, {**size, "rent": named["rent"] * 1.1}) == []
+
+
+def test_a_unit_that_repeats_the_house_number_is_the_same_unit():
+    street = "952 W Example Ave, Chicago, IL 60640"
+    plain = home("domu:1", address=street, unit="505", grain="unit")
+    assert ids(plain, home("af:2", address="952 W. Example Ave. - 952-505, Chicago, IL 60640", grain="unit")) == [["af:2", "domu:1"]]
+    assert ids(plain, home("af:2", address=street, unit="952-505", grain="unit")) == [["af:2", "domu:1"]]
+    assert ids(plain, home("af:2", address=street, unit="952-506", grain="unit")) == []
+    for address, unit in (("7612 S Example Ave, 2E, Chicago, IL 60649", "2e"), ("5527 S. Example Ave - 1F, Chicago, IL", "1f"),
+                          ("6700 S Example Ave Apt GDN, Chicago, IL", "gdn"), ("7201 S Example Dr - 409-1, Chicago, IL", "4091"),
+                          ("10 Example Rd, E1, London", ""), ("1204 W Example St, Chicago, IL", "")):
+        assert _parse_address(address)["unit"] == unit
+
+
+def test_a_postcode_two_sites_disagree_on_is_settled_by_the_pins():
+    one = home("domu:1", address="6343 N Example Ave, Chicago, IL 60645", unit="3E", grain="unit", lat=41.9972, lon=-87.6883)
+    two = home("redfin:2", address="6343 N Example Ave, Chicago, IL 60659", unit="3E", grain="unit", lat=41.9972, lon=-87.6884)
+    assert ids(one, two) == [["domu:1", "redfin:2"]]
+    assert ids(one, {**two, "lat": 42.01}) == []
 
 
 def test_one_building_on_two_sites_is_one_home_per_size():
@@ -200,7 +281,7 @@ def test_one_building_on_two_sites_is_one_home_per_size():
     assert ids(one, two) == [["aptlist:2", "rentable:1"]]
     assert ids(one, {**two, "rent": None}) == [["aptlist:2", "rentable:1"]]
     assert ids(one, {**two, "grain": "unit", "title": street, "unit": None}) == [["aptlist:2", "rentable:1"]]
-    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204"}, {"source": "rentable"}):
+    for other in ({"rent": one["rent"] * 1.5}, {"bedrooms": 9}, {"address": "1202 Invented Ln, Austin, TX"}, {"grain": "unit", "unit": "204", "rent": one["rent"] * 1.1}, {"source": "rentable"}):
         assert ids(one, {**two, **other}) == []
 
 
@@ -284,3 +365,11 @@ def test_income_limited_homes_rank_after_open_ones_unless_asked():
     assert [r["listing_id"] for r in score_all(homes, config)] == ["1", "2"]
     config["search"]["income_restricted"] = "exclude"
     assert [r["eligible"] for r in score_all(homes, config)] == [True, False]
+
+
+def test_a_page_read_as_a_range_and_by_size_does_not_count_the_building_again():
+    page = {"address": "1200 Invented Ln, Austin, TX", "url": "https://x.test/loft", "bathrooms": None, "sqft": None}
+    whole = home("rentable:7", **page, grain="property", bedrooms=None, rent=None)
+    one, two = home("rentable:7-1bed", **page, grain="floorplan", bedrooms=1, rent=1500), home("rentable:7-2bed", **page, grain="floorplan", bedrooms=2, rent=1900)
+    assert ids(whole, one, two) == [["rentable:7", "rentable:7-1bed"]]
+    assert ids({**whole, "url": "https://x.test/other"}, one, two) == []

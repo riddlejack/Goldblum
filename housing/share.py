@@ -40,7 +40,7 @@ def _commute(commute: dict[str, Any] | None, labels: dict[str, str], approximate
             continue
         band = limit_band(worst, limit) or "under"
         limit_words = f", limit {limit:g}" if band != "under" else ""
-        trips.append(f'<span data-band="{band}">{escape(name)} {"about " if approximate else ""}<b>{shown_minutes(worst, limit)} min</b>{limit_words}</span>')
+        trips.append(f'<span data-band="{band}">{escape(name)} {"about " if approximate or person.get("rough") else ""}<b>{shown_minutes(worst, limit)} min</b>{limit_words}</span>')
         slow = person.get("bad_day_leg_minutes")
         if slow is not None and limit is not None and worst <= limit < round(slow):  # a trip that only sometimes breaks the limit
             bad.append(f"{escape(name)} {round(slow)}")
@@ -137,7 +137,7 @@ def render_share_html(
             standing += f", {tour}"
         over = _over(item, row, search, residents, money)
         if (row.get("pipeline") or {}).get("live_status") == "unavailable":
-            over.insert(0, "The ad is gone")
+            over.insert(0, "The listing is gone")
         extra = []
         elsewhere = [copy for copy in item["also_on"] if copy["source"] != row.get("source")]
         if elsewhere:
@@ -150,8 +150,8 @@ def render_share_html(
         if item["approximate"]:
             extra.append(f'<p class="meta">{escape(APPROXIMATE[item["approximate"]])}</p>')
         unsaid = [{"bathrooms": "baths", "pets": "pet policy", "sqft": "size", "available_date": "move-in date"}.get(f, f)
-                  for f in item["needs_check"] if f not in ("commute", "income_restricted")]
-        doubts = [LISTING_FLAGS[tag] for tag in listing_flags(row)] + (["Ad doesn’t give the " + " or ".join(unsaid)] if unsaid else [])
+                  for f in item["needs_check"] if f not in ("commute", "income_restricted", "short_stay", "per_bed")]
+        doubts = [LISTING_FLAGS[tag] for tag in listing_flags(row)] + (["Doesn’t give the " + " or ".join(unsaid)] if unsaid else [])
         if doubts:
             extra.append(f'<p class="warn">{escape(". ".join(doubts))}</p>')
         if item["price_flag"]:
@@ -168,7 +168,7 @@ def render_share_html(
         <div class="main">
           <h2>{escape(name)}{f' <span class="hood">{escape(hood)}</span>' if hood else ""}{f' <span class="standing">{escape(standing)}</span>' if standing else ""}</h2>
           <p class="where">{where}</p>
-          <p class="facts">{facts}{" · " + _link(row.get("url"), "Photos and the ad" if row.get("photo_url") else "Open the ad") if row.get("url") else ""}</p>
+          <p class="facts">{facts}{" · " + _link(row.get("url"), "Photos and the listing" if row.get("photo_url") else "Open the listing") if row.get("url") else ""}</p>
           {f'<p class="over">{escape(". ".join(over))}</p>' if over else ""}
           {_commute(commutes.get(item["listing_id"]), labels, item["approximate"])}
           {"".join(extra)}
@@ -210,7 +210,7 @@ def render_share_html(
     <div class="list">{"".join(cards) or '<p class="empty">Nothing on this list yet.</p>'}
     </div>
     <p class="empty" id="none-liked" hidden>Nobody has liked one yet.</p>
-    <p class="end">Rents and dates come from the ads and change, so check the ad before you count on them.</p>
+    <p class="end">Rents and dates come from the listings and change, so check the listing before you count on them.</p>
   </main>
   <div class="bar" id="bar" hidden><div>
     <label>Your name <input id="name" maxlength="40" autocomplete="given-name"></label>

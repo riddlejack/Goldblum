@@ -25,15 +25,17 @@ from .adverts import join_notes as _join_notes, mark_room_ad as _mark_room_ad, t
 
 USER_AGENT = f"goldblum/{__version__} (local personal-use collector)"
 MAX_PAGE_BYTES = 12 * 1024 * 1024
-MAX_PAGES = 10
+MAX_PAGES = 60
 MAX_LISTINGS = 5_000
-MAX_REQUESTS = 20
+MAX_REQUESTS = 80
+CITY_LIMITS = (3_000, 100_000, 6_000)  # Pages, homes and requests for one site when a whole city is read.
+MAX_FAILURES = 3
 MAX_CRAWL_DELAY = 10.0
 PAGE_DELAY = 1.0
 MAX_REDIRECTS = 3
 _sleep = time.sleep
 PARSABLE_ADAPTERS = ("appfolio", "managebuilding", "showmojo", "craigslist", "sabbaticalhomes", "json",
-                     "apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji")
+                     "apartmentlist", "rentable", "affordablehousing", "rightmove", "kijiji", "zumper", "domu")
 SUPPORTED_ADAPTERS = PARSABLE_ADAPTERS + ("homeharvest", "assisted")
 PARSER_VERSIONS = {
     "appfolio": "appfolio-html-v2",
@@ -48,6 +50,8 @@ PARSER_VERSIONS = {
     "affordablehousing": "affordablehousing-html-v1",
     "rightmove": "rightmove-json-v1",
     "kijiji": "kijiji-json-v1",
+    "zumper": "zumper-state-v1",
+    "domu": "domu-map-v1",
 }
 
 
@@ -221,7 +225,7 @@ def _extract_unit(address: str | None) -> tuple[str | None, str | None]:
     """Extract an explicit unit token (Apt 4, Unit 2B, #301) without guessing street numbers."""
     if not address:
         return address, None
-    match = re.search(r"(?:,\s*|\s+)(?:apt\.?|unit|ste\.?|suite|#)\s*([A-Za-z0-9][A-Za-z0-9-]{0,12})\b", address, re.I)
+    match = re.search(r"(?:,\s*|\s+)(?:(?:apt|unit|ste|suite)(?:\.\s*|\s+#?\s*|(?=\d))|#\s*)([A-Za-z0-9][A-Za-z0-9-]{0,12})\b", address, re.I)
     if not match:
         return address, None
     return address, match.group(1).strip()
@@ -423,10 +427,15 @@ def _parse_appfolio(root: _Node, base_url: str, source: str, observed_at: str) -
             notes = _join_notes(notes, "Base rent not reported; total monthly cost retained separately")
         concession_months, concession_text = _extract_concession(_text(card))
 
+        # The card's picture is loaded late, from an address of its own that also holds a larger copy.
+        picture = _first(card, lambda node: node.tag == "img" and "images.cdn.appfolio.com/" in node.attrs.get("data-original", ""))
+        photo = re.sub(r"/medium(\.\w+)$", r"/large\1", picture.attrs["data-original"]) if picture else None
+
         rows.append(
             _listing(
                 source=source,
                 provider_id=provider_id,
+                photo_url=photo,
                 url=_canonical_url(base_url, detail.attrs["href"]),
                 title=title,
                 address=address,
@@ -1122,6 +1131,9 @@ def _blocked_page(html: str) -> bool:
         "captcha",
         "verify you are human",
         "unusual traffic",
+        "<title>client challenge",
+        "press &amp; hold",
+        "press & hold",
     )
     return any(marker in lowered for marker in markers)
 
@@ -1156,6 +1168,7 @@ def _explicit_empty(adapter: str, html: str) -> bool:
         "there are no available listings at this time",
         "no available listings were found",
         "no listings match your search",
+        "we currently have no available properties for rent",  # not "No vacancies found": AppFolio hides that on every page, homes or none
     )
     return has_shell and any(message in lowered for message in messages)
 
@@ -1513,11 +1526,15 @@ def _collect_homeharvest(source: Mapping[str, object], source_id: str) -> dict:
 
 
 def collect_source(source: Mapping[str, object], *, timeout: int = 20,
-                   settings: Mapping[str, object] | None = None) -> dict:
+                   settings: Mapping[str, object] | None = None, whole_city: bool = False,
+                   pending: list[str] | None = None,
+                   on_page: Callable[[list[dict], list[str]], None] | None = None) -> dict:
     """Collect one source under explicit page, listing, request, and site bounds.
 
     ``settings`` holds the workspace-wide ``respect_robots`` and ``user_agent``;
-    the same keys on the source win.
+    the same keys on the source win. ``whole_city`` reads every home with no size
+    or rent limit. ``on_page`` is told each page's new homes and the pages still
+    to read, and ``pending`` carries on from such a list.
     """
 
     source_id = str(source.get("id", "")).strip()
@@ -1555,6 +1572,9 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         respect_robots, user_agent = _access_settings(source, settings)
     except ValueError as exc:
         return _result("error", str(exc), 0)
+    if whole_city:
+        max_pages, max_listings, max_requests = CITY_LIMITS
+        source = {**source, "search": {}}
     if max_requests < 2:
         return _result("error", "max_requests must leave room for robots.txt and one page", 0)
     search = source.get("search") or {}
@@ -1565,6 +1585,10 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         start_url = str(source.get("resume_url") or _portals().search_url(adapter, page_url, search)).strip()
     except ValueError as exc:
         return _result("error", str(exc), 0)
+    from . import feeds
+    queue = list(pending or []) if source.get("resume_url") else list(pending or feeds.start_urls(adapter, page_url, search, whole_city, source.get("city_page")))
+    if queue:
+        start_url = queue.pop(0)
     if not _same_site(start_url, page_url):
         return _result("error", "resume_url must use the configured source host", 0)
 
@@ -1586,7 +1610,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         return _result("blocked", robots_message, requests_made)
     current_host = urlsplit(start_url).netloc.lower()
 
-    accept = "application/json,application/*+json" if adapter == "json" else "text/html,application/xhtml+xml"
+    accept = "application/json,application/*+json" if adapter in ("json", "domu") else "text/html,application/xhtml+xml"
     rows: list[dict] = []
     seen_ids: set[str] = set()
     seen_pages: set[str] = set()
@@ -1599,6 +1623,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
     redirects = 0
     explicit_empty = False
     listing_cap_truncated = False
+    given_up = failures = 0
 
     while next_url and pages_attempted < max_pages and len(rows) < max_listings and requests_made < max_requests:
         if next_url in seen_pages:
@@ -1612,7 +1637,7 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             break
         seen_pages.add(next_url)
         if pages_attempted > 0:
-            _sleep(max(crawl_delay, PAGE_DELAY))
+            _sleep(max(crawl_delay, 2 * PAGE_DELAY if whole_city else PAGE_DELAY))
         request_budget = max_requests - requests_made
         fetched, attempts = _fetch_with_retry(
             next_url, timeout, accept=accept, retries=retries, request_budget=request_budget, user_agent=user_agent
@@ -1644,10 +1669,15 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
                            requests_made, coverage=_coverage([], pages_attempted=1), errors=["HTTP 404"])
         if fetched.status != 200 or fetched.error:
             errors.append(f"listings request failed ({fetched.error or f'HTTP {fetched.status}'})")
+            failures += 1
+            if whole_city and queue and failures < MAX_FAILURES:  # One bad page must not lose the rest of the city.
+                next_url = queue.pop(0)
+                continue
             break
+        failures = 0
         json_content = fetched.content_type in ("application/json", "text/json") or fetched.content_type.endswith("+json")
         html_content = fetched.content_type in ("text/html", "application/xhtml+xml", "")
-        if (adapter == "json" and not json_content) or (adapter != "json" and not html_content):
+        if (not json_content if adapter in ("json", "domu") else not html_content):
             errors.append(f"unexpected content type {fetched.content_type!r}")
             break
         payload = fetched.body.decode("utf-8", errors="replace")
@@ -1658,6 +1688,9 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             if not page_rows and not explicit_empty and adapter != "json" and _blocked_page(payload):
                 errors.append("response is a block or human-verification page; no bypass attempted")
                 break
+            if not page_rows and not explicit_empty and adapter in ("zumper", "domu"):
+                errors.append("a results page came back without its data, so the list may not be finished")
+                break
         except Exception as exc:
             errors.append(f"parser failed: {type(exc).__name__}: {exc}")
             break
@@ -1665,11 +1698,12 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
         if pages_succeeded == 1:
             first_url = fetched.url
         if not page_rows and pages_succeeded > 1 and paged_by_portal:
-            next_url = None  # past the end of the results
-            break
+            next_url = queue.pop(0) if queue else None  # past the end of these results
+            continue
         if not page_rows and not explicit_empty:
             errors.append("No recognized listing cards or explicit empty-state evidence; source markup may have changed.")
             break
+        fresh = len(rows)
         for row in page_rows:
             if row["source_id"] in seen_ids:
                 duplicates += 1
@@ -1681,6 +1715,10 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             rows.append(row)
         if adapter == "json":
             candidate = _json_next_url(payload, fetched.url)
+        elif (split := feeds.more_urls(adapter, payload, fetched.url, page_rows)) and (whole_city or adapter != "craigslist"):
+            candidate = None
+            queue[:0] = split[0]
+            given_up += split[1]
         elif paged_by_portal:
             candidate = _portals().next_url(adapter, payload, fetched.url, first_url, page_rows, search)
         else:
@@ -1689,9 +1727,11 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
             errors.append("pagination pointed to a different host; collection stopped")
             next_url = candidate
             break
-        next_url = candidate
-        if explicit_empty:
-            next_url = None
+        next_url = None if explicit_empty else candidate
+        if next_url is None and queue:
+            next_url = queue.pop(0)
+        if on_page:
+            on_page(rows[fresh:], [url for url in (next_url, *queue) if url])
 
     try:
         filtered_rows, filtered = _filter_listings(rows, search)
@@ -1710,6 +1750,10 @@ def collect_source(source: Mapping[str, object], *, timeout: int = 20,
     cap_partial = listing_cap_truncated or bool(next_url) and (
         len(rows) >= max_listings or pages_attempted >= max_pages or requests_made >= max_requests
     )
+    if given_up:
+        errors.append(f"{given_up} result list(s) were longer than the site shows and could not be split further")
+    if whole_city and errors:
+        cap_partial = cap_partial or bool(queue)
     partial = bool(errors) or cap_partial
     coverage = _coverage(
         filtered_rows,

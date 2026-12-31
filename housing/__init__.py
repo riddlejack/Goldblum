@@ -1,3 +1,3 @@
-"""Goldblum: find apartments in any city and compare multi-roommate commutes."""
+"""Goldblum: find apartments in your city and compare multi-roommate commutes."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

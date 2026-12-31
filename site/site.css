@@ -1,6 +1,6 @@
 /* The public page, in the same visual language as the app (housing/web/style.css): one ruled page, no boxes, one sans,
  * navy for the thing you chose, amber within 10% of a limit, red past it, and always words beside the colour. The map
- * adds one ramp, navy again: the darker the ground, the shorter the longest commute (lighter, in dark mode). Each
+ * adds one ramp, navy again: the darker the ground, the shorter the longest commute. Each
  * person has a hue, used only for their pin, their letter and their own map view. */
 
 @font-face {
@@ -39,34 +39,6 @@
   --font: "Schibsted Grotesk", ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", sans-serif;
   --mast-h: 52px;
   --gutter: 32px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --navy: #8db4ff;
-    --navy-2: #a9c7ff;
-    --mast: #0d1a33;
-    --link: #9dbdf8;
-    --focus: #8db4ff;
-    --bg: #10141b;
-    --ink: #e8ebf0;
-    --ink-2: #b0b7c2;
-    --ink-3: #949ca8;
-    --rule: #262d38;
-    --rule-strong: #3b4452;
-    --fill: #1d232d;
-    --fill-hover: #262d39;
-    --track: #2b3340;
-    --under: #8a96aa;
-    --tight: #e0a13a;
-    --over: #ec6a6a;
-    --tight-text: #e6ae52;
-    --over-text: #f28b8b;
-    --map: #161b24;
-    --plate: rgb(16 20 27 / 0.92);
-    --p0: #4fc3bb; --p1: #d48fd6; --p2: #dd9a73; --p3: #a79ff5; --p4: #b3c56a; --p5: #9bb7cb;
-    --on-p: #10141b;
-  }
 }
 
 * { box-sizing: border-box; }
@@ -281,10 +253,6 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 2px s
 .leaflet-bar.leaflet-bar a { width: 34px; height: 34px; line-height: 34px; border: 0; background: var(--plate); color: var(--ink); }
 .pictures .leaflet-tile-pane { filter: grayscale(1) contrast(0.6) brightness(1.25); }
 .zone-over { mix-blend-mode: multiply; }
-@media (prefers-color-scheme: dark) {
-  .pictures .leaflet-tile-pane { filter: grayscale(1) invert(1) contrast(0.75) brightness(0.75); }
-  .zone-over { mix-blend-mode: screen; }
-}
 
 .pin { display: flex; align-items: center; gap: 6px; width: max-content; transform: translate(-13px, -13px); white-space: nowrap; }
 .pin .chip { width: 26px; height: 26px; font-size: 13px; border: 2px solid var(--bg); }

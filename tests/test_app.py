@@ -34,11 +34,11 @@ def cases(store):
     """The demo homes scored by Python after each kind of change a slider makes in the browser."""
     saved = state(store)
 
-    def case(name, *, weights="balanced", caps=None, hour=None, limits=None, unknown=(), limited=(), broken=None):
+    def case(name, *, weights="balanced", caps=None, hour=None, limits=None, unknown=(), limited=(), tag="Income-restricted", broken=None):
         start = copy.deepcopy(saved)
         for row in start["listings"]:
             if row["id"] in limited:
-                row["amenities"] = [*(row.get("amenities") or []), "Income-restricted"]
+                row["amenities"] = [*(row.get("amenities") or []), tag]
         start["config"]["search"]["value_of_time_per_hour"] = hour
         start["routes"]["results"] = [r for r in start["routes"]["results"] if (r["listing_id"], r["person_id"]) not in unknown]
         for r in start["routes"]["results"]:
@@ -77,6 +77,8 @@ def cases(store):
         case("no limits but the commute", limits={k: None for k in ("max_rent", "budget_per_person", "min_bedrooms", "min_bathrooms", "min_sqft", "move_in_date")}),
         case("odd weights", weights={"rent": 1, "commute": 7, "bathrooms": 0, "space": 3, "evidence": 10}, hour=40),
         case("income limits", limited={first, second}),
+        case("short stays", limited={first, second}, tag="Furnished short stay"),
+        case("prices for one bed", limited={first, second}, tag="Price may be per bed"),
         case("income limits left out", limited={first, second}, limits={"income_restricted": "exclude"}),
         case("a busy router, one trip that does not exist", broken=broken),
         case("a busy router and looser caps", caps={"riley": 90, "sam": 12}, broken=broken),
@@ -257,9 +259,10 @@ def test_the_shared_page_says_which_apartments_miss_a_limit_and_by_how_much(tmp_
     current = state(store)
     args = current["listings"], current["config"], current["rankings"]
     page = render_share_html(*args)
-    assert '<p class="over">$222 each over the rent limit</p>' in card(page, "New-Build 3BR")
+    assert '<p class="over">$360 each over the rent limit</p>' in card(page, "New-Build 3BR")
     assert '<p class="over">$27 each over the rent limit</p>' in card(page, "Vintage Classic Six")
-    assert 'data-band="over"' in card(page, "Greystone Floor-Through") and 'class="over"' not in card(page, "Skyline 3BR")
+    assert 'data-band="over"' in card(page, "Greystone Floor-Through") and 'class="over"' not in card(page, "Greystone Floor-Through")
+    assert '<p class="over">$30 each over the rent limit</p>' in card(page, "Skyline 3BR")  # $1,330 a month, whatever its free month averages out to.
     by_id = {str(item["listing_id"]): item for item in current["scored"]}
     # Every card on the page that breaks a limit says so in red, and the line at the top counts them.
     missing = [part for part in page.split('<article class="card"')[1:] if 'class="over"' in part or 'data-band="over"' in part]
@@ -307,7 +310,7 @@ def test_a_saved_apartment_is_always_on_the_shared_page(tmp_path):
     page = draw(max_items=1)  # The cut to a short list never takes a saved one either.
     cards = {code: next(part for part in page.split('<article class="card"')[1:] if code in part) for code in codes[:3]}
     assert all('class="over"' in part and 'data-band="over"' in part and "over the rent limit" in part for part in cards.values())
-    assert "The ad is gone" in cards[codes[0]] and "The ad is gone" not in cards[codes[1]]
+    assert "The listing is gone" in cards[codes[0]] and "The listing is gone" not in cards[codes[1]]
     store.annotate(low[1], "rejected", "")  # Taken off by hand, so it goes.
     assert codes[1] not in draw()
 

@@ -4,12 +4,17 @@ One request times up to 128 homes against one workplace, so a whole search
 costs dozens of requests instead of thousands. Transit legs are sampled at
 several clock times: ``typical`` is the median door-to-door trip and
 ``bad_day`` is the longest sample with its waiting time left in.
+
+Before timing a long list, three requests per workplace and direction list
+every stop in reach, and homes clearly past the longest limit stop there with
+a rough figure. Only the rest are timed exactly.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import statistics
 import threading
@@ -21,6 +26,7 @@ from typing import Any, Callable
 from urllib import error as urlerror, parse as urlparse, request as urlrequest
 
 from . import __version__
+from .reach import FEW_STOPS, thin
 
 TRANSITOUS_URL = "https://api.transitous.org/api/v1/plan"
 # Transitous asks every client for a name, a version and a way to reach it.
@@ -36,7 +42,19 @@ BATCH_ROUNDING_MINUTES = 1.0
 DEPARTURE_TO_ARRIVAL = timedelta(minutes=40)
 REVISION = 1
 
+# A home this far past the longest limit by the rough figure is not timed exactly.
+ROUGH_MARGIN = 10
+# The longest trip the rough look asks for. Past it, a home is only known to be further than this.
+ROUGH_REACH = 90
+ROUGH_CLOCKS, ROUGH_CLOCK_STEP = 3, 10
+# Straight-line walking pace and the minute a stop adds, fitted in web/reach.js against door-to-door answers.
+ROUGH_WALK_M_PER_MIN = 54
+# Straight-line metres a minute: faster than any trip can be, and a usual one with its detours.
+STREET_PACE = {"walk": (80, 54), "bike": (300, 192), "drive": (1800, 640)}
+METRES_PER_DEGREE = 111_320
+
 INTERMODAL_PATHS = ("/api/experimental/one-to-many-intermodal", "/api/v1/one-to-many-intermodal")
+REACH_PATH = "/api/v1/one-to-all"
 STREET_PATH = "/api/v1/one-to-many"
 STREET_MODES = {"walk": "WALK", "bike": "BIKE", "drive": "CAR"}
 
@@ -66,6 +84,32 @@ def _minutes(entry: Any) -> float | None:
 def _smaller(*values: float | None) -> float | None:
     known = [value for value in values if value is not None]
     return min(known) if known else None
+
+
+def _metres(a: Point, b: Point) -> float:
+    return math.hypot((a[0] - b[0]), (a[1] - b[1]) * math.cos(math.radians((a[0] + b[0]) / 2))) * METRES_PER_DEGREE
+
+
+def rough_minutes(one: Point, homes: list[Point], stops: list[list], max_walk: int) -> dict[Point, float]:
+    """Minutes from each home by the best stop within ``max_walk`` minutes on foot. Homes near no stop are absent."""
+
+    reach = max_walk * ROUGH_WALK_M_PER_MIN
+    tall = reach / METRES_PER_DEGREE
+    wide = tall / max(0.05, math.cos(math.radians(abs(one[0]) + 1)))  # A degree further from the equator covers the city.
+    cells: dict[tuple[int, int], list] = {}
+    for stop in stops:
+        cells.setdefault((math.floor(stop[0] / tall), math.floor(stop[1] / wide)), []).append(stop)
+    found = {}
+    for home in homes:
+        row, column = math.floor(home[0] / tall), math.floor(home[1] / wide)
+        best = math.inf
+        for near in ((row + i, column + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+            for lat, lon, minutes in cells.get(near, ()):
+                if minutes < best and (away := _metres(home, (lat, lon))) <= reach:
+                    best = min(best, minutes + away / ROUGH_WALK_M_PER_MIN + 1)
+        if best < math.inf:
+            found[home] = best
+    return found
 
 
 def summarize_samples(samples: list[float | None], step: float) -> tuple[float | None, float | None]:
@@ -138,6 +182,7 @@ class CommuteMatrix:
         self.step = step_minutes
         self.requests_made = 0
         self.cache_hits = 0
+        self.rough_homes = 0
         self.used_plan_fallback = False
         self.errors: list[str] = []
         self._requests_today = self._read_usage()
@@ -149,26 +194,31 @@ class CommuteMatrix:
     # Requests -------------------------------------------------------------
 
     def _read_usage(self) -> int:
+        """Requests in the last 24 hours. Counting by calendar day would allow twice the limit around midnight."""
+        self._hours: dict[str, int] = {}
         try:
             saved = json.loads(self.usage_path.read_text(encoding="utf-8"))
-            if saved["date"] == datetime.now(timezone.utc).date().isoformat():
-                return int(saved["requests"])
-        except (OSError, ValueError, KeyError, TypeError):
+            oldest = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H")
+            hours = saved["hours"] if "hours" in saved else {f"{saved['date']}T23": saved["requests"]}  # how versions up to 0.8 kept it
+            self._hours = {hour: int(count) for hour, count in hours.items() if hour >= oldest}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-        return 0
+        return sum(self._hours.values())
 
     def _take_turn(self) -> None:
         with self._lock:
-            if self._give_up:
-                raise MatrixError("stopped after earlier failures")
             if self.public and self._requests_today >= PUBLIC_DAILY_LIMIT:
                 self._give_up = True
                 raise MatrixError(
                     f"reached today's limit of {PUBLIC_DAILY_LIMIT} requests to the volunteer-run "
                     "Transitous service; finished homes are saved, so run it again tomorrow"
                 )
+            if self._give_up:
+                raise MatrixError("stopped after earlier failures")
             self.requests_made += 1
             self._requests_today += 1
+            hour = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+            self._hours[hour] = self._hours.get(hour, 0) + 1
             now = time.monotonic()
             start = max(now, self._next_start)
             self._next_start = start + (0.25 if self.public else 0.0)
@@ -306,13 +356,83 @@ class CommuteMatrix:
         typical, bad_day = summarize_timetable(trips, moment, arrive_by=arrive_by, window=window)
         return {"walk": direct, "transit": typical, "bad_day": bad_day}
 
+    # A first look: which homes are clearly too far ------------------------
+
+    def _stops(self, one: Point, clock: datetime, *, to_one: bool) -> list[list]:
+        """Every stop within ``ROUGH_REACH`` minutes, saved so a later search asks nothing."""
+
+        spec = [REVISION, self.base, "stops", one, to_one, _utc(clock), ROUGH_REACH, self.max_walk]
+        path = self.cache_dir / f"stops-{hashlib.sha256(json.dumps(spec).encode()).hexdigest()}.json" if self.cache_dir else None
+        if path is not None and path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))["stops"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+        data = self._fetch(REACH_PATH, query={
+            "one": f"{one[0]},{one[1]}", "time": _utc(clock), "arriveBy": "true" if to_one else "false",
+            "maxTravelTime": ROUGH_REACH, "maxPreTransitTime": self.max_walk * 60, "maxPostTransitTime": self.max_walk * 60,
+        })
+        rows = data.get("all") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise MatrixError("the routing server returned an unexpected answer")
+        points = []
+        for row in rows:
+            place = row.get("place") or {}
+            values = (place.get("lat"), place.get("lon"), row.get("duration"))
+            if all(isinstance(value, (int, float)) and math.isfinite(value) for value in values):
+                points.append((values[0], values[1], math.ceil(values[2])))
+        stops = thin(points)
+        if path is not None:
+            _write_private(path, {"stops": stops})
+        return stops
+
+    def _too_far(self, mode: str, one: Point, homes: list[Point], moment: datetime, enough: float, *, to_one: bool, arrive_by: bool,
+                 exact: set[Point] | None = None) -> dict[Point, dict[str, Any]]:
+        """Rough figures for the homes that cannot be within ``enough`` minutes, give or take ``ROUGH_MARGIN``.
+
+        With ``exact``, every home outside that set gets its rough figure too, however near it is.
+
+        Transit takes the best of three clock times ten minutes apart, since an early arrival counts as travelling.
+        """
+
+        limit = enough + ROUGH_MARGIN
+        spare = set() if exact is None else set(homes) - exact
+        if mode != "transit":
+            fastest, usual = STREET_PACE[mode]
+            away = {home: _metres(home, one) for home in homes}
+            return {home: {mode: far / usual, "rough": True} for home, far in away.items() if home in spare or far / fastest > limit}
+        if limit >= ROUGH_REACH:
+            return {}
+        first = self._clocks(moment, to_one=to_one, arrive_by=arrive_by)[0]
+        step = timedelta(minutes=-ROUGH_CLOCK_STEP if to_one else ROUGH_CLOCK_STEP)
+        best: dict[Point, float] = {}
+        try:
+            for index in range(ROUGH_CLOCKS):
+                stops = self._stops(one, first + step * index, to_one=to_one)
+                if sum(minutes <= 30 for _, _, minutes in stops) <= FEW_STOPS:
+                    return {}  # No local timetable here, so silence about a home says nothing.
+                for home, minutes in rough_minutes(one, homes, stops, self.max_walk).items():
+                    best[home] = min(minutes, best.get(home, math.inf))
+        except MatrixError:
+            return {}  # Time every home exactly instead.
+        found = {}
+        for home in homes:
+            walk, transit = _metres(home, one) / ROUGH_WALK_M_PER_MIN, min(best.get(home, math.inf), ROUGH_REACH)
+            if home in spare or min(walk, transit) > limit:
+                found[home] = {"walk": walk, "transit": transit, "bad_day": None, "rough": True}
+        return found
+
     # One leg: one workplace, one direction, every home ---------------------
 
     def leg(
         self, mode: str, one: Point, many: list[Point], moment: datetime, *, to_one: bool,
-        arrive_by: bool = False, progress: Callable[[float], None] | None = None,
+        arrive_by: bool = False, enough: float | None = None, exact: set[Point] | None = None, progress: Callable[[float], None] | None = None,
     ) -> dict[Point, dict[str, Any]]:
         """Return minutes per home; homes whose request failed are absent.
+
+        ``enough`` is the longest trip anyone would accept. Homes clearly past it
+        carry ``rough`` figures that are never saved as exact ones. ``exact``
+        names the only homes worth an exact time; None means all of them.
 
         ``mode="transit"`` also yields ``walk`` from the same requests.
         ``to_one`` is home to workplace; ``arrive_by`` makes ``moment`` the
@@ -335,6 +455,11 @@ class CommuteMatrix:
         results = {point: saved[name] for point, name in names.items() if name in saved}
         self.cache_hits += len(results)
         pending = [point for point in names if point not in results]
+        if enough is not None and len(pending) > MAX_MANY:
+            far = self._too_far(mode, one, pending, moment, enough, to_one=to_one, arrive_by=arrive_by, exact=exact)
+            self.rough_homes += len(far)
+            results.update(far)
+            pending = [point for point in pending if point not in far]
         for found in self._compute(mode, one, pending, moment, to_one=to_one, arrive_by=arrive_by):
             results.update(found)
             if path is not None and found:
@@ -342,10 +467,8 @@ class CommuteMatrix:
                 _write_private(path, {"homes": saved})
             if progress:
                 progress(len(results) / len(names))
-        if pending:
-            _write_private(self.usage_path, {
-                "date": datetime.now(timezone.utc).date().isoformat(), "requests": self._requests_today,
-            })
+        if self.requests_made:
+            _write_private(self.usage_path, {"hours": self._hours, "requests": self._requests_today})
         if progress:
             progress(1.0)
         return results

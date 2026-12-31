@@ -54,11 +54,11 @@ def describe_home(event: dict) -> str:
         facts.append(f"{figure(home['bedrooms'])} bed" + (f" / {figure(home['bathrooms'])} bath" if home["bathrooms"] is not None else ""))
     lines = [("Price drop: " if event["kind"] == "price_drop" else "New: ") + " ".join(str((home["address"] if cli.names_a_street(home["address"]) else home["title"] or home["address"]) or "Apartment").split())[:160],
              ", ".join(facts)]
-    trips = [f"{c['name']} {'about ' if home['approximate'] else ''}{c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
+    trips = [f"{c['name']} {'about ' if home['approximate'] or c.get('rough') else ''}{c['minutes']} min" + (f" {c['mode']}" if c["mode"] else "") for c in home["commutes"] if c["minutes"] is not None]
     if trips:
         lines.append(", ".join(trips))
     if home["unknown"]:
-        lines.append("Ask about: " + ", ".join("income limits or a waiting list" if x == "income_restricted" else x.replace("_", " ") for x in home["unknown"]))
+        lines.append("Ask about: " + ", ".join({"income_restricted": "income limits or a waiting list", "short_stay": "the price of a longer lease", "per_bed": "whether the price is for one bed"}.get(x) or x.replace("_", " ") for x in home["unknown"]))
     if home["url"]:
         lines.append(home["url"])
     return "\n".join(lines)

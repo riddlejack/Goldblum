@@ -1,10 +1,13 @@
-/* The hosted demo: the app itself, answered from a saved state of the bundled invented apartments. Changes live in this
+/* The hosted demo: the app itself, answered from a saved state. Changes live in this
  * page's memory and go away on reload. site/build.py puts the app's own files beside this one. */
 (function () {
   "use strict";
 
-  const message = "This demo holds a fixed set of invented apartments. To search real listings, install Goldblum on your computer.";
-  const loaded = fetch("state.json").then((r) => { if (!r.ok) throw new Error("The demo did not load. Try again in a minute."); return r.json(); });
+  const message = "This demo is a saved list, so it can't search again. To search today's listings, install Goldblum on your computer.";
+  const loaded = fetch("state.bin").then((r) => {
+    if (!r.ok) throw new Error("The demo did not load. Try again in a minute.");
+    return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).json();
+  });
   let area = null;
 
   const places = (people) => JSON.stringify(people.map((p) => [p.id, p.modes, p.destinations.map((d) => [d.lat, d.lon, d.days_per_week])]));
@@ -14,6 +17,8 @@
     if (!row) throw new Error("That apartment is not in the demo.");
     return row;
   }
+
+  const marks = (state, row) => ({ marks: structuredClone({ annotation: row.annotation, pipeline: row.pipeline, events: state.events }) });
 
   async function api(path, options) {
     const state = await loaded;
@@ -34,7 +39,7 @@
       const stage = row.pipeline.stage; // the store keeps the two in step the same way
       const was = (row.annotation || {}).status;
       row.annotation = { ...row.annotation, status: stage === "dropped" ? "rejected" : !["found", "verified"].includes(stage) ? "shortlist" : was === "rejected" ? "none" : was };
-      return row.pipeline;
+      return marks(state, row);
     }
     if (path === "/api/picks") {
       const name = /^\W*(.{1,60}?)['’]s picks\b/m.exec(body.message);
@@ -46,7 +51,7 @@
     if (path === "/api/annotation") {
       const row = home(state, body.id);
       row.annotation = { ...row.annotation, status: body.status, note: body.note };
-      return row.annotation;
+      return marks(state, row);
     }
     if (path === "/api/weights") {
       state.config.weights = body.weights;

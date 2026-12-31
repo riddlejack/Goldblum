@@ -8,7 +8,7 @@ import os
 import socket
 import sys
 import threading
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import weakref
 import webbrowser
 
@@ -38,8 +38,9 @@ class FindJob:
     def __init__(self):
         self._guard = threading.Lock()
         self._status = {"running": False, "stage": None, "stages": [], "log": [], "error": None, "result": None,
-                        "workplaces": [], "needs_answer": False, "started_at": None, "finished_at": None}
+                        "workplaces": [], "needs_answer": False, "changes": 0, "first": False, "reading": False, "started_at": None, "finished_at": None}
         self._stop = threading.Event()
+        self.reading = None  # Set while a search waits for sites open in the person's own Chrome.
 
     def status(self) -> dict:
         with self._guard:
@@ -66,13 +67,32 @@ class FindJob:
                         row["message"] = message
             self._status["log"] = (self._status["log"] + [message])[-200:]
 
+    def heard_from(self, entry) -> None:
+        """A page read in the person's own Chrome has been saved, so the list can show it."""
+        with self._guard:
+            self._status["changes"] += 1
+            if entry["message"]:
+                self._status["log"] = (self._status["log"] + [entry["message"]])[-200:]
+                row = next(row for row in self._status["stages"] if row["id"] == "collect")
+                row["warnings"].append(entry["message"])
+
     def start(self, store, ask, release) -> dict:
         """Start in a thread; ``release`` is called once when it ends."""
         from .find import STAGES, NeedsAnswer, run_find
+        from .your_chrome import Reading
         self._stop.clear()
+        ask = dict(ask)
+        self.reading = reading = Reading(self._stop) if ask.pop("your_chrome", None) is True else None
 
         def report(stage, status, message):
             self._progress(stage, status, message)
+            if stage == "collect" and reading and not reading.started:
+                reading.start(store)
+                with self._guard:
+                    self._status["reading"] = True
+            if stage in ("collect", "locate"):  # Another site has answered, so the page can show what is saved so far.
+                with self._guard:
+                    self._status["changes"] += 1
             if stage == "workplaces" and status in ("done", "warning"):  # Shown while the rest runs, so a wrong match is caught early.
                 people = load_config(store.workspace)["people"]
                 places = [{"name": p.get("name") or p["id"], "place": d.get("name"), "matched": d.get("matched_address"),
@@ -80,8 +100,9 @@ class FindJob:
                 with self._guard:
                     self._status["workplaces"] = places
 
+        first = store.is_empty()  # Nothing to show yet, so the page says so until a site answers.
         with self._guard:
-            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False,
+            self._status = {"running": True, "stage": STAGES[0][0], "log": [], "error": None, "result": None, "workplaces": [], "needs_answer": False, "changes": 0, "first": first, "reading": False,
                             "stages": [{"id": key, "label": label, "status": "waiting", "message": "", "warnings": [], "notes": []} for key, label in STAGES],
                             "started_at": now(), "finished_at": None}
 
@@ -89,7 +110,7 @@ class FindJob:
             result = failure = None
             asks = False
             try:
-                result = run_find(store, ask, report)
+                result = run_find(store, ask, report, **({"reading": reading} if reading else {}))
             except _Stopped:
                 failure = "Stopped. Homes found so far are saved."
             except (ValueError, OSError, RuntimeError) as exc:
@@ -98,8 +119,9 @@ class FindJob:
                 failure = f"{type(exc).__name__}: {exc}"
             finally:
                 release()
+                self.reading = None
                 with self._guard:
-                    self._status.update(running=False, stage=None, error=failure, result=result, needs_answer=asks, finished_at=now())
+                    self._status.update(running=False, reading=False, stage=None, error=failure, result=result, needs_answer=asks, finished_at=now())
 
         threading.Thread(target=work, daemon=True).start()
         return self.status()
@@ -155,6 +177,23 @@ class Handler(BaseHTTPRequestHandler):
     def job(self) -> FindJob:
         return self._jobs.setdefault(self.server, FindJob())
 
+    def your_chrome(self, body) -> dict:
+        from . import your_chrome
+        reading = self.job().reading
+        if self.path == "/api/your-chrome/folder":
+            return {"folder": str(your_chrome.extension_folder())}
+        if self.path == "/api/your-chrome/switch":
+            return your_chrome.switch(self.store, body.get("site"), body.get("on")) if isinstance(body, dict) else your_chrome.plan(self.store)
+        if not reading:
+            raise ValueError("No search is waiting for these pages")
+        if self.path == "/api/your-chrome/page":
+            entry = your_chrome.take(self.store, body)
+            reading.beat()
+            self.job().heard_from(entry)
+            return entry
+        reading.beat(finished=isinstance(body, dict) and body.get("finished") is True)
+        return {"ok": True}
+
     def add_picks(self, body) -> dict:
         from .picks import read_message, save_picks
         if not isinstance(body, dict) or not isinstance(body.get("message"), str):
@@ -171,7 +210,11 @@ class Handler(BaseHTTPRequestHandler):
                 current = state(self.store)
                 # The page needs the commutes ranked per home, not the raw trip rows: megabytes in a full search.
                 current["routes"] = {k: v for k, v in current["routes"].items() if k != "results"}
+                from .your_chrome import plan
+                current["status"]["in_chrome"] = [row for row in plan(self.store)["sites"] if row["at"]]
                 self.send(200, current)
+            elif path == "/api/photos":
+                self.send(200, self.store.photos(parse_qs(urlparse(self.path).query).get("id", [])))
             elif path == "/api/export.csv":
                 self.send(200, export_csv(self.store.listings()), "text/csv")
             elif path == "/api/share.html":
@@ -186,6 +229,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 from .reach import reach
                 self.send(200, reach(self.store.workspace, load_config(self.store.workspace)))
+            elif path == "/api/your-chrome":
+                from .your_chrome import plan
+                self.send(200, plan(self.store))
             elif path == "/api/collection-plan":
                 from .assisted import plan
                 self.send(200, plan(self.store))
@@ -198,6 +244,7 @@ class Handler(BaseHTTPRequestHandler):
                     "/app.js": ("app.js", "text/javascript"),
                     "/rank.js": ("rank.js", "text/javascript"),
                     "/reach.js": ("reach.js", "text/javascript"),
+                    "/your-chrome.js": ("your-chrome.js", "text/javascript"),
                     "/style.css": ("style.css", "text/css"),
                 }
                 for name in ("SchibstedGrotesk.woff2",):
@@ -235,20 +282,27 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/find/stop":
                 self.send(200, self.job().stop())
                 return
-            # Shortlisting and tour notes are single database writes, so they stay available during a long search.
-            if self.job().status()["running"] and self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
+            if self.path.startswith("/api/your-chrome"):  # These run beside a search, which holds the write lock.
+                self.send(200, self.your_chrome(body))
+                return
+            # Shortlisting and tour notes are single database writes, so they stay available while a search or the commutes run.
+            if self.path in ("/api/annotation", "/api/pipeline", "/api/picks"):
                 if not isinstance(body, dict):
                     raise ValueError("Expected an object")
+                if self.path == "/api/pipeline" and not body.get("id"):
+                    raise ValueError("Expected {id, ...} pipeline update")
                 if self.path == "/api/picks":
                     self.send(200, self.add_picks(body))
                     return
                 if self.path == "/api/annotation":
-                    self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
+                    saved = self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", ""))
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 else:
-                    self.send(200, self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"}))
+                    saved = self.store.update_pipeline(body.get("id"), **{k: v for k, v in body.items() if k != "id"})
+                    self.send(200, {**saved, "marks": self.store.marks(body.get("id"))})
                 return
-            if not self.lock.acquire(blocking=False):
-                self.send(409, {"error": "Another write or route calculation is running"})
+            if not self.lock.acquire(timeout=0.5):  # The last write answers a moment before it lets go.
+                self.send(409, {"error": "Goldblum is still working on the last change. Try again in a minute."})
                 return
             handed_over = False
             try:
@@ -259,8 +313,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(body, dict) or not isinstance(body.get("listings"), list):
                         raise ValueError("Expected {listings: [...]}")
                     self.send(200, self.store.import_rows(body["listings"]))
-                elif self.path == "/api/picks":
-                    self.send(200, self.add_picks(body))
                 elif self.path == "/api/assisted-import":
                     from .assisted import ingest
                     self.send(200, ingest(self.store, body))
@@ -289,15 +341,6 @@ class Handler(BaseHTTPRequestHandler):
                             currency=body.get("currency"),
                         ),
                     )
-                elif self.path == "/api/annotation":
-                    if not isinstance(body, dict):
-                        raise ValueError("Expected listing annotation")
-                    self.send(200, self.store.annotate(body.get("id"), body.get("status", "none"), body.get("note", "")))
-                elif self.path == "/api/pipeline":
-                    if not isinstance(body, dict) or not body.get("id"):
-                        raise ValueError("Expected {id, ...} pipeline update")
-                    updates = {k: v for k, v in body.items() if k != "id"}
-                    self.send(200, self.store.update_pipeline(body["id"], **updates))
                 elif self.path == "/api/weights":
                     if not isinstance(body, dict):
                         raise ValueError("Expected weights object or preset")

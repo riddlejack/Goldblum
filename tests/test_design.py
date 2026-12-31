@@ -68,8 +68,9 @@ def test_layout_holds_between_breakpoints():
     css = _css()
     # The filter bar scrolls sideways once its boxes no longer fit, rather than wrapping under the sticky masthead
     assert "overflow-x: auto" in _rule(css, ".filters", within="@media (max-width: 1340px)")
-    # Below 960 there is one column: the map waits behind a button and a home's details cover the window
-    assert "display: none" in _rule(css, ".side-pane", within="@media (max-width: 960px)")
+    # Below 960 there is one column: a strip of the map opens it, a tap shows the whole map, and a home's details cover the window
+    assert "order: -1" in _rule(css, ".side-pane", within="@media (max-width: 960px)")
+    assert "display: none" in _rule(css, ".is-map .list-pane", within="@media (max-width: 960px)")
     assert "position: fixed" in _rule(css, ".has-detail .side-pane", within="@media (max-width: 960px)")
     # On a phone the tabs take their own row and the masthead's height, which everything sticky hangs from, says so
     assert "--mast-h: 100px" in _rule(css, ":root", within="@media (max-width: 680px)")
@@ -85,7 +86,7 @@ def test_limits_come_first_and_every_filter_has_a_panel():
     web = Path(__file__).resolve().parents[1] / "housing" / "web"
     html, app = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
     offered = re.findall(r'data-filter="(\w+)"', html)
-    assert offered[:4] == ["rent", "beds", "baths", "commute"]
+    assert offered[:5] == ["rent", "beds", "baths", "space", "commute"]
     table = app[app.index("const FILTERS = {"):app.index("const atLeast")]
     assert set(offered) == set(re.findall(r"^    (\w+): \{", table, flags=re.M))
     assert html.index('id="filters"') < html.index('id="listing-stack"')

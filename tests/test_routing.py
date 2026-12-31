@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlsplit
@@ -642,6 +642,7 @@ class FakeMotis:
         self.headway, self.ride, self.walk, self.batch = headway, ride, walk, batch
         self.calls = []
         self.fail_from = None
+        self.stops = 0  # None at all, so nothing is ruled out by a first look.
 
     def __call__(self, request, timeout=None):
         url = urlsplit(request.full_url)
@@ -654,6 +655,15 @@ class FakeMotis:
             return self._answer(self._plan(self.calls[-1][1]))
         if not self.batch:
             raise HTTPError(request.full_url, 404, "missing", {}, None)
+        if url.path == matrix.REACH_PATH:
+            query = self.calls[-1][1]
+            clock = datetime.fromisoformat(query["time"].replace("Z", "+00:00"))
+            minute = clock.hour * 60 + clock.minute
+            slack = (minute - self.ride) % self.headway if query["arriveBy"] == "true" else -minute % self.headway
+            # A line running north past the homes, two minutes slower every stop.
+            return self._answer({"one": {}, "all": [
+                {"place": {"lat": 41.8 + index / 500, "lon": -87.65}, "duration": self.ride + slack + 2 * index} for index in range(self.stops)
+            ] + [{"place": {"lat": 41.7, "lon": -88 + index / 500}, "duration": 5} for index in range(self.stops)]})  # The rest of town.
         homes = len(body["many"])
         assert homes <= matrix.MAX_MANY
         if url.path == matrix.STREET_PATH:
@@ -712,13 +722,58 @@ def test_batches_cover_many_homes_and_only_new_homes_are_asked_again(tmp_path, m
     assert seen == sorted(seen) and seen[-1] == 1 and len(seen) == 8
     # Three chunks of homes x five times x two directions; walking comes free.
     assert first["status"] == "success"
-    assert first["engine"]["metadata"]["requests_made"] == len(motis.calls) == 30
+    # A first look finds no local stops, so it rules nothing out: one request each way.
+    assert first["engine"]["metadata"]["requests_made"] == len(motis.calls) == 32
     motis.calls.clear()
     second = routing.compute_routes(_homes(310), config, tmp_path)
     assert len(motis.calls) == 10
     assert all(len(body["many"]) == 10 for _, body in motis.calls)
     assert len(second["results"]) == 620
-    assert json.loads((tmp_path / "motis" / "usage.json").read_text(encoding="utf-8"))["requests"] == 40
+    assert json.loads((tmp_path / "motis" / "usage.json").read_text(encoding="utf-8"))["requests"] == 42
+
+
+def test_homes_clearly_too_far_cost_no_exact_request(tmp_path, motis):
+    motis.stops = 60  # Reaches 41.918, 138 minutes out; the homes run on to 42.8.
+    homes = _homes(1000)
+    config = _motis_config(arrive_by="09:00")  # A limit of 25 minutes.
+    payload = routing.compute_routes(homes, config, tmp_path)
+    asked = [body for path, body in motis.calls if path != matrix.REACH_PATH]
+    assert len(motis.calls) - len(asked) == 6  # Three clock times each way.
+    exact = {tuple(map(float, home.split(","))) for body in asked for home in body["many"]}
+    assert all(lat < 41.85 or 41.86 < lat < 41.9 for lat, _ in exact)  # Near the line, or a walk from work.
+    assert len(exact) < 128 and len(asked) == 10  # All 1,000 would take 80.
+    rows = {row["listing_id"]: row for row in payload["results"] if row["mode"] == "transit"}
+    assert len(rows) == 1000 and "rough" not in rows["0"] and rows["0"]["outbound_minutes"] == pytest.approx(20, abs=2.5)
+    assert rows["60"]["rough"] and 35 < rows["60"]["outbound_minutes"] < 90
+    people = config["people"]
+    standing = {row["listing_id"]: row["people"][0] for row in routing.rank_listings(homes, people, payload)}
+    assert standing["0"]["status"] == "timed" and "rough" not in standing["0"]
+    assert standing["60"]["status"] == standing["999"]["status"] == "over" and standing["60"]["rough"] and standing["999"]["worst_leg_minutes"] == 90
+    # A longer limit times the homes it lets in, asking for no new list of stops.
+    motis.calls.clear()
+    people[0]["max_minutes"] = 45
+    again = routing.compute_routes(homes, config, tmp_path)
+    assert motis.calls and all(path != matrix.REACH_PATH for path, _ in motis.calls)
+    assert not next(row for row in again["results"] if row["listing_id"] == "60").get("rough")
+
+
+def test_only_the_homes_worth_it_are_timed_exactly(tmp_path, motis):
+    motis.stops = 60
+    payload = routing.compute_routes(_homes(1000), _motis_config(arrive_by="09:00"), tmp_path, exact={"0", "1", "999"})
+    asked = {home for path, body in motis.calls if path != matrix.REACH_PATH for home in body["many"]}
+    assert len(asked) == 2 and len(motis.calls) == 16  # Three rough looks and five exact ones each way.
+    rows = {row["listing_id"]: row for row in payload["results"] if row["mode"] == "transit"}
+    assert "rough" not in rows["0"] and rows["2"]["rough"] and rows["999"]["rough"]
+    assert abs(rows["2"]["outbound_minutes"] - rows["1"]["outbound_minutes"]) < 12
+
+
+def test_a_far_bike_ride_is_ruled_out_without_asking(tmp_path, motis):
+    config = _motis_config()
+    config["people"][0].update(modes=["bike"], max_minutes=20)
+    payload = routing.compute_routes(_homes(1000), config, tmp_path)
+    rows = {row["listing_id"]: row for row in payload["results"]}
+    assert rows["999"]["rough"] and rows["999"]["outbound_minutes"] > 100 and "rough" not in rows["80"]
+    assert len(motis.calls) == 4  # About 160 homes near work, two chunks each way.
 
 
 def test_typical_trip_removes_waiting_and_bad_day_keeps_it(tmp_path, motis):
@@ -798,6 +853,17 @@ def test_public_service_stops_at_its_daily_limit(tmp_path, motis, monkeypatch):
     payload = routing.compute_routes(_homes(1), _motis_config(), tmp_path)
     assert len(motis.calls) == 7
     assert "run it again tomorrow" in payload["warnings"][0]
+    # The limit is on any 24 hours, so a run just after midnight still counts the evening's requests.
+    usage = tmp_path / "motis" / "usage.json"
+    now = datetime.now(timezone.utc)
+    for ago, asked in ((23, 0), (25, 7)):
+        usage.write_text(json.dumps({"hours": {(now - timedelta(hours=ago)).strftime("%Y-%m-%dT%H"): 7}}), encoding="utf-8")
+        motis.calls.clear()
+        try:
+            routing.compute_routes([{"id": "z", "lat": 41.9 + ago / 1000, "lon": -87.65}], _motis_config(), tmp_path)
+        except routing.RoutingError as exc:
+            assert "today's limit" in str(exc)
+        assert len(motis.calls) == asked
 
 
 def test_automatic_date_skips_holidays_and_does_not_expire_saved_routes(tmp_path, motis, monkeypatch):

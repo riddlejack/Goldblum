@@ -1,7 +1,7 @@
 {
   "name": "goldblum",
   "displayName": "Goldblum",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Find apartments that fit everyone's commute, rent and size. Asks who is moving in, reads rental sites from your computer, and opens the results in your browser.",
   "author": { "name": "Jack Riddle" },
   "homepage": "https://riddlejack.github.io/Goldblum/",

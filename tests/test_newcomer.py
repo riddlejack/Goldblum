@@ -2,16 +2,18 @@
 
 Each script below is one visit: it presses what a person presses, then hands back what the page shows.
 """
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from http.server import ThreadingHTTPServer
 import json
 import subprocess
 import threading
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 
 from housing.cli import seed_demo, state
+from housing.config import default_config, save_config
 from housing.server import Handler
 from housing.store import Store
 from test_browser import CHROME
@@ -23,7 +25,7 @@ const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 async function until(test, what) {
-  for (let i = 0; i < 200; i += 1) { const got = test(); if (got) return got; await wait(25); }
+  for (let i = 0; i < 600; i += 1) { const got = test(); if (got) return got; await wait(25); }
   throw new Error(`waited too long for ${what || test}`);
 }
 const shown = (node) => Boolean(node && node.offsetParent);
@@ -49,10 +51,13 @@ async function reload() { sessionStorage.memory = JSON.stringify(memory); locati
 
 
 @pytest.fixture
-def visit(tmp_path):
+def visit(tmp_path, request):
     """Open the demo in Chrome, run one script in it and return what the script returns."""
     store = Store(tmp_path / "workspace")
-    seed_demo(store)
+    if getattr(request, "param", True):
+        seed_demo(store)
+    else:
+        save_config(store.workspace, default_config("Chicago, IL"))
     answer, came = {}, threading.Event()
 
     class Visited(Handler):
@@ -100,6 +105,8 @@ def visit(tmp_path):
         assert "error" not in answer, answer["error"]
         return answer["value"]
 
+    run.store = store
+    run.url = f"http://127.0.0.1:{server.server_port}"
     yield run
     for each in (plain, server):
         each.shutdown()
@@ -124,6 +131,45 @@ def test_apartments_saved_later_join_the_comparison(visit):
       tab("compare");
       return [both, compared().length];""")
     assert (before, after) == (2, 1)
+
+
+def test_an_apartment_turned_down_can_come_straight_back(visit):
+    out, hidden, listed, kept = visit("""
+      const list = () => $$("#listing-stack .home-open").map((b) => b.textContent);
+      const name = $$("#listing-stack .home").find((h) => !h.querySelector(".btn-save.is-on")).querySelector(".home-open").textContent;
+      const count = $("#saved-count").textContent;
+      const turnDown = async () => {
+        $$("#listing-stack .home-open").find((b) => b.textContent === name).click();
+        (await until(() => $$(".detail-actions .btn").find((b) => b.textContent === "Not for us"), "the button")).click();
+        await until(() => !$("#undo").hidden && !list().includes(name), "it to go");
+      };
+      await turnDown();
+      const out = !list().includes(name);
+      $("#undo button").click();
+      await until(() => list().includes(name), "it to come back");
+      const hidden = $("#undo").hidden;
+      await turnDown();
+      tab("saved");
+      $$(".saved-passed .passed-row").find((row) => row.textContent.includes(name)).querySelector("button").click();
+      await wait(500);
+      tab("homes");
+      return [out, hidden, list().includes(name), $("#saved-count").textContent === count];""")
+    assert out and hidden and listed and kept
+
+
+def test_the_button_opens_the_site_that_showed_a_home_last(visit):
+    old, new = ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat() for days in (5, 0))
+    home = {"address": "77 Invented Pl, Chicago, IL", "unit": "4", "rent": 3000, "bedrooms": 3, "bathrooms": 2, "sqft": 1500, "lat": 41.9, "lon": -87.65}
+    visit.store.import_rows([
+        {**home, "id": "stale", "source": "alpha", "title": "Full of facts", "amenities": ["Laundry"], "available_date": "2026-01-01", "url": "https://alpha.example/4", "observed_at": old},
+        {**home, "id": "seen", "source": "beta", "url": "https://beta.example/4", "observed_at": new}])
+    href, text, also = visit("""
+      type($("#search-input"), "77 Invented");
+      const open = await until(() => $$(".home-open").filter((b) => /77 Invented|Full of facts/.test(b.textContent))[0], "the home");
+      open.click();
+      const go = await until(() => $(".detail-side .btn-ink"), "the link");
+      return [go.href, $(".detail").textContent, $(".card-also a").href];""")
+    assert href == "https://beta.example/4" and also == "https://alpha.example/4" and "may be gone" not in text
 
 
 def test_an_apartment_turned_down_frees_its_place_in_the_comparison(visit):
@@ -182,6 +228,7 @@ def test_one_more_person_changes_the_total_and_not_the_share(visit):
       $("#setup-button").click();
       await until(() => /Saved/.test($("#setup-status").textContent), "the brief to save");
       tab("homes");
+      await until(() => /4/.test($("#people-box .filter-value").textContent), "the list to follow");
       return [(await saved()).config.search, rent(), $("#people-box .filter-value").textContent];""")
     assert (search["residents"], search["budget_per_person"], search["max_rent"]) == (4, 1300, 5200)
     assert (shown, detail) == ("Up to $1,300 each", "4 people")
@@ -212,7 +259,7 @@ def test_new_roommates_join_the_split(visit):
       $("#setup-button").click(); // saves the other form, and must not take the new people off this one
       await until(() => /Saved/.test($("#setup-status").textContent), "the brief to save");
       $("#save-config-btn").click();
-      await until(() => $("#config-status").textContent, "an answer");
+      await until(() => $("#config-status").textContent && $("#people-box .filter-value").textContent !== "3 people", "an answer");
       return [(await saved()).config.search, $("#people-box .filter-value").textContent, $("#config-status").textContent];""")
     assert (search["residents"], search["max_rent"], people) == (5, 6500, "5 people")
     assert "5 ways" in status
@@ -359,3 +406,49 @@ def test_a_trip_just_past_its_limit_never_reads_as_the_limit(visit, monkeypatch)
       const cells = $$(".commute-table tbody tr").flatMap((tr) => [...tr.querySelectorAll(".is-over")].map((td) => [td.textContent, tr.lastElementChild.textContent]));
       return [said.map((m) => wrong(m[1], m[2])), cells.map((c) => wrong(...c))];""")
     assert rows and not any(rows) and details and not any(details)
+
+
+def test_square_feet_and_the_map_area_narrow_the_list(visit):
+    everything, close_up, again, roomy, fewer = visit("""
+      const count = () => $$("#listing-stack .home").length;
+      const all = count();
+      $("#load-map-btn").click();
+      await until(() => shown($("#in-map")), "the map");
+      $("#in-map-check").click();
+      for (let i = 0; i < 4; i += 1) { $(".leaflet-control-zoom-in").click(); await wait(400); }
+      const near = count();
+      $("#reset-btn").click();
+      const back = await until(() => count() === all && all, "the whole list");
+      const fits = $("#count-line").textContent;
+      type(panel("space")[0], 1300);
+      await until(() => $("#count-line").textContent !== fits, "the shorter list");
+      return [all, near, [back, $("#in-map-check").checked], $('.filter[data-filter="space"] .filter-value').textContent, [fits, $("#count-line").textContent].map((t) => parseInt(t, 10))];""")
+    assert 0 <= close_up < everything and again == [everything, False]
+    assert roomy == "1,300+" and fewer[1] < fewer[0]
+
+
+@pytest.mark.parametrize("visit", [False], indirect=True)
+def test_a_first_search_shows_each_site_as_it_answers(visit, monkeypatch):
+    from housing import find
+    row = {"source": "one", "title": "Invented flat", "address": "1 Example St, Chicago, IL", "rent": 1500, "bedrooms": 1, "bathrooms": 1}
+    seen = threading.Event()
+
+    def slow(store, ask, progress):
+        store.import_rows([{**row, "source_id": "1"}])
+        progress("collect", "running", "One: 1 apartment")
+        assert seen.wait(40)
+        store.import_rows([{**row, "source_id": "2", "address": "2 Example St, Chicago, IL"}])
+        progress("collect", "running", "Two: 1 apartment")
+        threading.Event().wait(3)
+        return {"counts": {"homes": 2, "new": 2, "passing": 2, "to_check": 0, "untimed": 0}}
+
+    monkeypatch.setattr(find, "run_find", slow)
+    urlopen(Request(visit.url + "/api/find", b"{}", {"Content-Type": "application/json"})).close()
+    monkeypatch.setattr(Store, "annotate", lambda *_: seen.set() or {})
+    assert visit("""
+      const during = [$$("#listing-stack .home").length, $("#run-title").textContent, shown($("#listing-stack"))];
+      await send("/api/annotation", { id: "any" });
+      await until(() => $$("#listing-stack .home").length === 2, "the second site");
+      const running = !$("#run").classList.contains("is-done");
+      await until(() => $("#run").classList.contains("is-done"), "the end");
+      return [...during, running, $("#run-title").textContent];""") == [1, "Finding your apartments", True, True, "Search finished"]

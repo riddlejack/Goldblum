@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light">
+    <meta name="application-name" content="Goldblum">
     <title>Goldblum</title>
     <link rel="icon" href="/favicon.ico" type="image/svg+xml">
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
@@ -12,6 +13,7 @@
     <script src="/vendor/leaflet/leaflet.js" defer></script>
     <script src="/reach.js" defer></script>
     <script src="/rank.js" defer></script>
+    <script src="/your-chrome.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -36,6 +38,7 @@
 
         <div class="top-actions">
           <span class="masthead-city" id="header-city">Loading…</span>
+          <button class="btn btn-quiet btn-sm" id="top-refresh-btn" type="button">Search again</button>
           <button class="btn btn-quiet btn-sm" id="new-search-btn" type="button">Edit search</button>
         </div>
       </div>
@@ -55,7 +58,8 @@
           <button class="btn btn-quiet btn-sm" id="run-close" type="button" hidden>Close</button>
         </div>
         <p class="run-line" id="run-line" role="status" aria-live="polite"></p>
-        <p class="sec-note" id="run-hint">This usually takes 3 to 5 minutes. It asks free public services politely, one page at a time. You can leave this page open and come back.</p>
+        <p class="sec-note" id="run-hint">This usually takes 3 to 5 minutes, or 10 to 15 when it reads several sites in your Chrome. It asks free public services politely, one page at a time. You can leave this page open and come back.</p>
+        <ul class="run-chrome" id="run-chrome" aria-label="Sites open in your Chrome" hidden></ul>
         <div class="run-places" id="run-places" hidden>
           <h3>Workplaces found</h3>
           <ul id="run-places-list"></ul>
@@ -103,6 +107,7 @@
             <button class="btn btn-ink" type="submit">Find apartments</button>
             <span class="form-status" id="start-status" role="alert"></span>
             <p class="sec-note" id="start-sites" hidden></p>
+            <div class="chrome-ask" id="start-chrome" hidden></div>
             <p class="sec-note">Takes 3 to 5 minutes. Addresses go only to the free lookup and timetable services that place them.</p>
           </div>
         </form>
@@ -117,6 +122,7 @@
           <button class="filter" type="button" data-filter="rent" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Rent</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="beds" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bedrooms</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="baths" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Bathrooms</span><span class="filter-value"></span></button>
+          <button class="filter" type="button" data-filter="space" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Square feet</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="commute" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Longest commute</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="move" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">Move in by</span><span class="filter-value"></span></button>
           <button class="filter" type="button" data-filter="more" aria-haspopup="dialog" aria-expanded="false"><span class="filter-name">More</span><span class="filter-value"></span></button>
@@ -128,8 +134,7 @@
             <header class="list-head">
               <div>
                 <h1 class="page-title" id="count-line" aria-live="polite">Loading apartments…</h1>
-                <p class="list-sub"><span id="found-line"></span> <button class="text-btn is-link" id="top-refresh-btn" type="button">Search again</button></p>
-                <p class="list-sub" id="early-line" hidden></p>
+                <p class="list-sub"><span id="found-line"></span></p>
               </div>
               <div class="sort">
                 <label class="select-field"><span>Sort by</span><select id="sort-select">
@@ -144,6 +149,7 @@
             </header>
             <p class="callout" id="route-context" hidden></p>
             <button class="pool" id="pool" type="button" data-filter="pool" aria-haspopup="dialog" aria-expanded="false" aria-label="What was searched" hidden></button>
+            <details class="gaps" id="gaps" hidden><summary id="gaps-line"></summary><p id="early-line"></p></details>
             <div class="listing-stack" id="listing-stack"></div>
             <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
             <div class="empty-box" id="empty-state" hidden>
@@ -173,10 +179,12 @@
                   <button class="btn btn-ink" id="load-map-btn" type="button">Load the map</button>
                 </div>
               </div>
+              <button class="map-peek" id="map-peek" type="button"><span>Open the map</span></button>
               <div class="map-tools" id="map-tools" hidden>
                 <label class="select-field" id="zone-field"><span>Shade where the commute fits</span><select id="zone-select"><option value="">Off</option></select></label>
                 <p class="zone-note" id="zone-note" role="status" aria-live="polite"></p>
               </div>
+              <label class="check map-only" id="in-map" hidden><input type="checkbox" id="in-map-check"><span>Only this map area</span></label>
               <button class="btn btn-quiet btn-sm map-locate" id="locate-listings-btn" type="button" hidden>Place missing addresses</button>
             </div>
             <article class="detail" id="detail" aria-label="Apartment details" tabindex="-1" hidden></article>
@@ -202,7 +210,7 @@
             <h2>Send them the list</h2>
             <p>If Claude set this up for you, ask it: “Make a link for my roommates.” They open it in any browser and tap Like on the ones they want.</p>
             <p>No Claude? <a href="/api/share.html" download="apartments.html">Download the page</a> and send them the file.</p>
-            <p class="share-out">It shows rents, addresses, commute minutes and a link to each ad. It leaves out names, workplaces and your notes.</p>
+            <p class="share-out">It shows rents, addresses, commute minutes and a link to each listing. It leaves out names, workplaces and your notes.</p>
           </div>
           <form id="picks-form">
             <h2>Add what they like</h2>
@@ -213,8 +221,8 @@
         </div>
         <div id="saved-groups"></div>
         <details class="sheet subtle-details saved-foot" id="saved-foot">
-          <summary>Recent activity, and check that ads are still up</summary>
-          <button class="btn btn-quiet btn-sm" id="recheck-btn" type="button">Check the ads now</button>
+          <summary>Recent activity, and check that listings are still up</summary>
+          <button class="btn btn-quiet btn-sm" id="recheck-btn" type="button">Check the listings now</button>
           <ul class="events-list" id="events-list"></ul>
         </details>
       </section>
@@ -242,7 +250,7 @@
               <div class="sheet-head">
                 <div>
                   <h2>What you need</h2>
-                  <p class="sub-copy">Works in any city. The timezone and currency follow from the city name, and you can change either.</p>
+                  <p class="sub-copy">US cities have the most sites. The timezone and currency follow from the city name, and you can change either.</p>
                 </div>
                 <button class="btn btn-quiet btn-sm" id="edit-search-btn" type="button">Use the short form</button>
               </div>
@@ -291,7 +299,7 @@
                 <div class="grid-route">
                   <label class="field"><span>Routing engine</span>
                     <select id="route-engine-select">
-                      <option value="transitous">Transitous (any city, zero setup)</option>
+                      <option value="transitous">Transitous (no setup)</option>
                       <option value="motis">Local MOTIS server</option>
                       <option value="r5r">Local R5 (R + Java)</option>
                     </select>
@@ -325,7 +333,17 @@
                 </div>
                 <button class="btn btn-ink btn-sm" id="run-collect-btn" type="button">Refresh</button>
               </div>
+              <div id="chrome-sites" hidden>
+                <h3>In your own Chrome</h3>
+                <div class="source-list" id="chrome-list"></div>
+                <div class="chrome-ask" id="chrome-ask"></div>
+              </div>
+              <h3 class="source-head">Read directly</h3>
               <div class="source-list" id="source-run-list"></div>
+              <details class="subtle-details" id="source-rest" hidden>
+                <summary></summary>
+                <div class="source-list" id="source-rest-list"></div>
+              </details>
 
               <details class="subtle-details">
                 <summary>Add a property manager or listings board</summary>
@@ -391,6 +409,8 @@
       <div class="pop-body" id="pop-body"></div>
       <div class="pop-foot"><button class="btn btn-ink" id="pop-done" type="button">Done</button></div>
     </div>
+
+    <div class="undo" id="undo" role="status" aria-live="polite" hidden></div>
 
     <footer class="site-footer">
       <p>Goldblum runs on this computer. Where everyone commutes stays in <code>.goldblum/</code>.</p>

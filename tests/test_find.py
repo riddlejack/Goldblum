@@ -100,7 +100,7 @@ def test_find_goes_from_nothing_to_a_ranked_shortlist_despite_a_broken_source(tm
     assert result["status"] == "partial" and "layout changed" in result["problems"][0]
     assert result["counts"] == {"homes": 3, "new": 3, "passing": 2, "to_check": 0, "untimed": 0, "income_restricted": 0}
     assert {r["id"] for r in result["top"]} == {"fake:near", "fake:lost"}  # The far one is over Alex's limit.
-    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed"}]
+    assert result["top"][0]["commutes"] == [{"name": "Alex", "minutes": 20, "mode": "transit", "cap": 35, "over": False, "status": "timed", "rough": False}]
     assert result["workplaces"][0]["matched"] == "500 W 2ND ST, AUSTIN, TX"
     config = load_config(tmp_path)
     assert config["search"]["residents"] == 3 and config["search"]["max_rent"] == 3300
@@ -245,6 +245,17 @@ def test_a_place_with_no_exact_match_is_asked_about_and_the_answer_is_kept(tmp_p
     for _ in range(2):
         placed, = find.run_find(store, {**ASK, "work": [f"Alex: {label}, 35 min, transit"]})["workplaces"]
         assert (placed["matched"], placed["lat"]) == (label, 30.28)
+
+
+def test_searching_again_keeps_a_saved_workplace_where_it_is(tmp_path, monkeypatch):
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: pytest.fail("looked up again"))
+    saved = {**COLUMBUS, "people": [{"id": "sam", "name": "Sam", "destinations": [{"id": "work", "name": "Main Library", "lat": 39.961, "lon": -82.989}]}]}
+    assert find.locate("main library", Store(tmp_path), saved)["lat"] == 39.961
+    moved = {**saved, "city": "Austin, TX", "center": [30.27, -97.74]}  # the same name in another city is another place
+    monkeypatch.setattr("housing.geocode.geocode_any", lambda *a, **k: {"matches": [], "provider": "test"})
+    monkeypatch.setattr(find, "_transitous", lambda *a, **k: [])
+    with pytest.raises(ValueError):
+        find.locate("Main Library", Store(tmp_path), moved)
 
 
 def test_a_name_that_several_places_share_is_asked_about(tmp_path, maps):
@@ -545,13 +556,56 @@ def test_a_failed_lookup_is_unknown_and_is_asked_again(commuter):
     cli.route(store, only_new=True)
     value = cli.state(store)
     assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 0, "to_check": 0, "untimed": 3}
-    assert "did not answer for 3 homes" in value["commute_problem"]
+    assert "did not answer for 3 apartments" in value["commute_problem"]
+    config = load_config(store.workspace)
+    save_config(store.workspace, {**config, "search": {**config["search"], "max_rent": 900}})
+    assert cli.state(store)["commute_problem"] is None  # Homes over the rent limit are not worth a warning.
+    save_config(store.workspace, config)
     router["minutes"] = {"transit": 22.0, "bike": 55.0}
     cli.route(store, only_new=True)
     value = cli.state(store)
     assert find.tally(find.home_rows(value)) == {"homes": 3, "passing": 3, "to_check": 0, "untimed": 0} and value["commute_problem"] is None
     cli.route(store, only_new=True)
     assert router["asked"] == [3, 3]  # Nothing is asked twice once it is known.
+
+
+@pytest.mark.parametrize("only_new", [True, False])
+def test_a_run_that_fails_half_way_keeps_the_times_it_already_had(commuter, monkeypatch, only_new):
+    store, router = commuter
+    router["minutes"] = {"transit": 22.0, "bike": None}
+    cli.route(store)
+    router["minutes"] = {"transit": None, "bike": None}
+    limit = "6 commute legs could not be timed (reached today's limit of 700 requests). The rest are saved."
+    asked = routing.compute_routes
+    monkeypatch.setattr(routing, "compute_routes", lambda *a, **k: {**asked(*a, **k), "warnings": [limit]})
+    saved = cli.route(store, only_new=only_new)
+    assert router["asked"] == [3, 3]
+    assert {r["mode"]: r["outbound_minutes"] for r in saved["results"]} == {"transit": 22.0, "bike": None}
+    assert saved["summary"]["available_roundtrips"] == 3
+    assert find.tally(find.home_rows(cli.state(store)))["passing"] == 3
+    store.import_rows(rows([{"id": "new", "address": "9 Invented St, Austin, TX", "rent": 1000, "bedrooms": 1, "lat": 30.4, "lon": -97.7}]))
+    cli.route(store, only_new=only_new)
+    assert cli.state(store)["commute_problem"].startswith("Today’s commute lookups ran out with 1 apartment still to time")
+
+
+def test_a_home_seen_on_one_more_site_keeps_its_commute_and_its_facts(commuter):
+    store, router = commuter
+    cli.route(store, only_new=True)
+    asked = sum(router["asked"])
+    first = {"address": "8 Elsewhere Ln, Austin, TX", "unit": "2", "rent": 1010, "bedrooms": 1, "lat": 30.35, "lon": -97.7, "grain": "unit"}
+    store.import_rows(rows([{**first, "id": "one", "source": "zillow", "bathrooms": 1}]))
+    cli.route(store, only_new=True)
+    assert sum(router["asked"]) == asked + 1
+    store.import_rows(rows([{**first, "id": "two", "source": "realtor", "lat": 30.3501},  # eleven metres away
+                            {**first, "id": "far", "unit": "9", "source": "zumper", "lat": 30.36}]))
+    value = cli.state(store)
+    trips = {row["listing_id"]: row["complete"] for row in value["rankings"]}
+    assert (trips["zillow:one"], trips["realtor:two"], trips["zumper:far"]) == (True, True, False)
+    assert next(row for row in value["listings"] if row["id"] == "realtor:two")["bathrooms"] == 1
+    assert next(row for row in value["listings"] if row["id"] == "zumper:far")["bathrooms"] is None
+    cli.route(store, only_new=True)
+    assert sum(router["asked"]) == asked + 2  # only the home nobody had timed
+    assert next(row for row in store.listings() if row["id"] == "realtor:two")["bathrooms"] is None  # what the site said stays as it was
 
 
 def test_a_total_outage_passes_nothing_and_is_still_explained_after_a_reload(commuter):

@@ -52,7 +52,7 @@ DEFAULT_ROUTING: dict[str, Any] = {
     "drive_enabled": False,
     "drive_parking_minutes": 0.0,
     "listing_ids": None,
-    "max_origins": 1000,
+    "max_origins": 20000,
     "cache": True,
     "timeout_seconds": 900,
     # Be there by this time, instead of leaving home at outbound_time.
@@ -113,6 +113,8 @@ def _canonical_config(config: dict[str, Any]) -> dict[str, Any]:
     for key in _LATER_SETTINGS:
         if routing[key] == DEFAULT_ROUTING[key]:
             routing.pop(key)
+    if routing["max_origins"] == DEFAULT_ROUTING["max_origins"]:
+        routing["max_origins"] = 1000  # The default until 0.9, so commutes saved before still match.
     # Cache behavior, process timeout, and executable locations do not change
     # route values.  Local paths are represented in the separate network stamp.
     for key in ("cache", "timeout_seconds", "rscript", "java_home"):
@@ -926,15 +928,17 @@ def _execute_motis(
     origins: list[dict[str, Any]],
     destinations: list[dict[str, Any]],
     jobs: list[dict[str, Any]],
-    needed: set[tuple[str, str]],
+    needed: dict[tuple[str, str], float | None],
     config: dict[str, Any],
     settings: dict[str, Any],
     output_dir: Path,
     progress: Callable[[float], None] | None = None,
+    exact: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Time every home against each destination with batch requests.
 
-    ``needed`` holds the (destination key, mode) pairs someone actually uses.
+    ``needed`` holds the (destination key, mode) pairs someone actually uses,
+    with the longest trip they would accept, or None for no limit.
     """
 
     engine = settings["engine"]
@@ -957,10 +961,11 @@ def _execute_motis(
 
     points = {origin["id"]: rounded(origin) for origin in origins}
     homes = list(dict.fromkeys(points.values()))
+    worth = None if exact is None else {point for ident, point in points.items() if ident in exact}
     anchors = {destination["id"]: rounded(destination) for destination in destinations}
     # People sharing a workplace and hours share a leg, and a transit answer
     # already includes the walk, so list what to ask before asking.
-    wanted: dict[tuple, None] = {}
+    wanted: dict[tuple, float | None] = {}
     uses: list[tuple[dict[str, Any], str, tuple]] = []
     for job in sorted(jobs, key=lambda job: job["mode"] != "transit"):
         for key in job["destination_keys"].split(";"):
@@ -969,7 +974,8 @@ def _execute_motis(
             place = (anchors[key], job["direction"], job["departure"])
             walk_included = job["mode"] == "walk" and (*place, "transit") in wanted
             leg = (*place, "transit" if walk_included else job["mode"])
-            wanted[leg] = None
+            cap = needed[(key, job["mode"])]
+            wanted[leg] = cap if leg not in wanted else None if None in (cap, wanted[leg]) else max(cap, wanted[leg])
             uses.append((job, key, leg))
 
     legs: dict[tuple, dict] = {}
@@ -983,6 +989,8 @@ def _execute_motis(
             datetime.fromisoformat(f"{day}T{clock.removeprefix('by ')}").replace(tzinfo=zone),
             to_one=direction == "outbound",
             arrive_by=clock.startswith("by "),
+            enough=wanted[leg],
+            exact=worth,
             progress=(lambda part, index=index: progress((index + part) / len(wanted))) if progress else None,
         )
 
@@ -1005,6 +1013,7 @@ def _execute_motis(
                 continue
             minutes = bad_day = found.get(mode)
             on_foot = False
+            rough = bool(found.get("rough"))
             if mode == "transit":
                 transit_asked += 1
                 transit_found += minutes is not None
@@ -1016,7 +1025,7 @@ def _execute_motis(
                     bad_day = walk
             elif mode == "drive":
                 bad_day = None  # Free-flow speeds say nothing about traffic.
-            rows.append({**row, "minutes": minutes, "bad_day_minutes": bad_day, "on_foot": on_foot})
+            rows.append({**row, "minutes": minutes, "bad_day_minutes": None if rough else bad_day, "on_foot": on_foot, "rough": rough})
     if failed and failed == len(rows):
         raise RoutingError(
             "commute times are unavailable right now: " + "; ".join(server.errors or ["no answer"])
@@ -1034,6 +1043,7 @@ def _execute_motis(
         "matrix_revision": matrix.REVISION,
         "requests_made": server.requests_made,
         "cache_hits": server.cache_hits,
+        "rough_homes": server.rough_homes,
         "batched": not server.used_plan_fallback,
         "seconds": round((datetime.now(timezone.utc) - started).total_seconds(), 1),
         "unique_origins": len(homes),
@@ -1057,16 +1067,30 @@ def _still_current(payload: dict[str, Any], config: dict[str, Any], settings: di
     return all(str(scenario.get("date")) >= today for scenario in payload.get("scenarios", []))
 
 
+def _longest_accepted(people: list[dict[str, Any]], destinations: list[dict[str, Any]]) -> dict[tuple[str, str], float | None]:
+    """The longest trip anyone accepts for each destination and mode. None when someone has no limit."""
+    longest: dict[tuple[str, str], float | None] = {}
+    caps = {person["id"]: person for person in people}
+    for destination in destinations:
+        person = caps[destination["person_id"]]
+        for mode in person["modes"]:
+            key, cap = (destination["route_key"], mode), person["max_minutes"]
+            longest[key] = cap if key not in longest else None if None in (cap, longest[key]) else max(cap, longest[key])
+    return longest
+
+
 def compute_routes(
     listings: Iterable[dict[str, Any]],
     config: dict[str, Any],
     output_dir: Path,
     *,
     progress: Callable[[float], None] | None = None,
+    exact: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute requested multi-person routes via Transitous/MOTIS (any city) or local R5.
+    """Compute requested multi-person routes via Transitous/MOTIS (wherever it has timetables) or local R5.
 
-    ``progress`` is called with a rising fraction (0 to 1) on the MOTIS engines.
+    ``progress`` is called with a rising fraction (0 to 1) on the MOTIS engines. There, ``exact`` names the only
+    homes worth an exact time, and a long list's other homes get a rough one, which costs a few requests in all.
     """
 
     listing_rows = list(listings)
@@ -1169,13 +1193,8 @@ def compute_routes(
                 origins=valid_origins,
                 destinations=valid_destinations,
                 jobs=jobs,
-                needed={
-                    (destination["route_key"], mode)
-                    for destination in destinations
-                    for person in people
-                    if person["id"] == destination["person_id"]
-                    for mode in person["modes"]
-                },
+                needed=_longest_accepted(people, destinations),
+                exact=exact,
                 config=config,
                 settings=settings,
                 output_dir=output_dir,
@@ -1191,6 +1210,7 @@ def compute_routes(
     bad_days: dict[tuple[str, str, str, str], float] = {}
     failures: set[tuple[str, str, str, str]] = set()
     on_foot: set[tuple[str, str, str, str]] = set()
+    rough: set[tuple[str, str, str, str]] = set()
     for row in matrix_rows:
         row_key = (row["job_id"], row["direction"], row["from_id"], row["to_id"])
         if row.get("failed"):
@@ -1201,6 +1221,8 @@ def compute_routes(
         times[row_key] = value
         if row.get("on_foot"):
             on_foot.add(row_key)
+        if row.get("rough"):
+            rough.add(row_key)
         bad_day = _finite_number(row.get("bad_day_minutes"))
         if bad_day is not None:
             bad_days[row_key] = max(value, bad_day)
@@ -1218,7 +1240,7 @@ def compute_routes(
                 bad_outbound: float | None = None
                 bad_return: float | None = None
                 reason: str | None = None
-                walked = False
+                walked = guessed = False
                 if not listing["coordinate"]:
                     reason = "listing_coordinates_missing"
                 elif not destination["coordinate"]:
@@ -1250,6 +1272,7 @@ def compute_routes(
                         if returned is not None:
                             returned += parking
                     walked = all(leg in on_foot for leg in (outbound_leg, return_leg) if leg in times)
+                    guessed = outbound_leg in rough or return_leg in rough
                     if outbound_leg in failures or return_leg in failures:
                         reason = "routing_request_failed"
                     elif outbound is None and returned is None:
@@ -1289,6 +1312,8 @@ def compute_routes(
                     "unavailable_reason": reason,
                     # The fastest way with public transport is to walk, so this row says nothing about the timetable.
                     "on_foot": bool(walked and (outbound is not None or returned is not None)),
+                    # Clearly past the limit, so measured from the nearest stops and not door to door.
+                    **({"rough": True} if guessed else {}),
                     "days_per_week": destination["days_per_week"],
                     "daily_minutes": _round_minutes(daily),
                     "weekly_minutes": _round_minutes(weekly),
@@ -1363,7 +1388,7 @@ def compute_routes(
             "excluded_origin_count": len(normalized_listings) - len(scoped_listings),
         },
     }
-    if bool(settings.get("cache")) and not failures:
+    if bool(settings.get("cache")) and not failures and not rough:  # Rough figures hold for these limits only.
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return payload
@@ -1484,7 +1509,7 @@ def rank_listings(
             bad_day_leg: float | None = 0.0
             settled_worst: float | None = None
             pending_worst: float | None = None
-            missing = no_trip = False
+            missing = no_trip = guessed = False
             for destination in person.get("destinations") or []:
                 destination_id = str(destination.get("id"))
                 days = _finite_number(destination.get("days_per_week", 1))
@@ -1599,6 +1624,7 @@ def rank_listings(
                     )
                 )
                 selected = candidates[0]
+                guessed = guessed or any(r.get("rough") and str(r.get("mode", "")).lower() in (selected["outbound_mode"], selected["return_mode"]) for r in route_rows)
                 weekly = selected["_daily"] * days
                 total_weekly += weekly
                 total_days += days
@@ -1664,6 +1690,8 @@ def rank_listings(
                     "missing": missing,
                     "no_trip": no_trip,
                 }
+            if guessed:
+                person_row["rough"] = True
             person_summaries.append(settle(person_row))
 
         complete = bool(person_summaries) and all(person["complete"] for person in person_summaries)
