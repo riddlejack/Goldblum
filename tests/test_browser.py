@@ -1,5 +1,6 @@
 import html
 import json
+import os
 from importlib.resources import files
 from pathlib import Path
 import shutil
@@ -83,7 +84,7 @@ try {{
 
 # ---- the Redfin recipe, run in a real headless browser on an invented page ----
 
-CHROMES = [shutil.which(name) for name in ("google-chrome", "chromium", "chromium-browser", "chrome")] + [
+CHROMES = [os.environ.get("GOLDBLUM_CHROME")] + [shutil.which(name) for name in ("google-chrome", "chromium", "chromium-browser", "chrome")] + [
     str(Path.home() / ".local/share/chrome-agents/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
 ]
 CHROME = next((path for path in CHROMES if path and Path(path).exists()), None)
