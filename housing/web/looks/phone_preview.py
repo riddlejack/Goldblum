@@ -31,7 +31,7 @@ PATCHES = {
         ("`All ${missed.length.toLocaleString()} that were ruled out`", "`The ${missed.length.toLocaleString()} that came closest`"),
         ("`See all ${missed.length.toLocaleString()} ruled out`", "`See the ${missed.length.toLocaleString()} that came closest`"),
         ("      homes.forEach((x) => {\n        if (!test(x)) return;",
-         "      (test({ eligible: false }) ? homes.concat(state.rest.at.map(([lat, lon]) => ({ eligible: false, listing: { lat, lon } }))) : homes).forEach((x) => {\n        if (!test(x)) return;"),
+         "      (test({ eligible: false }) ? homes.concat((state.rest ? state.rest.at : []).map(([lat, lon]) => ({ eligible: false, listing: { lat, lon } }))) : homes).forEach((x) => {\n        if (!test(x)) return;"),
     ],
     "/looks/look.js": [("", "\ntry { localStorage.setItem('goldblum-map', '1'); } catch { /* private browsing */ }\n")],
     "/style.css": [("", "\n#top-refresh-btn, #new-search-btn, #locate-listings-btn, #recheck-btn, #edit-search-btn, #route-btn, #run-collect-btn, #import-btn, #save-config-btn, #add-person-btn, #map-tools { display: none !important; }\n")],
@@ -186,7 +186,7 @@ def main():
     Handler.light = Light(urlsplit(given.app))
     Handler.names = {f"127.0.0.1:{given.port}", f"localhost:{given.port}", *given.name}
     Handler.policy = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org "
-                      + " ".join(f"https://{host}" for host in given.photos) + "; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                      + " ".join(f"https://{host}" for host in given.photos) + "; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
     started = time.time()
     print(f"{len(Handler.light.state()) / 1e6:.1f} MB for the phone, ready in {time.time() - started:.0f} s", flush=True)
     ThreadingHTTPServer(("127.0.0.1", given.port), Handler).serve_forever()
