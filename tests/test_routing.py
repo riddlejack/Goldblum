@@ -859,7 +859,10 @@ def test_public_service_stops_at_its_daily_limit(tmp_path, motis, monkeypatch):
     for ago, asked in ((23, 0), (25, 7)):
         usage.write_text(json.dumps({"hours": {(now - timedelta(hours=ago)).strftime("%Y-%m-%dT%H"): 7}}), encoding="utf-8")
         motis.calls.clear()
-        routing.compute_routes([{"id": "z", "lat": 41.9 + ago / 1000, "lon": -87.65}], _motis_config(), tmp_path)
+        try:
+            routing.compute_routes([{"id": "z", "lat": 41.9 + ago / 1000, "lon": -87.65}], _motis_config(), tmp_path)
+        except routing.RoutingError as exc:
+            assert "today's limit" in str(exc)
         assert len(motis.calls) == asked
 
 
