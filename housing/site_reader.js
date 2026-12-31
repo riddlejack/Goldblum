@@ -46,14 +46,16 @@
     // Redfin's cards draw three photos, but its page data says how many each home has, and their addresses only differ by a number.
     const ranges = {};
     for (const script of document.scripts) {
-      for (const [, id, list] of script.textContent.matchAll(/rentalId\\?":\\?"([0-9a-f-]{36})\\?"(?:(?!rentalId).){0,4000}?photoRanges\\?":(\[.*?\])/gs)) {
-        try { ranges[id] = JSON.parse(list.replace(/\\"/g, '"')); } catch { /* not data */ }
+      if (!script.textContent.includes("photoRanges")) continue;
+      const data = script.textContent.replace(/\\n/g, " ").replace(/\\"/g, '"');
+      for (const [, list, id] of data.matchAll(/"photoRanges":\s*(\[[^\]]*\])(?:(?!"photoRanges")[^])*?"rentalId":\s*"([0-9a-f-]{36})"/g)) {
+        try { ranges[id] = JSON.parse(list); } catch { /* not data */ }
       }
     }
     const redfinPhotos = (card) => {
       const drawn = photosIn(card);
       const id = (drawn.join(" ").match(/\/photo\/rent\/([0-9a-f-]{36})\//) || [])[1];
-      const every = (ranges[id] || []).flatMap((r) => Array.from({ length: Math.min(40, r.endPos - r.startPos + 1) || 0 }, (_, n) => `https://ssl.cdn-redfin.com/photo/rent/${id}/islphoto/genIsl.${r.startPos + n}_${r.version}.webp`));
+      const every = (ranges[id] || []).flatMap((r) => Array.from({ length: Math.max(0, Math.min(40, r.endPos - r.startPos + 1)) || 0 }, (_, n) => `https://ssl.cdn-redfin.com/photo/rent/${id}/islphoto/genIsl.${r.startPos + n}_${r.version}.webp`));
       return every.length > drawn.length ? every : drawn;
     };
     const seen = new Set();

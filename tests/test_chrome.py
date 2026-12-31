@@ -204,10 +204,10 @@ class WindowTests(unittest.TestCase):
     def test_redfin_photos_are_all_named_from_its_page_data(self):
         home = "0a1b2c3d-0000-1111-2222-333344445555"
         photo = f"https://ssl.cdn-redfin.com/photo/rent/{home}/islphoto/genIsl"
-        data = json.dumps({"rentalExtension": {"rentalId": home, "photosInfo": {"photoRanges": [{"startPos": 0, "endPos": 4, "version": "2"}]}}})
+        data = json.dumps({"homeData": {"photosInfo": {"photoRanges": [{"startPos": 0, "endPos": 1, "version": "2"}, {"startPos": 2, "endPos": 4, "version": "3"}]}}, "rentalExtension": {"rentalId": home}}, indent=1)
         card = f'<div class="bp-Homecard"><a href="https://www.redfin.com/IL/Chicago/1-Elm-St/home/{{}}">1 Elm St</a>{{}}<p>$2,000/mo</p></div>'
         page = self.read_markup("redfin.com", card.format(1, f'<img src="{photo}.0_2.webp">') + card.format(2, "") + f"<script>x({json.dumps(data)})</script>")
-        self.assertEqual([h["photos"] for h in page["homes"]], [[f"{photo}.{n}_2.webp" for n in range(5)], []])
+        self.assertEqual([h["photos"] for h in page["homes"]], [[f"{photo}.{n}_{2 if n < 2 else 3}.webp" for n in range(5)], []])
 
     def test_zumper_half_pages_are_completed_from_the_pages_own_store(self):
         homes = [{"listing_id": n, "address": f"{n} Elm St", "city": "Chicago", "state": "IL", "url": f"https://www.zumper.com/listings/{n}p"} for n in range(1, 51)]
