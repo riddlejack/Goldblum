@@ -8,7 +8,7 @@ import os
 import socket
 import sys
 import threading
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import weakref
 import webbrowser
 
@@ -213,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 from .your_chrome import plan
                 current["status"]["in_chrome"] = [row for row in plan(self.store)["sites"] if row["at"]]
                 self.send(200, current)
+            elif path == "/api/photos":
+                self.send(200, self.store.photos(parse_qs(urlparse(self.path).query).get("id", [])))
             elif path == "/api/export.csv":
                 self.send(200, export_csv(self.store.listings()), "text/csv")
             elif path == "/api/share.html":

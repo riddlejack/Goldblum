@@ -438,6 +438,7 @@ def to_rows(site: str, homes: list[dict], source: str, observed_at: str) -> list
                 notes=notes)
             row["lat"], row["lon"] = home.get("lat"), home.get("lon")
             row["parser_version"] = f"{site}-window-v1"
+            row["photos"] = home.get("photos")
             if home.get("room"):  # Said in the title, which is where saved rows are read again for it.
                 row["title"] = f"Room for rent: {home.get('name') or address}"
                 mark_room_ad(row)

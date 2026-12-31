@@ -37,12 +37,25 @@
     baths: (words.match(/[\d.]+(?:\s*-\s*[\d.]+)?(?=\s*(?:baths?|ba)\b)/i) || [""])[0], sqft: (words.match(/[\d,]+(?:\s*-\s*[\d,]+)?(?=\s*sq\.? ?ft)/i) || [""])[0], ...extra,
   });
   // The picture the site itself put on the card. Pages draw some of them only once they scroll into view.
-  const photoIn = (card) => [...(card?.querySelectorAll("img") || [])].map((img) => img.currentSrc || img.src || img.dataset.src || "").find((src) => /^https:/.test(src) && !/\.svg(?:\?|$)/.test(src)) || null;
+  const photosIn = (card) => [...new Set([...(card?.querySelectorAll("img") || [])].map((img) => img.currentSrc || img.src || img.dataset.src || "").filter((src) => /^https:/.test(src) && !/\.svg(?:\?|$)/.test(src)))];
   let total = null, pages = null, next = null, search = null;
   if (host === "redfin.com") {
     total = (text.match(/([\d,]+) rentals?/) || [])[1];
     // The page links only reach a few pages ahead; "Viewing page 2 of 149" is the real count.
     pages = Number((clean(document.body.innerText).match(/Viewing page \d+ of (\d+)/) || [])[1]) || Math.max(1, ...[...document.querySelectorAll('a[href*="/page-"]')].map((a) => Number((a.href.match(/page-(\d+)/) || [])[1]) || 1));
+    // Redfin's cards draw three photos, but its page data says how many each home has, and their addresses only differ by a number.
+    const ranges = {};
+    for (const script of document.scripts) {
+      for (const [, id, list] of script.textContent.matchAll(/rentalId\\?":\\?"([0-9a-f-]{36})\\?"(?:(?!rentalId).){0,4000}?photoRanges\\?":(\[.*?\])/gs)) {
+        try { ranges[id] = JSON.parse(list.replace(/\\"/g, '"')); } catch { /* not data */ }
+      }
+    }
+    const redfinPhotos = (card) => {
+      const drawn = photosIn(card);
+      const id = (drawn.join(" ").match(/\/photo\/rent\/([0-9a-f-]{36})\//) || [])[1];
+      const every = (ranges[id] || []).flatMap((r) => Array.from({ length: Math.min(40, r.endPos - r.startPos + 1) || 0 }, (_, n) => `https://ssl.cdn-redfin.com/photo/rent/${id}/islphoto/genIsl.${r.startPos + n}_${r.version}.webp`));
+      return every.length > drawn.length ? every : drawn;
+    };
     const seen = new Set();
     document.querySelectorAll(".bp-Homecard,.HomeCardContainer").forEach((card) => {
       const link = card.querySelector('a[href*="/apartment/"],a[href*="/home/"],a[href*="/unit-"]');
@@ -52,7 +65,7 @@
       const lines = card.innerText.split("\n"), start = lines.findIndex((l) => /^\s*(?:(?:studio|\d+ bds?): |\$[\d,]+\+?(?:\/mo)?\s*$|\$[\d,]+\+?\/mo|contact for price)/i.test(l));
       const words = clean(lines.slice(Math.max(0, start)).join("\n")).replace(/ABOUT THIS HOME.*?\.\.\. ?/, ""), at = pins[key(link.href)];
       const where = at && at[2].streetAddress ? `${at[2].streetAddress}, ${at[2].addressLocality}, ${at[2].addressRegion} ${at[2].postalCode}` : "";
-      add(key(link.href).split("/").pop(), link.href, (words.match(/(?:sq ft|\$[\d,]+)\s+([^|$]{3,80})\s\|/) || [])[1], where, words, at, sizes(words.split(" | ")[0].replace(/\$[\d,]+\+?\/mo/g, "")), { pets: /pets welcome|cats welcome|dogs welcome/i.test(words) || null, photo: photoIn(card) });
+      add(key(link.href).split("/").pop(), link.href, (words.match(/(?:sq ft|\$[\d,]+)\s+([^|$]{3,80})\s\|/) || [])[1], where, words, at, sizes(words.split(" | ")[0].replace(/\$[\d,]+\+?\/mo/g, "")), { pets: /pets welcome|cats welcome|dogs welcome/i.test(words) || null, photo: photosIn(card)[0] || null, photos: redfinPhotos(card) });
     });
   } else if (host === "apartments.com") {
     total = (document.title.match(/([\d,]+) rentals/i) || [])[1] || (clean(document.querySelector('script[type="application/ld+json"]')?.textContent).match(/See all ([\d,]+)/) || [])[1];
@@ -108,7 +121,8 @@
       add(path.split("_").at(-1), url, building ? lines.at(-2) : "", address, "", pins[path], [], {
         building, property_facts: true, price, price_label: priceLabel,
         // The page's own list names a thumbnail for every home; the cards show the same picture at this size.
-        photo: String([].concat(item?.image || [])[0] || "").replace(/s\.jpg$/, "od-w480_h360.webp") || photoIn(card),
+        photo: String([].concat(item?.image || [])[0] || "").replace(/s\.jpg$/, "od-w480_h360.webp") || photosIn(card)[0] || null,
+        photos: photosIn(card),
         beds: meta("beds") || finite(entity?.numberOfBedrooms),
         baths: meta("baths") || finite(entity?.numberOfBathroomsTotal),
         sqft: meta("sqft") || (facts?.unitCode === "FTK" ? finite(facts.value) : ""),
@@ -137,7 +151,7 @@
         return [[number ? Number(number[1]) : 0, amount ? Number(amount[1].replace(/,/g, "")) : null]];
       });
       const priceText = clean(card.querySelector(".listing-bed-price")?.textContent);
-      add(id, link.href, link.textContent, where, prices.length ? "" : priceText, pins[key(link.href)], prices, {building: true, photo: photoIn(card)});
+      add(id, link.href, link.textContent, where, prices.length ? "" : priceText, pins[key(link.href)], prices, {building: true, photo: photosIn(card)[0] || null, photos: photosIn(card)});
     });
   } else if (host === "zumper.com") {
     let lists = window.__PRELOADED_STATE__?.currentSearch?.listables;
@@ -169,7 +183,8 @@
           address: `${h.address}, ${h.city}, ${h.state} ${h.zipcode || ""}`.trim(), lat: h.lat, lon: h.lng, sizes: building && h.min_bedrooms === h.max_bedrooms ? [[h.min_bedrooms, h.min_price]] : [],
           price: h.min_price ? "$" + h.min_price : "", beds: h.min_bedrooms === h.max_bedrooms ? String(h.min_bedrooms) : `${h.min_bedrooms}-${h.max_bedrooms}`,
           baths: h.min_bathrooms ? String(h.min_bathrooms + 0.5 * ((h.min_all_bathrooms || [])[1] || 0)) : "", sqft: h.min_square_feet && h.min_square_feet === h.max_square_feet ? String(h.min_square_feet) : "",
-          available: h.date_available, parking: (h.building_amenity_tags || []).some((t) => /parking/i.test(t)) || null, pet_codes: h.pets, photo: (h.media || []).find((m) => m.mediaType === 1)?.url || (h.image_ids?.[0] ? `https://img.zumpercdn.com/${h.image_ids[0]}/1280x960` : null) });
+          available: h.date_available, parking: (h.building_amenity_tags || []).some((t) => /parking/i.test(t)) || null, pet_codes: h.pets, photo: (h.media || []).find((m) => m.mediaType === 1)?.url || (h.image_ids?.[0] ? `https://img.zumpercdn.com/${h.image_ids[0]}/1280x960` : null),
+          photos: (h.image_ids || []).map((id) => `https://img.zumpercdn.com/${id}/1280x960`) });
       });
     }
   } else if (host === "zillow.com") {
@@ -183,7 +198,8 @@
         add(String(h.zpid || h.lotId), h.detailUrl, h.buildingName || (street.startsWith(first) ? "" : first), [street, h.addressZipcode && !street.includes(h.addressZipcode) ? h.addressZipcode : ""].join(" "),
         `${h.price || ""} ${h.beds === 0 ? "studio" : h.beds ? h.beds + " bds" : ""} ${h.baths ? h.baths + " ba" : ""} ${h.area ? h.area + " sqft" : ""}`,
         h.latLong && h.latLong.latitude ? [h.latLong.latitude, h.latLong.longitude] : null,
-        (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), { photo: h.imgSrc || null });
+        (h.units || []).filter((u) => !u.roomForRent && u.price).map((u) => [Number(u.beds) || 0, Number(String(u.price).replace(/[^\d]/g, ""))]), { photo: h.imgSrc || null,
+          photos: (h.carouselPhotosComposable?.photoData || []).map((p) => String(h.carouselPhotosComposable.baseUrl || "").replace("{photoKey}", p.photoKey)).filter((u) => /^https:/.test(u)) });
       });
     } catch { /* the caller reports a page with no homes */ }
   }

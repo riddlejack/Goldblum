@@ -34,6 +34,19 @@ PHOTO_HOSTS = ("cdn.apartmentlist.com", "images.rentable.co", "photouploader.aff
                "photos.zillowstatic.com", "ar.rdcpix.com", "ap.rdcpix.com", "nh.rdcpix.com", "ssl.cdn-redfin.com",
                "cdngeneral.rentcafe.com", "img.zumpercdn.com")
 
+MOST_PHOTOS = 40  # of one listing
+
+
+def shown_photos(urls) -> list[str]:
+    """The photo links Goldblum will show, each once: only from the sites' own picture hosts."""
+    kept = []
+    for url in urls if isinstance(urls, list) else []:
+        link = urlparse(url) if isinstance(url, str) and len(url) < 500 else None
+        if link and link.scheme == "https" and link.netloc in PHOTO_HOSTS and url not in kept:
+            kept.append(url)
+    return kept[:MOST_PHOTOS]
+
+
 PIPELINE_STAGES = (
     "found",
     "verified",
@@ -222,6 +235,7 @@ class Store:
               CREATE INDEX IF NOT EXISTS events_time ON events(occurred_at DESC);
               CREATE TABLE IF NOT EXISTS ad_pages (
                 listing_id TEXT PRIMARY KEY, opened_at TEXT NOT NULL, address TEXT, pin_accuracy REAL, photo_url TEXT);
+              CREATE TABLE IF NOT EXISTS photos (listing_id TEXT PRIMARY KEY, urls TEXT NOT NULL);
               PRAGMA user_version=3;
             """)
             if "details" not in {row[1] for row in db.execute("PRAGMA table_info(runs)")}:
@@ -273,15 +287,27 @@ class Store:
                     (row["id"], row["observed_at"], digest(row), json.dumps(row, allow_nan=False)),
                 )
                 inserted += cursor.rowcount
+            # Kept apart from the sightings: a gallery is long, changes order, and is only read when a home is on screen.
+            galleries = [(row["id"], shown_photos(raw.get("photos"))) for row, raw in zip(normalized, rows)]
+            db.executemany("INSERT OR REPLACE INTO photos VALUES(?,?)", [(key, json.dumps(urls)) for key, urls in galleries if len(urls) > 1])
         return {"received": len(normalized), "observations_added": inserted, "listings": len(self.listings())}
 
-    def save_ad_page(self, listing_id: str, *, address: str | None = None, pin_accuracy: float | None = None, photo_url: str | None = None) -> None:
+    def save_ad_page(self, listing_id: str, *, address: str | None = None, pin_accuracy: float | None = None, photo_url: str | None = None, photos: list[str] | None = None) -> None:
         """Keep what an ad's own page says. It stays apart from the sightings, which come from result pages that say less."""
         photo = urlparse(photo_url or "")
         if photo.scheme != "https" or photo.netloc not in PHOTO_HOSTS:
             photo_url = None
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO ad_pages VALUES(?,?,?,?,?)", (listing_id, now(), address, pin_accuracy, photo_url))
+            if len(shown_photos(photos)) > 1:
+                db.execute("INSERT OR REPLACE INTO photos VALUES(?,?)", (listing_id, json.dumps(shown_photos(photos))))
+
+    def photos(self, listing_ids: list[str]) -> dict[str, list[str]]:
+        """Every photo of the listings asked for that have more than the one on the card."""
+        ids = [str(key) for key in listing_ids][:500]
+        with self.connect() as db:
+            found = db.execute(f"SELECT listing_id,urls FROM photos WHERE listing_id IN ({','.join('?' * len(ids))})", ids).fetchall()
+        return {key: json.loads(urls) for key, urls in found}
 
     def _add_ad_pages(self, rows: list[dict]) -> list[dict]:
         with self.connect() as db:

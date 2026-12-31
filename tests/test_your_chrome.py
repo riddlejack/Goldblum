@@ -100,6 +100,16 @@ def test_a_listing_keeps_its_photo_and_loses_an_empty_title(store):
     assert (rows["2"]["title"], rows["2"]["photo_url"]) == ("Dwight Lofts", None)
 
 
+def test_a_listing_keeps_every_photo_apart_from_what_the_page_loads(store):
+    url = first(store, "zillow")["url"]
+    many = [f"https://photos.zillowstatic.com/fp/{n}-p_e.jpg" for n in range(60)]
+    homes = [home(1, photo=many[0], photos=[many[0], *many, "https://elsewhere.test/x.jpg"]), home(2, photo=many[1], photos=many[1:2])]
+    your_chrome.take(store, {"site": "zillow", "url": url, "page": {"homes": homes}})
+    ids = {row["source_id"]: row["id"] for row in store.listings()}
+    assert store.photos([ids["1"], ids["2"], "none"]) == {ids["1"]: many[:40]}  # one photo is already on the card
+    assert "photos" not in store.listings()[0]  # a whole city of galleries would be megabytes in every load
+
+
 def test_a_street_named_stewart_is_not_a_suite():
     assert _extract_unit("7643 S Stewart Ave, Chicago, IL")[1] is None
     assert [_extract_unit(f"1 S Stewart Ave {unit}")[1] for unit in ("#2", "Ste 200", "ste. B", "Apt4", "Unit #3B")] == ["2", "200", "B", "4", "3B"]
@@ -174,7 +184,7 @@ def test_the_folder_is_written_once(tmp_path):
 # --- The extension itself, in a real Chrome -----------------------------------------------------------------------------
 
 def zillow_page(homes, pages):
-    results = [{"zpid": h, "detailUrl": f"/homedetails/{h}", "address": f"{h} N Clark, {h} N Clark St #{h}, Chicago, IL 60610", "price": "$2,000/mo", "statusText": "Apartment for rent", "imgSrc": f"https://photos.zillowstatic.com/fp/{h}.jpg", "beds": 3, "baths": 2, "area": 900,
+    results = [{"zpid": h, "detailUrl": f"/homedetails/{h}", "address": f"{h} N Clark, {h} N Clark St #{h}, Chicago, IL 60610", "price": "$2,000/mo", "statusText": "Apartment for rent", "imgSrc": f"https://photos.zillowstatic.com/fp/{h}.jpg", "carouselPhotosComposable": {"baseUrl": "https://photos.zillowstatic.com/fp/{photoKey}-p_e.jpg", "photoData": [{"photoKey": f"{h}a"}, {"photoKey": f"{h}b"}]}, "beds": 3, "baths": 2, "area": 900,
                 "latLong": {"latitude": 41.9, "longitude": -87.63}} for h in homes]
     data = {"props": {"pageProps": {"searchPageState": {"queryState": CITY, "cat1": {"searchList": {"totalResultCount": 3, "totalPages": pages}, "searchResults": {"listResults": results}}}}}}
     return f'<title>Rentals</title><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script><p>3 rentals</p>'
@@ -253,6 +263,7 @@ def test_the_extension_reads_waits_for_the_person_and_stops_at_a_refusal(store, 
         assert {row["source_id"] for row in store.listings()} == {"1", "2", "3"}
         kept = next(row for row in store.listings() if row["source_id"] == "3")
         assert (kept["title"], kept["address"], kept["photo_url"]) == (None, "3 N Clark St #3, Chicago, IL 60610", "https://photos.zillowstatic.com/fp/3.jpg")
+        assert store.photos([kept["id"]])[kept["id"]] == [f"https://photos.zillowstatic.com/fp/3{n}-p_e.jpg" for n in "ab"]
         until("document.querySelector('#early-line').innerText.includes('Zillow: all 3 of its listings that match were read.')", "the count")
         assert first(store, "realtor")["status"] == "refused" and len([v for v in visits if v[0] == "www.realtor.com"]) == 1
         time.sleep(1)

@@ -199,6 +199,15 @@ class WindowTests(unittest.TestCase):
         page = self.read_markup("zumper.com", f"<script>window.__PRELOADED_STATE__ = {state};</script>")
         rows = chrome.to_rows("zumper", page["homes"], "zumper-window", "2026-12-28T00:00:00+00:00")
         self.assertEqual([r["photo_url"] for r in rows], ["https://img.zumpercdn.com/7/1280x960", None, "https://img.zumpercdn.com/9/1280x960"])
+        self.assertEqual([len(r["photos"]) for r in rows], [2, 0, 0])
+
+    def test_redfin_photos_are_all_named_from_its_page_data(self):
+        home = "0a1b2c3d-0000-1111-2222-333344445555"
+        photo = f"https://ssl.cdn-redfin.com/photo/rent/{home}/islphoto/genIsl"
+        data = json.dumps({"rentalExtension": {"rentalId": home, "photosInfo": {"photoRanges": [{"startPos": 0, "endPos": 4, "version": "2"}]}}})
+        card = f'<div class="bp-Homecard"><a href="https://www.redfin.com/IL/Chicago/1-Elm-St/home/{{}}">1 Elm St</a>{{}}<p>$2,000/mo</p></div>'
+        page = self.read_markup("redfin.com", card.format(1, f'<img src="{photo}.0_2.webp">') + card.format(2, "") + f"<script>x({json.dumps(data)})</script>")
+        self.assertEqual([h["photos"] for h in page["homes"]], [[f"{photo}.{n}_2.webp" for n in range(5)], []])
 
     def test_zumper_half_pages_are_completed_from_the_pages_own_store(self):
         homes = [{"listing_id": n, "address": f"{n} Elm St", "city": "Chicago", "state": "IL", "url": f"https://www.zumper.com/listings/{n}p"} for n in range(1, 51)]
