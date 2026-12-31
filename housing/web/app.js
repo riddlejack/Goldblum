@@ -1300,6 +1300,13 @@
     if (all.length > 1) box.append(arrow("is-prev", "Photo before", PREV, () => show(at - 1)), arrow("is-next", "Next photo", NEXT, () => show(at + 1)));
     box.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") show(at - 1); if (e.key === "ArrowRight") show(at + 1); });
     stage.addEventListener("click", (e) => { if (e.target === stage) box.close(); });
+    let from = null; // a finger drawn sideways turns the photo
+    stage.addEventListener("touchstart", (e) => { from = e.touches.length === 1 ? e.touches[0] : null; }, { passive: true });
+    stage.addEventListener("touchend", (e) => {
+      if (!from || all.length < 2) return;
+      const { clientX, clientY } = e.changedTouches[0], x = clientX - from.clientX, y = clientY - from.clientY;
+      if (Math.abs(x) > 40 && Math.abs(x) > Math.abs(y) * 1.5) show(at + (x < 0 ? 1 : -1));
+    }, { passive: true });
     box.addEventListener("close", () => box.remove());
     document.body.append(box);
     box.showModal();
@@ -1392,7 +1399,7 @@
     box.replaceChildren();
 
     const bar = el("div", "detail-bar");
-    const back = el("button", "text-btn is-link", "Back to the map");
+    const back = el("button", "text-btn is-link", window.matchMedia("(max-width: 960px)").matches && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
     back.type = "button";
     back.addEventListener("click", closeDetail);
     const actions = el("span", "detail-actions");

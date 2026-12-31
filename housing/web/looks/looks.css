@@ -2,7 +2,7 @@
 .look-switch { position: fixed; z-index: 1000; left: 24px; bottom: 20px; display: flex; gap: 2px; padding: 4px; border-radius: 10px; background: #191917; }
 .look-switch a { padding: 0 12px; border-radius: 7px; color: rgb(255 255 255 / 0.7); font-size: 13px; line-height: 30px; font-weight: 600; text-decoration: none; }
 .look-switch a[aria-current] { background: #ffffff; color: #191917; }
-@media (max-width: 960px) { .look-switch { bottom: 60px; left: 50%; translate: -50% 0; white-space: nowrap; } .has-detail .look-switch { display: none; } }
+@media (max-width: 960px) { .look-switch { z-index: 700; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); left: 50%; translate: -50% 0; white-space: nowrap; } .has-detail .look-switch { display: none; } }
 
 /* 1. The whole city: every listing is a speck on the map, and the ones that fit carry the only colour */
 [data-look="city"] .side-pane, [data-look="city"] .listing-map, [data-look="city"] .spot-map { background: #fbfbf9; }
@@ -79,10 +79,10 @@
 [data-look="times"] .detail-sec:has(.commute-table) { order: -1; }
 @media (max-width: 1500px) { [data-look="times"] .home { grid-template-columns: 148px minmax(0, 1fr); } [data-look="times"] .home > .btn-save { grid-column: 2; margin-top: 8px; } [data-look="times"] .home .trips { grid-auto-columns: 64px; } }
 @media (max-width: 680px) {
-  [data-look="sheet"] .gallery, [data-look="sheet"] .gallery.has-1 { grid-template: none / 1fr; }
-  [data-look="sheet"] .gallery .gallery-shot:first-child { grid-area: auto; min-height: 280px; }
-  [data-look="sheet"] .gallery-shot::after { padding-left: 16px; }
-  [data-look="sheet"] .gallery-all { margin-left: 16px; }
+  [data-look="sheet"] .gallery { overflow-x: auto; overflow-y: hidden; }
+  [data-look="sheet"] .gallery .gallery-shot, [data-look="sheet"] .gallery .gallery-shot:first-child { height: auto; min-height: 0; }
+  [data-look="sheet"] .gallery .gallery-shot img, [data-look="sheet"] .gallery .gallery-shot:first-child img { position: static; height: auto; aspect-ratio: 4 / 3; }
+  [data-look="sheet"] .gallery .gallery-shot::after, [data-look="sheet"] .gallery .gallery-shot:first-child::after { position: static; padding-left: 16px; }
   [data-look="times"] .home { grid-template-columns: 1fr; }
   [data-look="times"] .home > .btn-save { position: absolute; margin: 0; }
   [data-look="times"] .home-main { display: block; }

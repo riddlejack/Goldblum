@@ -971,7 +971,7 @@ textarea.input { height: auto; }
   .pop { top: auto !important; left: 0 !important; right: 0; bottom: 0; width: auto; max-width: none; max-height: 80vh; border-width: 1px 0 0; border-radius: 14px 14px 0 0; }
   .pop-foot .btn { width: 100%; height: 46px; font-size: 15px; }
   .segment { height: 46px; }
-  .field input, .field select, .filter-search { font-size: 15px; }
+  .field input, .field select, .filter-search { font-size: 16px; } /* an iPhone zooms the page into anything smaller */
 }
 
 @media (max-width: 680px) {
@@ -994,10 +994,11 @@ textarea.input { height: auto; }
   .home > .photo.is-none::before { display: none; }
   .home > .photo.is-none ~ .btn-save { top: 28px; right: 8px; }
   .home .price { padding-right: 0; }
-  .gallery { margin: 0; border-radius: 0; grid-template: 260px / 1fr; }
-  .gallery.has-2, .gallery.has-3, .gallery.has-4, .gallery.has-5 { grid-template: 260px / 1fr; }
-  .gallery .gallery-shot:first-child { grid-row: 1; }
-  .gallery-shot:not(:first-child) { display: none; }
+  /* One row to swipe through, with the edge of the next photo showing that there is one */
+  .gallery { display: flex; margin: 0; border-radius: 0; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scrollbar-width: none; }
+  .gallery .gallery-shot { flex: 0 0 90%; height: 270px; scroll-snap-align: start; }
+  .gallery.has-1 .gallery-shot { flex-basis: 100%; }
+  .gallery .gallery-all { position: static; flex: none; align-self: center; margin: 0 16px; }
   .detail-body { padding-left: 16px; padding-right: 16px; }
   .fact-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lightbox-stage { padding: 0; }
