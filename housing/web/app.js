@@ -1696,7 +1696,7 @@
     pin.setZIndexOffset(on || id === selectedId ? 1000 : 0);
   }
 
-  // Homes on the same block would hide each other's price, so a label that lands on another moves aside a little
+  // Homes on the same block would hide each other's price: a label moves up or down a little, and past that it is a dot until you zoom in
   function spreadPins() {
     const taken = [];
     landmarkLayer.eachLayer((m) => { const at = leafletMap.latLngToLayerPoint(m.getLatLng()); taken.push([at.x, at.y, 64]); });
@@ -1704,12 +1704,13 @@
     pins.forEach((pin) => {
       const label = pin.getElement() && pin.getElement().firstChild;
       if (!label || !label.textContent) return;
+      pin.getElement().classList.remove("is-tight");
       const { x, y } = leafletMap.latLngToLayerPoint(pin.getLatLng());
       const w = label.offsetWidth || 56;
-      const tries = [[0, 0], [0, -25], [0, 25], [w, 0], [-w, 0], [w / 2, -25], [-w / 2, 25], [w / 2, 25], [-w / 2, -25]];
-      const [dx, dy] = tries.find(([a, b]) => !hits(x + a, y + b, w)) || [0, 0];
-      label.style.translate = `${dx}px ${dy}px`;
-      taken.push([x + dx, y + dy, w]);
+      const free = [0, -25, 25].find((dy) => !hits(x, y + dy, w));
+      label.style.translate = `0 ${free || 0}px`;
+      pin.getElement().classList.toggle("is-tight", free === undefined);
+      if (free !== undefined) taken.push([x, y + free, w]);
     });
   }
 
