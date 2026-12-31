@@ -11,7 +11,6 @@
   const FEW_STOPS = 30;
   const LOOKUPS_A_DAY = 40; // per browser; Transitous is run by volunteers
   const KEEP_DAYS = 14;
-  const dark = window.matchMedia("(prefers-color-scheme: dark)");
 
   const state = { city: "", region: "", country: "", people: [], beds: 3, budget: 0, spot: null, view: -1, places: [] };
   let cities = [];
@@ -125,10 +124,7 @@
 
   /* ------------------------------------------------------------ the map */
 
-  const RAMPS = {
-    light: { all: ["#a3bdec", "#6f95d8", "#3f6ab8", "#143a82"], wash: [15, 46, 102, 20] },
-    dark: { all: ["#25457f", "#3965b3", "#6594e6", "#aacaff"], wash: [141, 180, 255, 20] },
-  };
+  const RAMP = { all: ["#a3bdec", "#6f95d8", "#3f6ab8", "#143a82"], wash: [15, 46, 102, 20] };
 
   function mix(a, b, t) {
     const hex = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
@@ -137,10 +133,9 @@
   }
 
   function ramp() {
-    const set = dark.matches ? RAMPS.dark : RAMPS.light;
-    if (state.view < 0) return set.all.map((c) => mix(c, c, 0));
+    if (state.view < 0) return RAMP.all.map((c) => mix(c, c, 0));
     const own = getComputedStyle(document.documentElement).getPropertyValue(`--p${state.view % 6}`).trim();
-    const ground = dark.matches ? "#161b24" : "#f4f5f7";
+    const ground = "#f4f5f7";
     return [0.38, 0.58, 0.78, 0.98].map((t) => mix(ground, own, t));
   }
 
@@ -154,7 +149,7 @@
     const colors = ramp();
     const packed = (rgb, a) => ((a << 24) | (rgb[2] << 16) | (rgb[1] << 8) | rgb[0]) >>> 0;
     const steps = colors.map((c) => packed(c, 235));
-    const wash = packed((dark.matches ? RAMPS.dark : RAMPS.light).wash, (dark.matches ? RAMPS.dark : RAMPS.light).wash[3]);
+    const wash = packed(RAMP.wash, RAMP.wash[3]);
     const cells = grid.cols * grid.rows;
     const rgba = new Uint8ClampedArray(cells * 4);
     const pixels = new Uint32Array(rgba.buffer);
@@ -186,9 +181,8 @@
     legend.replaceChildren(h("div", { class: "legend-title" }, single ? `${nameOf(single, state.view)}'s trip, minutes` : ready.length > 1 ? "Longest trip for anyone, minutes" : "Trip, minutes"));
     if (row.children.length) legend.append(row);
     if (!single && ready.length > 1) {
-      const wash = (dark.matches ? RAMPS.dark : RAMPS.light).wash;
       legend.append(h("div", { class: "legend-wash" },
-        h("i", { style: { background: `rgb(${wash.slice(0, 3).join(" ")} / ${dark.matches ? 0.2 : 0.14})` } }), ready.length === 2 ? "Works for one of you" : "Works for all but one"));
+        h("i", { style: { background: `rgb(${RAMP.wash.slice(0, 3).join(" ")} / 0.14)` } }), ready.length === 2 ? "Works for one of you" : "Works for all but one"));
     }
   }
 
@@ -623,7 +617,7 @@
   }
 
   async function boot() {
-    map = new window.ZoneMap($("map"), dark.matches);
+    map = new window.ZoneMap($("map"));
     $("command").textContent = "";
     $("form").addEventListener("submit", (event) => { event.preventDefault(); findArea(); });
     $("add").addEventListener("click", () => {
@@ -637,7 +631,6 @@
     $("share").addEventListener("click", () => copy($("share"), `${location.origin}${location.pathname}#${Links.toFragment(state)}`, "Link copied"));
     $("copy").addEventListener("click", () => copy($("copy"), $("command").textContent, "Copied"));
     map.leaflet.on("click", (event) => { if (ready.length) choose({ lat: event.latlng.lat, lon: event.latlng.wrap().lng }, true); });
-    dark.addEventListener("change", () => { map.setDark(dark.matches); paint(); });
     window.addEventListener("hashchange", start);
     new ResizeObserver(() => map.leaflet.invalidateSize()).observe($("map"));
     try {

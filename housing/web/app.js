@@ -913,6 +913,15 @@
   };
   const freshness = (item) => ({ new: 0, changed: 1 })[(item.listing.change || {}).kind] ?? 2;
 
+  // The Timetable look names everyone once, over their column of minutes
+  function timesHead() {
+    const head = el("div", "times-head");
+    const cells = el("span");
+    people().forEach((p) => { const cell = el("span"); cell.append(el("b", "", p.name || p.id), `≤ ${capOf(p)}`, el("span", "unit", " min")); cells.append(cell); });
+    head.append(el("span"), cells);
+    return head;
+  }
+
   function renderHomes() {
     const scored = computeHomes();
     renderFilterBar();
@@ -961,6 +970,7 @@
       if (i === fits.length + maybe.length) rows.append(el("p", "stack-divider", `${plural(untimed.length, "apartment")} ${untimed.length === 1 ? "fits" : "fit"} your other limits, but the commute isn’t timed yet`));
       rows.append(homeCard(item, { best: !sort && i === 0 && item.passes && !item.approximate }));
     });
+    if (LOOK === "times" && main.length && people().length) rows.prepend(timesHead());
     $("#listing-stack").replaceChildren(rows);
     askPhotos(main.slice(0, rowLimit));
     const left = main.length - rowLimit;
@@ -1367,6 +1377,15 @@
     const at = $("#detail");
     at.scrollTop = 0;
     at.focus({ preventScroll: true });
+    if (LOOK === "city") clearOfPanel(id);
+  }
+  // The open apartment covers part of the big map, so its pin moves to the part that still shows
+  function clearOfPanel(id) {
+    const pin = mapReady && pins.get(id);
+    const wide = pin && leafletMap.getSize().x, panel = $("#detail").offsetWidth;
+    if (!pin || wide - panel < 200) return;
+    const at = leafletMap.latLngToContainerPoint(pin.getLatLng());
+    if (at.x < panel + 40) leafletMap.panBy([at.x - (panel + wide) / 2, 0]);
   }
   function closeDetail() {
     if ((history.state || {}).over === "homes") { history.back(); return; } // the list is the step before
@@ -1399,7 +1418,7 @@
     box.replaceChildren();
 
     const bar = el("div", "detail-bar");
-    const back = el("button", "text-btn is-link", window.matchMedia("(max-width: 960px)").matches && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
+    const back = el("button", "text-btn is-link", (LOOK === "sheet" || window.matchMedia("(max-width: 960px)").matches) && !document.body.classList.contains("is-map") ? "Back to the list" : "Back to the map");
     back.type = "button";
     back.addEventListener("click", closeDetail);
     const actions = el("span", "detail-actions");
