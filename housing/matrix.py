@@ -194,13 +194,16 @@ class CommuteMatrix:
     # Requests -------------------------------------------------------------
 
     def _read_usage(self) -> int:
+        """Requests in the last 24 hours. Counting by calendar day would allow twice the limit around midnight."""
+        self._hours: dict[str, int] = {}
         try:
             saved = json.loads(self.usage_path.read_text(encoding="utf-8"))
-            if saved["date"] == datetime.now(timezone.utc).date().isoformat():
-                return int(saved["requests"])
-        except (OSError, ValueError, KeyError, TypeError):
+            oldest = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H")
+            hours = saved["hours"] if "hours" in saved else {f"{saved['date']}T23": saved["requests"]}  # how versions up to 0.8 kept it
+            self._hours = {hour: int(count) for hour, count in hours.items() if hour >= oldest}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
-        return 0
+        return sum(self._hours.values())
 
     def _take_turn(self) -> None:
         with self._lock:
@@ -214,6 +217,8 @@ class CommuteMatrix:
                 raise MatrixError("stopped after earlier failures")
             self.requests_made += 1
             self._requests_today += 1
+            hour = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
+            self._hours[hour] = self._hours.get(hour, 0) + 1
             now = time.monotonic()
             start = max(now, self._next_start)
             self._next_start = start + (0.25 if self.public else 0.0)
@@ -463,9 +468,7 @@ class CommuteMatrix:
             if progress:
                 progress(len(results) / len(names))
         if self.requests_made:
-            _write_private(self.usage_path, {
-                "date": datetime.now(timezone.utc).date().isoformat(), "requests": self._requests_today,
-            })
+            _write_private(self.usage_path, {"hours": self._hours, "requests": self._requests_today})
         if progress:
             progress(1.0)
         return results

@@ -1070,12 +1070,17 @@
       if (band) trip.dataset.band = band;
       trip.append(el("span", "trip-name", `${names.get(String(p.person_id)) || p.person_id} `));
       if (worst === null) trip.append(el("span", "trip-none", p.status === "no_trip" ? "no trip" : "not timed"));
-      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), minutes(shownMinutes(worst, cap)), band === "tight" || band === "over" ? el("span", "trip-limit", `limit ${cap}`) : "");
+      else trip.append(document.createTextNode(p.rough || item.approximate ? "about " : ""), minutes(shownMinutes(worst, cap)), band === "tight" || band === "over" ? limitWords(cap) : "");
       box.append(trip);
     });
     return box;
   }
 
+  function limitWords(cap) {
+    const words = el("span", "trip-limit");
+    words.append(el("span", "sep", ", "), document.createTextNode(`limit ${cap}`));
+    return words;
+  }
   function minutes(n) {
     const b = el("b", "", String(n));
     b.append(el("span", "unit", " min"));

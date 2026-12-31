@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import zipfile
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlsplit
@@ -853,6 +853,14 @@ def test_public_service_stops_at_its_daily_limit(tmp_path, motis, monkeypatch):
     payload = routing.compute_routes(_homes(1), _motis_config(), tmp_path)
     assert len(motis.calls) == 7
     assert "run it again tomorrow" in payload["warnings"][0]
+    # The limit is on any 24 hours, so a run just after midnight still counts the evening's requests.
+    usage = tmp_path / "motis" / "usage.json"
+    now = datetime.now(timezone.utc)
+    for ago, asked in ((23, 0), (25, 7)):
+        usage.write_text(json.dumps({"hours": {(now - timedelta(hours=ago)).strftime("%Y-%m-%dT%H"): 7}}), encoding="utf-8")
+        motis.calls.clear()
+        routing.compute_routes([{"id": "z", "lat": 41.9 + ago / 1000, "lon": -87.65}], _motis_config(), tmp_path)
+        assert len(motis.calls) == asked
 
 
 def test_automatic_date_skips_holidays_and_does_not_expire_saved_routes(tmp_path, motis, monkeypatch):
