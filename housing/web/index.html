@@ -137,7 +137,6 @@
               <div>
                 <h1 class="page-title" id="count-line" aria-live="polite">Loading apartments…</h1>
                 <p class="list-sub"><span id="found-line"></span></p>
-                <p class="list-sub" id="early-line" hidden></p>
               </div>
               <div class="sort">
                 <label class="select-field"><span>Sort by</span><select id="sort-select">
@@ -152,6 +151,7 @@
             </header>
             <p class="callout" id="route-context" hidden></p>
             <button class="pool" id="pool" type="button" data-filter="pool" aria-haspopup="dialog" aria-expanded="false" aria-label="What was searched" hidden></button>
+            <details class="gaps" id="gaps" hidden><summary id="gaps-line"></summary><p id="early-line"></p></details>
             <div class="listing-stack" id="listing-stack"></div>
             <div class="more-rows" id="more-rows" hidden><span id="more-note"></span><button class="btn btn-quiet btn-sm" id="more-btn" type="button">Show 40 more</button></div>
             <div class="empty-box" id="empty-state" hidden>

@@ -30,7 +30,7 @@
 [data-look="sheet"] .home > .btn-save { position: static; grid-row: 2; grid-column: 1; justify-self: end; align-self: start; }
 [data-look="sheet"] .home-main { grid-row: 2; grid-column: 1; }
 [data-look="sheet"] .home.is-selected::before { inset: -12px; }
-[data-look="sheet"] :is(.home.is-best, .home.is-saved) .price b { position: relative; margin-right: 12px; }
+[data-look="sheet"] :is(.home.is-best, .home.is-saved) .price b { position: relative; margin-right: 8px; }
 [data-look="sheet"] :is(.home.is-best, .home.is-saved) .price b::after { content: ""; position: absolute; inset: -5px -12px -6px -11px; background: var(--ring) center / 100% 100% no-repeat; pointer-events: none; }
 [data-look="sheet"] .home.is-best .price, [data-look="sheet"] .home.is-saved .price { padding-left: 11px; }
 [data-look="sheet"] .home-best { color: var(--pencil); }
@@ -46,7 +46,12 @@
 [data-look="sheet"] .gallery-shot:first-child::after { position: absolute; bottom: 0; }
 [data-look="sheet"] .gallery.has-1 { grid-template-columns: 1fr; }
 [data-look="sheet"] .gallery.has-1 .gallery-shot:first-child { grid-area: 1 / 1; }
-[data-look="sheet"] .gallery.has-1 .gallery-shot { min-height: 408px; }
+[data-look="sheet"] .gallery.has-1 .gallery-shot { min-height: 384px; }
+[data-look="sheet"] .gallery.has-1 .gallery-shot::after { display: none; }
+[data-look="sheet"] .gallery.has-1 .gallery-shot img { height: 100%; }
+[data-look="sheet"] .home .price { padding-right: 88px; }
+[data-look="sheet"] .home .price-more { display: block; margin-left: 0; line-height: 20px; }
+[data-look="sheet"] :is(.home.is-best, .home.is-saved) .price-more { margin-left: -11px; }
 [data-look="sheet"] .gallery-all { position: static; grid-column: 1 / -1; justify-self: start; margin-top: 2px; }
 
 /* 3. Timetable: black type on white, and everyone's minutes in their own column down the page */

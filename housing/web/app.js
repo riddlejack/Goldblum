@@ -935,9 +935,6 @@
     const whole = readInChrome.filter((s) => s.all_read && s.homes);
     const reads = [early.length ? `${andWords(early)} had more listings than one search reads, so this isn’t everything there.` : "", ...(whole.length > 1 ? [`Every page read in your Chrome: ${andWords(whole.map((s) => `${s.name} ${s.homes.toLocaleString()}`))} listings.`] : []),
       ...readInChrome.filter((s) => whole.length < 2 || !s.all_read).map((s) => `${s.name}: ${readOf(s)}`)].filter(Boolean);
-    $("#early-line").hidden = !reads.length;
-    $("#early-line").classList.toggle("is-tight", Boolean(early.length) || readInChrome.some((s) => !s.all_read));
-    $("#early-line").replaceChildren(...reads.map((words) => el("span", "read-line", words)));
     $("#top-refresh-btn").hidden = Boolean(demo);
     $("#top-refresh-btn").disabled = runActive;
     $("#saved-count").textContent = String(scored.filter(isSaved).length);
@@ -945,8 +942,14 @@
     const note = $("#route-context");
     const noTimetable = ((state.routes && state.routes.warnings) || []).find((w) => /^No public transport was found/.test(w));
     const trouble = state.commuteProblem || (untimed.length && noTimetable) || (!runActive && state.routes && state.routes.status === "stale" && state.routes.message);
-    note.hidden = !trouble;
+    const later = trouble && / still to time\. /.test(trouble); // the day's lookups ran out, which the next search puts right
+    note.hidden = !trouble || Boolean(later);
     note.textContent = trouble || "";
+    const partial = readInChrome.filter((s) => !s.all_read);
+    const gaps = [early.length || partial.length ? `${andWords([...early, ...partial.map((s) => s.name)])} only partly read` : "", later ? "Commute lookups ran out for today" : "", oldExtension ? "Extension needs a reload" : ""].filter(Boolean);
+    $("#gaps").hidden = !gaps.length && !reads.length;
+    $("#gaps-line").textContent = gaps.length ? gaps.join(" · ") : "What was read in your Chrome";
+    $("#early-line").replaceChildren(...[...reads, later ? trouble : "", oldExtension ? RELOAD : ""].filter(Boolean).map((words) => el("span", "read-line", words)));
 
     // Redrawing replaces the button that was just pressed, so put the keyboard back on its successor
     const held = document.activeElement && document.activeElement.closest(".listing-stack [data-key]");
@@ -1315,7 +1318,7 @@
     if (noteOf(item)) main.append(noteLine(item));
     else if (item.price_flag) main.append(el("p", "home-note is-tight", item.price_flag.short));
     else if (item.flags.length) main.append(el("p", "home-note is-tight", item.flags.join(", ")));
-    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note is-tight", `Doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
+    else if (unsaid(item).some((word) => word !== "rent")) main.append(el("p", "home-note", `Doesn’t give the ${listWords(unsaid(item).filter((word) => word !== "rent"))}`)); // the price line says that one
     main.append(fansLine(item));
     main.insertBefore(commuteLine(item), main.querySelector(".home-note"));
     card.append(photoOf(item), main, saveButton(item));
@@ -1519,8 +1522,9 @@
     sites.forEach((copies, source) => {
       const row = el("li");
       const names = el("span");
-      names.append(link(copies[0], source === open.source ? `${sourceName(source)} again` : sourceName(source)));
-      copies.slice(1, 5).forEach((c, i) => names.append(document.createTextNode(" "), link(c, String(i + 2))));
+      const name = source === open.source ? `${sourceName(source)} again` : sourceName(source);
+      if (copies.length === 1) names.append(link(copies[0], name));
+      else names.append(name, ...copies.slice(0, 5).flatMap((c, i) => [i ? " " : ": ", link(c, String(i + 1))]));
       const rents = copies.map((c) => num(c.rent) ?? num(c.effective_monthly_cost)).filter((r) => r !== null);
       const low = Math.min(...rents), high = Math.max(...rents);
       row.append(names, el("span", "", !rents.length ? "" : low === high ? fmtMoney(low) : `${fmtMoney(low)} to ${fmtMoney(high)}`));
@@ -1647,7 +1651,7 @@
   const dotStyle = (item, on) => {
     const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     if (LOOK === "city" && !item.passes) return { radius: on ? 7 : 3, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
-    return { radius: on ? 8 : 5, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--navy") : color("--g8"), fillOpacity: 1 };
+    return { radius: on ? 7 : 4, weight: 1, color: color("--bg"), fillColor: item.eligible ? color("--ink-2") : color("--g8"), fillOpacity: 1 };
   };
 
   function pinHover(id, on) {
@@ -2384,11 +2388,13 @@
 
   // New files are in the folder already, but Chrome only picks them up when the person reloads the extension.
   const RELOAD = "The extension has changed. Open chrome://extensions, press the reload arrow on Goldblum for Chrome, then reload this page.";
+  let oldExtension = false;
   async function checkExtension() {
     const plan = Chrome.installed() ? await chromePlan() : null;
     if (!plan || plan.version === Chrome.installed()) return;
     await post("/api/your-chrome/folder", {}).catch(() => {});
-    if (runActive || !Chrome.update(plan.version)) setNotice(RELOAD, "error");
+    oldExtension = runActive || !Chrome.update(plan.version);
+    if (oldExtension) renderHomes();
   }
 
   async function renderChromeSites() {

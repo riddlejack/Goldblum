@@ -264,7 +264,7 @@ def test_the_extension_reads_waits_for_the_person_and_stops_at_a_refusal(store, 
         kept = next(row for row in store.listings() if row["source_id"] == "3")
         assert (kept["title"], kept["address"], kept["photo_url"]) == (None, "3 N Clark St #3, Chicago, IL 60610", "https://photos.zillowstatic.com/fp/3.jpg")
         assert store.photos([kept["id"]])[kept["id"]] == [f"https://photos.zillowstatic.com/fp/3{n}-p_e.jpg" for n in "ab"]
-        until("document.querySelector('#early-line').innerText.includes('Zillow: all 3 of its listings that match were read.')", "the count")
+        until("(document.querySelector('#gaps').open = true, document.querySelector('#early-line').innerText).includes('Zillow: all 3 of its listings that match were read.')", "the count")
         assert first(store, "realtor")["status"] == "refused" and len([v for v in visits if v[0] == "www.realtor.com"]) == 1
         time.sleep(1)
         assert not [t for t in window._ask("Target.getTargets")["targetInfos"] if t["type"] == "page" and "127.0.0.1" not in t["url"]]  # its tabs are closed
