@@ -55,6 +55,13 @@ class RowTests(unittest.TestCase):
         self.assertIn("refused", said[0])
 
 
+class StartTests(unittest.TestCase):
+    def test_a_port_file_chrome_is_still_writing_is_read_again_later(self) -> None:
+        file = mock.Mock()
+        file.read_text.side_effect = [FileNotFoundError(), PermissionError(), "9222", "9222\n/devtools/browser/a"]
+        self.assertEqual([chrome.Window._ready(file) for _ in range(4)], [False, False, False, True])
+
+
 class PageTests(unittest.TestCase):
     def test_every_site_has_a_chicago_page(self) -> None:
         self.assertEqual({site: chrome.city_page("Chicago, IL", site, 2) or chrome.city_page("Chicago, IL", site) for site in chrome.SITES}, {
@@ -88,7 +95,7 @@ class WindowTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.site = f"http://127.0.0.1:{self.server.server_port}"
-        self.folder = tempfile.TemporaryDirectory()
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # on Windows, Chrome holds its files a moment longer
         self.window = chrome.Window(Path(self.folder.name) / "p", os.environ.get("GOLDBLUM_CHROME") or str(TEST_CHROME), ("--headless=new",))
 
     def tearDown(self) -> None:

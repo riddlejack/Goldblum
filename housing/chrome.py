@@ -130,7 +130,7 @@ class Window:
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 30
-            while not (port_file.exists() and len(port_file.read_text().split()) == 2):
+            while not self._ready(port_file):
                 if time.monotonic() > deadline or self.process.poll() is not None:
                     raise NoChrome("Chrome opened but did not answer. Close Goldblum's Chrome window and try again.")
                 time.sleep(0.2)
@@ -140,6 +140,13 @@ class Window:
         except BaseException:
             self.process.terminate()
             raise
+
+    @staticmethod
+    def _ready(port_file: Path) -> bool:
+        try:
+            return len(port_file.read_text().split()) == 2
+        except (FileNotFoundError, PermissionError):  # Windows refuses to read it while Chrome is still writing it.
+            return False
 
     def _connect(self, port_file: Path) -> None:
         port, path = port_file.read_text().split()
