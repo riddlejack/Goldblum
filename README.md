@@ -2,15 +2,15 @@
 
 **The rental sites in your city, in one list you can actually filter.**
 
-[![Goldblum's list and map of Chicago apartments, with filters for rent, bedrooms, bathrooms, square feet and commute across the top.](docs/assets/chicago.png)](https://riddlejack.github.io/Goldblum/demo/)
+[![52 Chicago apartments that fit three people's limits: photos and prices on the left, all of them on a map on the right, and filters for rent, bedrooms, bathrooms and commute across the top.](docs/assets/chicago.png)](https://riddlejack.github.io/Goldblum/demo/)
 
 The apartment we signed was on page 13 of Redfin's recommended sort.
 
-Looking for an apartment means searching the same city on eight sites, seeing the same places over and over, and still missing the one a small landlord only put on their own page. Goldblum reads the sites for you, merges the repeats, and puts everything in one list. Then you filter by what matters to you: rent, beds, baths, square feet, move-in date, or how long everyone's commute is.
+Looking for an apartment means searching eight sites, seeing the same places over and over, and still missing the one a small landlord only put on their own page. Goldblum reads the sites for you, merges the repeats, and shows you one list. Then you filter by what matters: rent, beds, baths, move-in date, or how long everyone's commute is.
 
-**On December 28, 2026 it put together about 28,000 different listings in Chicago, from 11 kinds of source, including local property managers' own pages.** [Browse that day's list](https://riddlejack.github.io/Goldblum/demo/) in your browser, with nothing to install.
+**On December 28, 2026 it found about 28,000 different listings in Chicago.** [Browse that day's list](https://riddlejack.github.io/Goldblum/demo/), with nothing to install. It has facts and links; the photos above appear when you run your own search.
 
-Free, open source, no account. It runs on your computer.
+Free, open source, no account. It runs on your own computer, Mac, Windows or Linux.
 
 *Life, uh, finds a lease.*
 
@@ -22,7 +22,7 @@ Free, open source, no account. It runs on your computer.
 /plugin install goldblum --marketplace riddlejack/Goldblum
 ```
 
-Then say "find me an apartment". Claude asks what you're looking for, fills in the form and opens it in your browser.
+Then say "find me an apartment".
 
 **Without it**, install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 
@@ -32,45 +32,27 @@ uv tool install git+https://github.com/riddlejack/Goldblum
 goldblum find "Austin, TX" --beds 3 --budget 1100
 ```
 
-It reads only what could fit your search, and apartments appear as each site answers. A search in Austin took 4 minutes 11 seconds on December 27, 2026. To read a whole city, whatever the size or rent, use `goldblum city "Chicago, IL"`. That takes much longer.
+Apartments appear as each site answers. That Austin search took about 4 minutes.
 
-**Zillow, Realtor.com, Redfin and RentCafe** answer only a real browser. To include them, add the small Chrome extension Goldblum sets up for you: press **Read them in my Chrome** on the search form and follow three steps. It opens your search on each site and turns the pages. If one asks whether you're human, its tab comes forward, you answer, and the search carries on.
+**Zillow, Realtor.com, Redfin and RentCafe** answer only a real browser. Press **Read them in my Chrome** on the search form and Goldblum sets up a small extension that turns their pages for you. If a site asks whether you're human, you answer, and the search carries on.
 
 Some rental sites forbid automated reading, so [read this first](#before-you-use-it).
 
 ## What you get
 
-- **One list.** The same apartment on three sites is one row, with a link to each listing and the price each one asks. In Chicago, about 10,000 of the listings were on more than one site.
-- **The small landlords too.** Goldblum found apartments on 139 Chicago property managers' own sites. 846 listings were nowhere else.
-- **Filters that say what they don't know.** If a listing leaves out the square feet, the apartment is marked "not stated" and not quietly dropped.
-- **Everyone's commute.** Moving in with other people? Give each person a workplace and a limit, and see only the places that work for all of you.
-- **A rent limit means what you pay each month.** Two free months don't make a $1,400 room fit a $1,300 limit. The average is shown, but it never decides anything.
-- **Fewer bad leads.** You're told when a listing asks $1,200 and another site has the same address at $2,300. Single rooms, furnished short stays and prices that look like one bed in a four-bedroom are marked too.
+- **One list.** The same apartment on four sites is one card, with a link to each.
+- **The small landlords too.** Goldblum found apartments on 139 Chicago property managers' own sites. 850 of the listings were nowhere else.
+- **Everyone's commute.** Give each roommate a workplace and a limit, and see only the places that work for all of you.
+- **Fewer bad leads.** It marks single rooms, short stays, and prices far below what another site asks for the same address.
+- **Honest gaps.** If a listing leaves out the bathrooms, it's kept under "might fit", with what to check.
 - **It keeps looking.** `goldblum watch` messages you on Discord, Slack, Telegram or ntfy when a new place fits or a price drops.
-- **Roommates get a say.** Send them one page. They tap the ones they like, with nothing to install.
+- **Roommates get a say.** Send them one page. They tap the ones they like.
 
-![One Chicago apartment found on three sites, with a link to each listing.](docs/assets/three-sites.png)
+<img src="docs/assets/one-home.png" width="430" alt="One Chicago apartment found on four sites: twelve photos, the rent split three ways, and a link to each listing.">
 
 ## Does it really find everything?
 
-No, and here is how close it gets. I picked 100 Chicago listings at random, 20 each from Craigslist, Redfin, Domu, Apartments.com and local managers' own pages, before looking at what Goldblum had found, and checked how many were in its list.
-
-| | Found |
-|---|---:|
-| Before this version | 7 of 50 |
-| Now, on the 50 used to find the gaps | 49 of 50 |
-| **Now, on 50 fresh ones** | **46 of 50** |
-
-So on listings it had never seen, it found 92%. With only 50 checked, the true figure could be anywhere from 81% to 97%. Two of the four misses were on managers' sites it doesn't read. The other two were probably mistakes in my own sample, and I counted them anyway. The test had no listings from Zillow, Realtor.com, Zumper or RentCafe, so it says nothing about those.
-
-That day's pages from Zillow, Realtor.com, Zumper, RentCafe and Apartments.com were read in my own Chrome, over about three hours. A normal search reads far fewer. Two sites were only partly read: Apartments.com refused after 38 pages, and Realtor.com's rents above $2,500 are about half done.
-
-What the count means:
-
-- It counts different listings, not front doors. About a third are one size in a building, such as "1 bed from $1,900", which can stand for several apartments.
-- The list itself has 30,657 rows. I checked samples by hand, found repeats Goldblum had missed, and took them off to get about 28,000. That's an estimate, likely between 26,500 and 29,500. I also marked 21 ads as single rooms by hand, because their buildings rent by the bed and Goldblum had missed it.
-- Some are gone. Of 32 random listings checked by hand, all 32 were still up. Of 30 that only Rentable had, 4 had nothing open.
-- 5,725 more are only on AffordableHousing.com. They are left out of the count, because 16 of 40 checked were posted over a year ago.
+No, but close. I picked 50 Chicago listings at random from Craigslist, Redfin, Domu, Apartments.com and managers' own sites, before looking at what Goldblum had found. **It had 46 of them.** With a sample that small, the true share could be anywhere from 81% to 97%, and the test had none from Zillow, Realtor.com, Zumper or RentCafe. [How I tested it, and what the 28,000 counts](docs/how-complete.md).
 
 ## Not sure which neighborhoods?
 
