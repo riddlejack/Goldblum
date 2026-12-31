@@ -95,6 +95,7 @@
   const FIELD_LABEL = { sqft: "sq ft", bathrooms: "baths", available_date: "move-in date", pets: "pet policy", rent: "rent" };
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+  const freeNow = (date) => fmtDate(date) === "now" || new Date(`${String(date).slice(0, 10)}T00:00`) <= Date.now();
   function fmtDate(value) {
     if (!value) return "";
     const s = String(value).trim();
@@ -1045,7 +1046,7 @@
     num(l.bedrooms) === null ? "Bedrooms not given" : l.bedrooms === 0 ? "Studio" : `${l.bedrooms} bed`,
     num(l.bathrooms) === null ? "baths not given" : `${l.bathrooms} bath`,
     num(l.sqft) === null ? null : `${Math.round(l.sqft).toLocaleString()} sq ft`,
-    l.available_date ? (fmtDate(l.available_date) === "now" || new Date(`${String(l.available_date).slice(0, 10)}T00:00`) <= Date.now() ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
+    l.available_date ? (freeNow(l.available_date) ? "free now" : `from ${fmtDate(l.available_date)}`) : null,
   ].filter(Boolean).join(" · ");
 
   // "transit/walk" is how the way there and the way back were fastest
@@ -1237,7 +1238,7 @@
     const bare = (words) => {
       box.classList.add("is-none");
       const open = freshCopy(item);
-      const say = el("span", "photo-none", `${words}${open.url ? ` on ${sourceName(open.source)}. ` : ""}`);
+      const say = el("span", "photo-none", `${words}${open.url ? ` from ${sourceName(open.source)}. ` : ""}`);
       if (open.url) say.append(Object.assign(el("a", "", "See the listing"), { href: open.url, target: "_blank", rel: "noopener noreferrer" }));
       box.replaceChildren(...spotOf(item), say);
     };
@@ -1488,7 +1489,7 @@
       ["Bedrooms", num(l.bedrooms) === 0 ? "Studio" : num(l.bedrooms) ?? "Not given"],
       ["Bathrooms", num(l.bathrooms) ?? "Not given"],
       ["Size", num(l.sqft) === null ? "Not given" : `${Math.round(l.sqft).toLocaleString()} sq ft`],
-      ["Free from", l.available_date ? fmtDate(l.available_date).replace(/^now$/, "Now") : "Not given"],
+      ["Free from", l.available_date ? (freeNow(l.available_date) ? "Now" : fmtDate(l.available_date)) : "Not given"],
       ["Pets", yes(l.pets, "Allowed", "Not allowed")],
       ["Parking", yes(l.parking, "Yes", "No")],
     ], "fact-grid"), (l.amenities || []).length ? el("p", "sec-note", l.amenities.join(", ")) : null);
